@@ -124,6 +124,11 @@ final class ProcessRunner {
     ) async {
         let originalStatus = item.status
         _ = item.acquireSecurityScope()
+        // Inspect is one of the two entry points that wants the v2 inventory and its
+        // deep-explorer part exports (F1) -- scoped to this call only, cleared on every
+        // return path via `defer`.
+        setInventoryV2Environment()
+        defer { clearInventoryV2Environment() }
         await MainActor.run {
             item.status = .processing
             item.metadataReportErrorMessage = nil
@@ -303,6 +308,10 @@ final class ProcessRunner {
         defer {
             unsetenv("MARCUT_METADATA_ONLY")
         }
+        // Metadata-scrub-only is the other entry point that wants the v2 inventory and its
+        // deep-explorer part exports (F1) -- scoped to this call only, cleared on return.
+        setInventoryV2Environment()
+        defer { clearInventoryV2Environment() }
 
         // Process using Python
         do {
@@ -626,19 +635,50 @@ final class ProcessRunner {
             jsonURL: jsonURL,
             htmlURL: htmlURL,
             scrubbedOutputURL: scrubbedOutputURL,
-            jsonByteCount: result.rawJSON?.count
+            jsonByteCount: result.rawJSONByteCount ?? result.rawJSON?.count
         )
         item.inventoryHeaders = metadataInventoryStore.headers(for: item.id)
     }
 
-    func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
-        // The v2 inventory and its deep-explorer part exports are opt-in on the Python
-        // side; the app always wants both, because the native explorer is fed by them
-        // (docs/design/metadata_inventory_v2.md, "Environment variables"). Both keys are
-        // in `PythonKitRunner.pythonEnvKeys` and `PythonBridge`'s mirror list, so they
-        // reach the embedded interpreter either way it is entered.
+    /// The `MARCUT_METADATA_*` keys this method sets, and only these -- exposed so a
+    /// caller that must snapshot/restore around a call site using this method (currently
+    /// `DocumentShareService.shareFinalRedactedCopy`, F2) reads the list from here instead
+    /// of hand-maintaining a parallel one that can drift out of sync.
+    static let metadataSettingsEnvironmentKeys = [
+        "MARCUT_METADATA_PRESET",
+        "MARCUT_METADATA_ARGS",
+        "MARCUT_METADATA_SETTINGS_JSON",
+    ]
+
+    /// The two keys that gate the v2 inventory and its deep-explorer part exports on the
+    /// Python side. Deliberately *not* set here: this method is shared by the redact path
+    /// (`processDocumentWithPythonKit`) and the share path (`DocumentShareService
+    /// .shareFinalRedactedCopy`) as well as the inspect/scrub-only ones, and on the redact
+    /// path `pipeline.py` responds to `MARCUT_ENABLE_DEEP_EXPLORER` by writing a
+    /// `forensic_explorer/pre_scrub/` byte-for-byte copy of every part of the *unredacted*
+    /// source, plus a raw text index, next to the user's redacted output (F1) -- a privacy
+    /// leak neither the redact nor the share ("final redacted copy") path may trigger.
+    /// `generateMetadataReport` (inspect) and `scrubDocumentMetadataOnly`
+    /// (metadata-scrub-only) are the only two entry points that want the explorer data, so
+    /// they set/clear these two keys themselves, scoped to their own Python call, via
+    /// `setInventoryV2Environment()`/`clearInventoryV2Environment()` below.
+    static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+
+    /// Sets both `inventoryV2EnvironmentKeys`. `setenv` is process-global, so callers must
+    /// pair this with `clearInventoryV2Environment()` in a `defer` around exactly the
+    /// Python call that should see them -- see the doc comment above.
+    private func setInventoryV2Environment() {
         setenv("MARCUT_INVENTORY_V2", "1", 1)
         setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1", 1)
+    }
+
+    private func clearInventoryV2Environment() {
+        for key in Self.inventoryV2EnvironmentKeys {
+            unsetenv(key)
+        }
+    }
+
+    func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")
         setenv("MARCUT_METADATA_ARGS", metadataArgs, 1)
         setenv("MARCUT_METADATA_PRESET", metadataSettings.detectPreset().rawValue, 1)
