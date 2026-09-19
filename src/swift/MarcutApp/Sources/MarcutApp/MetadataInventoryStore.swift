@@ -122,13 +122,39 @@ final class MetadataInventoryStore: ObservableObject {
 
     /// LRU of decoded inventories. `NSCache` evicts on its own under memory
     /// pressure, which is exactly the desired behavior: `inventory(for:)` reloads
-    /// from disk on a miss.
+    /// from disk on a miss. `countLimit` is the bound that actually governs this
+    /// cache in practice -- four entries' worth of decoded inventories rarely
+    /// approaches `totalCostLimit`'s 64 MB before the count limit itself starts
+    /// evicting. `cost` (F11) is therefore a nominal hint `NSCache` may use to
+    /// prioritize *which* entry to drop, not a tracked/enforced budget: neither
+    /// limit is a hard guarantee (Apple's docs call both advisory).
     private let cache: NSCache<NSString, CachedInventory> = {
         let cache = NSCache<NSString, CachedInventory>()
         cache.countLimit = 4
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+
+    /// A rough byte-size stand-in for `NSCache`'s nominal `cost` when the
+    /// caller has no measured `jsonByteCount` -- e.g. an inventory registered
+    /// directly (tests, or a caller that built one in memory) rather than
+    /// decoded from a JSON payload the bridge measured (F11). ~500 bytes per
+    /// observation is a coarse guess at what that observation would serialize
+    /// to, good enough for a hint that only influences eviction ordering.
+    /// Not `private`: exercised directly by `testInventoryStoreRegisterEstimatesCostWhenByteCountIsNil`
+    /// (F11) via `@testable import`, which cannot see a `private` member declared in this file
+    /// from the separate test-target file it lives in.
+    static func estimatedCost(for inventory: MetadataInventory) -> Int {
+        max(1, inventory.observations.count * 500)
+    }
+
+    /// Loads and decodes a report JSON off the main actor. Overridable so tests
+    /// can inject a loader that suspends on a continuation to make the
+    /// `inventory(for:)` race in F4 deterministic, instead of racing a real
+    /// file read.
+    var loader: (URL) async throws -> (inventory: MetadataInventory, byteCount: Int) = { url in
+        try await MetadataInventoryStore.load(from: url)
+    }
 
     /// Boxes a decoded inventory for `NSCache`, which only stores classes.
     private final class CachedInventory {
@@ -193,7 +219,7 @@ final class MetadataInventoryStore: ObservableObject {
             cache.setObject(
                 CachedInventory(inventory),
                 forKey: Self.cacheKey(id),
-                cost: jsonByteCount ?? 0
+                cost: jsonByteCount ?? Self.estimatedCost(for: inventory)
             )
         } else {
             cache.removeObject(forKey: Self.cacheKey(id))
@@ -227,14 +253,23 @@ final class MetadataInventoryStore: ObservableObject {
     /// resident, otherwise a fresh load from `jsonURL` performed off the main
     /// actor. Throws when the record is unknown, has no JSON path, or the report
     /// on disk carries no v2 inventory.
+    ///
+    /// F4: `records` is checked *before* the cache (not after), and re-checked
+    /// *after* the `await` before caching the freshly loaded value. Without the
+    /// second check, `evict(documentID:)`/`clearAll()` running while the load is
+    /// in flight would not stop this call from resurrecting a cache entry for a
+    /// document that was just removed or whose on-disk report was just burned --
+    /// the two would disagree until the next eviction.
     func inventory(for id: RecordID) async throws -> MetadataInventory {
+        guard records[id] != nil else { throw StoreError.unknownRecord(id) }
         if let cached = cache.object(forKey: Self.cacheKey(id)) {
             return cached.inventory
         }
         guard let record = records[id] else { throw StoreError.unknownRecord(id) }
         guard let jsonURL = record.jsonURL else { throw StoreError.noJSONPath(id) }
 
-        let loaded = try await Self.load(from: jsonURL)
+        let loaded = try await loader(jsonURL)
+        guard records[id] != nil else { throw StoreError.unknownRecord(id) }
         cache.setObject(CachedInventory(loaded.inventory), forKey: Self.cacheKey(id), cost: loaded.byteCount)
         return loaded.inventory
     }

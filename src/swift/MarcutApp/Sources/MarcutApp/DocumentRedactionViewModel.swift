@@ -777,6 +777,9 @@ final class DocumentRedactionViewModel: ObservableObject {
             }
         }
         items.removeAll()
+        // Every recorded inventory (F3) belonged to a document that is now gone --
+        // drop the lot rather than let stale records/decoded bodies linger.
+        metadataInventoryStore.clearAll()
         updateState()
     }
 
@@ -792,6 +795,9 @@ final class DocumentRedactionViewModel: ObservableObject {
         // after the document is gone from `items`, so drop its token rather than let it resolve
         // silently against a (by then, unrelated) reused id.
         batchCoordinator.abandonAttempt(for: item.id)
+        // This document's inventory records (F3) are meaningless once it is gone --
+        // evict them so a later, unrelated document never inherits a stale one.
+        metadataInventoryStore.evict(documentID: item.id)
 
         // Release security scope when document is removed
         item.releaseSecurityScope()
