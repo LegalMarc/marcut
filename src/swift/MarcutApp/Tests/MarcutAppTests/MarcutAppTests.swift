@@ -4437,6 +4437,24 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(opened, 1)
     }
 
+    /// F9 (review): a second "Jump to setting" while the metadata sheet is already
+    /// open must still update `pendingMetadataSettingFocus` to the new key, not get
+    /// stuck on the first one -- `SettingsView.consumePendingMetadataFocus()` reads
+    /// this on every change and re-presents/re-focuses, but only if the view model
+    /// actually updates it each call rather than only the first.
+    func testJumpToMetadataSettingUpdatesPendingFocusOnEachCall() {
+        let viewModel = createTestViewModel()
+
+        XCTAssertTrue(viewModel.jumpToMetadataSetting("clean_author", openSettings: {}))
+        XCTAssertEqual(viewModel.pendingMetadataSettingFocus, "clean_author")
+
+        XCTAssertTrue(viewModel.jumpToMetadataSetting("clean_company", openSettings: {}))
+        XCTAssertEqual(
+            viewModel.pendingMetadataSettingFocus, "clean_company",
+            "a second jump must overwrite the pending focus, not leave the first key in place"
+        )
+    }
+
     /// Python's phases run ahead of Swift's: a setting whose mirror lands in S6 must
     /// be reported, not silently ignored.
     func testJumpToUnknownMetadataSettingIsRefused() {

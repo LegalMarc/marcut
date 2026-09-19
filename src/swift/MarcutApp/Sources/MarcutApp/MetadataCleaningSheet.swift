@@ -565,6 +565,12 @@ struct MetadataCleaningSheet: View {
                 .padding(.bottom, 24)
             }
             .onAppear { focusInitialSetting(using: scrollProxy) }
+            // F9: a second "Jump to setting" while this sheet is already presented
+            // changes `initialFocusKey` (the parent clears/re-sets
+            // `metadataFocusKey`) but does not dismiss and re-present the sheet, so
+            // `.onAppear` alone never fires again. Observing the key directly
+            // re-focuses on every change, not just the first.
+            .onChange(of: initialFocusKey) { _, _ in focusInitialSetting(using: scrollProxy) }
             }
 
             Divider()
