@@ -76,6 +76,7 @@ WARNING_CODES: Tuple[str, ...] = (
     "STYLE_REF_DANGLING",
     "SECTPR_NOT_LAST",
     "NESTED_PACKAGE_INVALID",
+    "XML_PART_TOO_LARGE",
 )
 
 #: Extensions of parts that are themselves OPC packages worth recursing into.
@@ -177,8 +178,17 @@ def _check_content_types(pkg: OpcPackage, result: IntegrityResult) -> None:
     if not pkg.has_part(CONTENT_TYPES_PART):
         result.add("CONTENT_TYPES_MISSING", CONTENT_TYPES_PART, "the package declares no content types")
         return
+    # N1: bounded, like every other raw read here -- an oversized
+    # ``[Content_Types].xml`` is reported as XML_PART_TOO_LARGE (below) by
+    # the ``oversized_xml_parts`` check, not decompressed unconditionally.
+    raw = pkg.read_part_bounded(CONTENT_TYPES_PART)
+    if raw is None:
+        if CONTENT_TYPES_PART in pkg.oversized_xml_parts:
+            return
+        result.add("CONTENT_TYPES_MALFORMED", CONTENT_TYPES_PART, "could not be read")
+        return
     try:
-        _safe_fromstring(pkg.read_part(CONTENT_TYPES_PART))
+        _safe_fromstring(raw)
     except Exception as exc:
         result.add("CONTENT_TYPES_MALFORMED", CONTENT_TYPES_PART, str(exc))
         return
@@ -206,8 +216,17 @@ def _check_relationships(pkg: OpcPackage, result: IntegrityResult) -> None:
     for part in pkg.parts.values():
         if part.kind is not PartKind.RELATIONSHIPS:
             continue
+        # N1: bounded -- a 300 MB ``.rels`` part is refused (and reported
+        # as XML_PART_TOO_LARGE via ``oversized_xml_parts``) instead of
+        # being decompressed unconditionally.
+        raw = pkg.read_part_bounded(part.name)
+        if raw is None:
+            if part.name in pkg.oversized_xml_parts:
+                continue
+            result.add("RELS_MALFORMED", part.name, "could not be read")
+            continue
         try:
-            _safe_fromstring(pkg.read_part(part.name))
+            _safe_fromstring(raw)
         except Exception as exc:
             result.add("RELS_MALFORMED", part.name, str(exc))
 
@@ -253,6 +272,15 @@ def _check_part_xml(pkg: OpcPackage, result: IntegrityResult) -> None:
             continue
         root = pkg.xml_of(part.name)
         if root is None:
+            # N3: a part refused only because it exceeds the parse-size
+            # cap is not malformed -- it may be a perfectly valid,
+            # oversized document.xml. Reported once, package-wide, as
+            # XML_PART_TOO_LARGE by ``_warn_oversized_parts`` below;
+            # every downstream check for this part (r:* refs here, plus
+            # the story/body checks) is skipped rather than treated as a
+            # fail-closed error.
+            if part.name in pkg.oversized_xml_parts:
+                continue
             result.add("XML_MALFORMED", part.name, "part does not parse as XML")
             continue
         known = {rel.r_id for rel in pkg.rels.for_source(part.name)}
@@ -298,7 +326,7 @@ def _check_story_references(pkg: OpcPackage, result: IntegrityResult) -> None:
             _check_num_refs(root, part.name, num_ids, result)
 
     document = pkg.xml_of("word/document.xml")
-    if pkg.has_part("word/document.xml"):
+    if pkg.has_part("word/document.xml") and "word/document.xml" not in pkg.oversized_xml_parts:
         if document is None or document.find(f"{{{_W}}}body") is None:
             result.add("BODY_MISSING", "word/document.xml", "no w:body element")
         else:
@@ -437,11 +465,23 @@ def _validate_open_package(pkg: OpcPackage, *, depth: int = 0) -> IntegrityResul
     ]
     for name in sorted(set(pkg.duplicate_entry_names)):
         result.add("DUPLICATE_ENTRY", name, "the same part name appears more than once in the ZIP")
-    _check_content_types(pkg, result)
-    _check_relationships(pkg, result)
-    _check_part_xml(pkg, result)
-    _check_story_references(pkg, result)
-    _check_nested_packages(pkg, result, depth)
+    with pkg.pinned_parts(pkg.memoizable_parts()):
+        _check_content_types(pkg, result)
+        _check_relationships(pkg, result)
+        _check_part_xml(pkg, result)
+        _check_story_references(pkg, result)
+        _check_nested_packages(pkg, result, depth)
+        # N3: every part refused as too large to parse is a distinct
+        # WARNING, not silently absorbed into XML_MALFORMED/BODY_MISSING --
+        # a valid-but-oversized document.xml must not fail the fail-closed
+        # gate (``OUTPUT_PACKAGE_INVALID``) that ``run_redaction`` raises
+        # for a *new* error.
+        for name in sorted(set(pkg.oversized_xml_parts)):
+            result.add(
+                "XML_PART_TOO_LARGE",
+                name,
+                "exceeds the XML parse size limit and was not validated",
+            )
     return result
 
 

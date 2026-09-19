@@ -250,6 +250,38 @@ class TestWarnings:
         _patch_zip(docx, {}, new_entries={"word/embeddings/inner.docx": b"not a zip"})
         assert "NESTED_PACKAGE_INVALID" not in _codes(docx)
 
+    def test_oversized_document_xml_warns_instead_of_failing(self, docx):
+        """N3: a valid ``document.xml`` too large to parse must not be
+        treated as XML_MALFORMED/BODY_MISSING -- that would fail-close the
+        gate (``OUTPUT_PACKAGE_INVALID``) over a perfectly good document
+        that merely grew past the parse cap. It gets its own WARNING
+        instead, and downstream checks for that part are skipped rather
+        than treated as errors."""
+        w_ns = _W
+        chunk = "Lorem ipsum dolor sit amet. "
+        target_text_bytes = 85 * 1024 * 1024
+        text = chunk * (target_text_bytes // len(chunk) + 1)
+        # ~85 MB, highly compressible, so the .docx on disk stays tiny.
+        paragraphs = f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+        huge_document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{w_ns}"><w:body>{paragraphs}<w:sectPr/></w:body></w:document>'
+        ).encode("utf-8")
+        assert len(huge_document) > 80 * 1024 * 1024, "fixture must actually inflate past 80 MB"
+        _patch_zip(docx, {"word/document.xml": huge_document})
+
+        with zipfile.ZipFile(docx) as z:
+            assert z.getinfo("word/document.xml").file_size > 80 * 1024 * 1024
+
+        result = validate_package(str(docx))
+        assert result.ok, "an oversized-but-otherwise-valid document.xml must not fail the gate"
+        codes = {i.code for i in result.issues}
+        assert "XML_PART_TOO_LARGE" in codes
+        assert "XML_MALFORMED" not in codes
+        assert "BODY_MISSING" not in codes
+        too_large = [i for i in result.issues if i.code == "XML_PART_TOO_LARGE"]
+        assert any(i.part == "word/document.xml" for i in too_large)
+
 
 class TestBaseline:
     def _broken(self, docx: Path) -> None:
@@ -331,6 +363,34 @@ class TestValidationMode:
         assert new_codes == []
         assert integrity is not None
         assert any(w["code"] == "OUTPUT_PACKAGE_INVALID" for w in warnings)
+
+    def test_oversized_output_document_xml_does_not_fail_the_gate(self, docx):
+        """N3: an output whose ``document.xml`` grew past the parse cap
+        (e.g. a part that grew between input and output) must not abort a
+        good redaction with ``OUTPUT_PACKAGE_INVALID`` -- XML_PART_TOO_LARGE
+        is a WARNING, not one of ``ERROR_CODES``, so it never becomes a
+        "new error" the fail-closed gate raises on, regardless of
+        ``MARCUT_PACKAGE_VALIDATION``."""
+        from marcut.pipeline import _validate_output_package
+
+        baseline = validate_package(str(docx))
+        assert baseline.ok
+
+        chunk = "Lorem ipsum dolor sit amet. "
+        text = chunk * ((85 * 1024 * 1024) // len(chunk) + 1)
+        huge_document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{_W}"><w:body>'
+            f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+            "<w:sectPr/></w:body></w:document>"
+        ).encode("utf-8")
+        _patch_zip(docx, {"word/document.xml": huge_document})
+
+        warnings: list = []
+        integrity, new_codes = _validate_output_package(str(docx), baseline, warnings)
+        assert new_codes == [], "an oversized-but-valid output must not raise OUTPUT_PACKAGE_INVALID"
+        assert integrity is not None
+        assert not any(w["code"] == "OUTPUT_PACKAGE_INVALID" for w in warnings)
 
 
 class TestB1Regression:
