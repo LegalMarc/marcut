@@ -4196,6 +4196,80 @@ final class MarcutAppTests: XCTestCase {
         item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
         XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .scrub)
     }
+
+    // MARK: - Metadata Explorer: security invariants
+
+    /// The explorer's own sources, read from disk relative to this test file.
+    ///
+    /// These four invariants are properties of the *code*, not of any value it
+    /// produces, so they are asserted against the source text. `#filePath` is
+    /// stable under `swift test` (the package is built in place) and the helper
+    /// fails loudly rather than silently passing if the directory ever moves.
+    private func explorerSourceFiles() throws -> [(name: String, text: String)] {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let explorerRoot = testsDirectory
+            .deletingLastPathComponent()      // Tests/
+            .deletingLastPathComponent()      // MarcutApp/
+            .appendingPathComponent("Sources/MarcutApp/MetadataExplorer", isDirectory: true)
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(at: explorerRoot, includingPropertiesForKeys: nil),
+            "MetadataExplorer sources not found at \(explorerRoot.path)"
+        )
+        var files: [(String, String)] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            // Comment lines are stripped: these invariants are about what the code
+            // does, and the doc comments explaining them naturally name the very
+            // things being banned.
+            let code = try String(contentsOf: url, encoding: .utf8)
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                .joined(separator: "\n")
+            files.append((url.lastPathComponent, code))
+        }
+        XCTAssertGreaterThan(files.count, 8, "expected the explorer's sources, found \(files.count) file(s)")
+        return files
+    }
+
+    /// R10: untrusted document metadata is never handed to a web engine.
+    func testExplorerContainsNoWebView() throws {
+        for file in try explorerSourceFiles() {
+            XCTAssertFalse(file.text.contains("WKWebView"), "\(file.name) references WKWebView")
+            XCTAssertFalse(file.text.contains("import WebKit"), "\(file.name) imports WebKit")
+        }
+    }
+
+    /// Nothing in the explorer builds markup out of report values -- every value
+    /// reaches the screen as a Swift String in a Text.
+    func testExplorerBuildsNoHTML() throws {
+        for file in try explorerSourceFiles() {
+            for marker in ["<html", "<div", "<span", "innerHTML", "loadHTMLString"] {
+                XCTAssertFalse(
+                    file.text.lowercased().contains(marker),
+                    "\(file.name) appears to build HTML (\(marker))"
+                )
+            }
+        }
+    }
+
+    /// Every filesystem path the explorer derives from report JSON goes through
+    /// `ReportPathContainment`, and the S2 explorer opens nothing with NSWorkspace
+    /// (the report viewer, not the explorer, is what opens exported binaries).
+    func testExplorerDerivesNoUncheckedPathsAndOpensNothing() throws {
+        // Security/ is the containment and burn implementation itself: it is the one
+        // place allowed to compose a path, which is the whole point of extracting it.
+        let callers = try explorerSourceFiles()
+            .filter { $0.name != "ReportPathContainment.swift" && $0.name != "ReportBurner.swift" }
+        for file in callers {
+            XCTAssertFalse(
+                file.text.contains("appendingPathComponent"),
+                "\(file.name) builds a path directly; report-derived paths must go through ReportPathContainment"
+            )
+            XCTAssertFalse(
+                file.text.contains("NSWorkspace.shared.open"),
+                "\(file.name) opens a file with NSWorkspace; S2 does not open report-directory contents"
+            )
+        }
+    }
 }
 
 // MARK: - Test Extensions
