@@ -144,6 +144,12 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// as an alert and clears it.
     @Published var settingUnavailableMessage: String?
 
+    /// Set when `revealObservation(id:)` cannot show the named observation in any
+    /// snapshot this build can switch to; the view shows it as a short alert and
+    /// clears it. `reveal(observationID:)` itself stays a pure no-op (used directly
+    /// by tests), so this is a separate wrapper rather than a side effect inside it.
+    @Published var revealUnavailableMessage: String?
+
     /// Which side of the scrub the observation list shows. Always `.before` for an
     /// inspect inventory: nothing happened, so "after" would be the same list under
     /// a misleading label. The picker is hidden in that case (`supportsSnapshots`).
@@ -280,20 +286,30 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     // MARK: Facets
 
+    /// Observations the current snapshot can actually show, before any facet
+    /// criteria narrow them further. Facet values are derived from this list, not
+    /// from every observation in the inventory: an inspect (or `.before`) snapshot
+    /// never shows an `introduced` observation, so offering "Introduced" as an
+    /// Action facet there, or "Not present" in either snapshot (no snapshot shows
+    /// it), let a user pick a value that always produces an empty table.
+    private var snapshotObservations: [InventoryObservation] {
+        (inventory?.observations ?? []).filter { InventoryFilter.inSnapshot($0, snapshot) }
+    }
+
     var availableParts: [String] {
-        InventoryFilter.availableParts(inventory?.observations ?? [])
+        InventoryFilter.availableParts(snapshotObservations)
     }
 
     var availableCategories: [InventoryCategory] {
-        InventoryFilter.availableCategories(inventory?.observations ?? [])
+        InventoryFilter.availableCategories(snapshotObservations)
     }
 
     var availableActions: [InventoryAction] {
-        InventoryFilter.availableActions(inventory?.observations ?? [])
+        InventoryFilter.availableActions(snapshotObservations)
     }
 
     var availableSeverities: [InventorySeverity] {
-        let present = Set((inventory?.observations ?? []).map(\.severity))
+        let present = Set(snapshotObservations.map(\.severity))
         return InventorySeverity.displayOrder.filter(present.contains)
     }
 
@@ -303,16 +319,41 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// exactly the filter dimensions that would otherwise hide it (and switching
     /// snapshot if the observation only exists on the other side). A reveal that
     /// silently showed an empty table would be worse than no reveal at all.
-    func reveal(observationID: String) {
-        guard let observation = inventory?.observations.first(where: { $0.id == observationID }) else { return }
-        if !InventoryFilter.inSnapshot(observation, snapshot), supportsSnapshots {
-            snapshot = observation.action == .removed ? .before : .after
+    ///
+    /// Returns `false` and changes nothing when no snapshot this build can show
+    /// (the current one, or -- when `supportsSnapshots` -- either one) actually
+    /// contains the observation: a `not_present` observation is in neither, and a
+    /// fixed-snapshot inspect inventory (`supportsSnapshots == false`) cannot switch
+    /// to the other side to reach an `introduced`/`removed` one. The caller shows a
+    /// short message in that case rather than the reveal silently no-op'ing into an
+    /// unchanged, unexplained view.
+    @discardableResult
+    func reveal(observationID: String) -> Bool {
+        guard let observation = inventory?.observations.first(where: { $0.id == observationID }) else { return false }
+        let showableSnapshot: InventoryFilter.Snapshot?
+        if InventoryFilter.inSnapshot(observation, snapshot) {
+            showableSnapshot = snapshot
+        } else if supportsSnapshots, InventoryFilter.inSnapshot(observation, snapshot == .before ? .after : .before) {
+            showableSnapshot = snapshot == .before ? .after : .before
+        } else {
+            showableSnapshot = nil
         }
+        guard let showableSnapshot else { return false }
+        snapshot = showableSnapshot
         if !InventoryFilter.matches(observation, criteria) {
             criteria.clear()
         }
         section = .observations
         selectedObservationIDs = [observationID]
+        return true
+    }
+
+    /// The view's entry point for a reveal click: calls `reveal(observationID:)` and
+    /// surfaces `revealUnavailableMessage` when it refused.
+    func revealObservation(id: String) {
+        if !reveal(observationID: id) {
+            revealUnavailableMessage = "This observation is not visible in either snapshot and cannot be shown."
+        }
     }
 
     /// Narrows to one package part. The Package tree itself lands in S4, so this

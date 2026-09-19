@@ -36,6 +36,22 @@ struct MetadataExplorerView: View {
         } message: {
             Text(viewModel.settingUnavailableMessage ?? "")
         }
+        .alert(
+            "Cannot Show Observation",
+            isPresented: Binding(
+                get: { viewModel.revealUnavailableMessage != nil },
+                set: {
+                    if !$0 {
+                        viewModel.revealUnavailableMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+                .accessibilityIdentifier("explorer.revealUnavailable.ok")
+        } message: {
+            Text(viewModel.revealUnavailableMessage ?? "")
+        }
         .task {
             if !viewModel.isLoaded {
                 await viewModel.load(from: store)

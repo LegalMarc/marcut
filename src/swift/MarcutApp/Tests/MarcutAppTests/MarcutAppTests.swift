@@ -3883,6 +3883,67 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(InventoryFilter.availableParts(observations), ["docProps/core.xml", "word/settings.xml"])
     }
 
+    /// F4 (review): facet menus must offer only values the *current snapshot* can
+    /// show, not every observation in the inventory. Before the fix, an inspect
+    /// (`.before`-pinned) inventory offered "Introduced" in its Action facet -- a
+    /// value `.before` never shows -- and either snapshot always offered "Not
+    /// present", which no snapshot ever shows.
+    private func makeObservationJSON(id: String, severity: InventorySeverity, action: InventoryAction) -> String {
+        """
+        {"id": "\(id)", "probe_id": "probe.test", "surface": "docProps/core.xml", \
+        "category": "identity", "severity": "\(severity.rawValue)", "action": "\(action.rawValue)", \
+        "locator": {"kind": "xpath", "value": "/x"}, "explanation": "test"}
+        """
+    }
+
+    func testExplorerFacetsFollowCurrentSnapshot() throws {
+        func minimalInventory(mode: String) throws -> MetadataInventory {
+            let observationsJSON = [
+                makeObservationJSON(id: "removed", severity: .high, action: .removed),
+                makeObservationJSON(id: "introduced", severity: .medium, action: .introduced),
+                makeObservationJSON(id: "preserved", severity: .low, action: .preserved),
+                makeObservationJSON(id: "absent", severity: .critical, action: .notPresent),
+            ].joined(separator: ",")
+            let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"\(mode)\", \"observations\": [\(observationsJSON)]}}"
+            return try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        }
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try minimalInventory(mode: "scrub"))
+        XCTAssertTrue(viewModel.supportsSnapshots)
+
+        viewModel.snapshot = .before
+        XCTAssertEqual(viewModel.availableActions, [.removed, .preserved])
+        XCTAssertFalse(viewModel.availableActions.contains(.introduced))
+        XCTAssertFalse(viewModel.availableActions.contains(.notPresent))
+        XCTAssertFalse(viewModel.availableSeverities.contains(.critical), "the 'absent' observation is in no snapshot")
+
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.availableActions, [.preserved, .introduced])
+        XCTAssertFalse(viewModel.availableActions.contains(.removed))
+        XCTAssertFalse(viewModel.availableActions.contains(.notPresent))
+    }
+
+    /// F4 (review): `reveal(observationID:)` must be a no-op returning `false` for
+    /// an observation no snapshot can show (`not_present`), rather than switching to
+    /// a snapshot that still cannot display it and silently selecting nothing.
+    func testExplorerRevealRefusesUnshowableObservation() throws {
+        let absentJSON = makeObservationJSON(id: "absent", severity: .high, action: .notPresent)
+        let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"scrub\", \"observations\": [\(absentJSON)]}}"
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.section = .warnings
+        let priorSnapshot = viewModel.snapshot
+
+        let handled = viewModel.reveal(observationID: "absent")
+
+        XCTAssertFalse(handled)
+        XCTAssertEqual(viewModel.section, .warnings, "an unshowable reveal changes nothing")
+        XCTAssertTrue(viewModel.selectedObservationIDs.isEmpty)
+        XCTAssertEqual(viewModel.snapshot, priorSnapshot)
+    }
+
     /// F3 (review): `severityRank` must sort critical first under the `Table`'s
     /// default ascending (`.forward`) order. `InventorySeverity.order` is already
     /// descending-severity (critical = 0), so `severityRank` must be a pass-through,

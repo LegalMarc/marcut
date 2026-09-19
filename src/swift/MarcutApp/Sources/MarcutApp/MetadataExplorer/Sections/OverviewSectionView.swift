@@ -224,7 +224,7 @@ struct OverviewSectionView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(overview.remaining.prefix(12), id: \.id) { observation in
                         Button {
-                            viewModel.reveal(observationID: observation.id)
+                            viewModel.revealObservation(id: observation.id)
                         } label: {
                             HStack(spacing: 8) {
                                 SeverityBadge(severity: observation.severity)
