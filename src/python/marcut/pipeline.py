@@ -1707,6 +1707,17 @@ def _finalize_and_write(
     # and why it re-checks every span here regardless of origin.
     spans = _drop_invalid_spans(text, spans, warnings, suppressed, debug=debug)
 
+    # Parse metadata cleaning settings from environment (set by Swift UI)
+    # early -- read here (rather than after apply_replacements, as before)
+    # so `normalize_container` is known before dm.apply_replacements()
+    # writes Marcut's own w:ins/w:del marks below. Their w:date has to be
+    # the canonical sentinel from the moment it is authored when the
+    # container will be normalized (F1, docs/design/metadata_inventory_v2.md);
+    # the ZIP-layer finalizer that runs later cannot safely rewrite an
+    # attribute value inside already-serialized part XML.
+    metadata_settings, metadata_args, metadata_args_str = _metadata_settings_from_env()
+    dm.canonical_revision_dates = bool(metadata_settings.normalize_container)
+
     ct = ClusterTable()
 
     # Assign entity IDs for clustering and consistent numbering
@@ -1793,8 +1804,9 @@ def _finalize_and_write(
 
     _sync_dm_warnings()
 
-    # Parse metadata cleaning settings from environment (set by Swift UI)
-    metadata_settings, metadata_args, metadata_args_str = _metadata_settings_from_env()
+    # metadata_settings/metadata_args/metadata_args_str were resolved above,
+    # before dm.apply_replacements(), so RevisionWriter could see
+    # normalize_container in time (F1).
     scrub_report_path = os.environ.get("MARCUT_SCRUB_REPORT_PATH", "").strip() or None
     is_none_preset = "--preset-none" in metadata_args or "--preset-none" in metadata_args_str
     if is_none_preset:

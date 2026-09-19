@@ -108,6 +108,24 @@ class DocxMap:
         if revisions is not None:
             revisions.author_name = value
 
+    @property
+    def canonical_revision_dates(self) -> bool:
+        """Whether ``RevisionWriter`` stamps the canonical sentinel date
+        (``1980-01-01T00:00:00Z``) instead of the real authoring instant on
+        the ``w:ins``/``w:del`` marks Marcut writes (F1,
+        docs/design/metadata_inventory_v2.md; ADR 0002). The caller (
+        ``pipeline.py``) sets this from the resolved
+        ``normalize_container`` setting *before* calling
+        ``apply_replacements`` -- the decision has to be known at authoring
+        time, not just at ``_finalize_container`` time, because the ZIP
+        layer cannot rewrite an attribute value inside already-serialized
+        XML content without re-parsing every story part."""
+        return self._revisions.canonical_dates
+
+    @canonical_revision_dates.setter
+    def canonical_revision_dates(self, value: bool) -> None:
+        self._revisions.canonical_dates = bool(value)
+
     def _append_warning(self, code: str, message: str, details: Optional[str] = None) -> None:
         warning: Dict[str, Any] = {"code": code, "message": message}
         if details:

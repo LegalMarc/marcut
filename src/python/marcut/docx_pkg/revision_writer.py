@@ -36,6 +36,13 @@ from docx.oxml.ns import qn
 from docx.text.run import Run
 
 
+#: Sentinel written into ``w:date`` on Marcut's own ``w:ins``/``w:del`` marks
+#: when the output container will be deterministically normalized (ADR 0002).
+#: Matches the ZIP-layer sentinel (``opc/finalize.py``'s 1980-01-01
+#: ``date_time``) so every timestamp in a normalized output agrees.
+CANONICAL_REVISION_DATE = "1980-01-01T00:00:00Z"
+
+
 class RevisionWriter:
     def __init__(
         self,
@@ -44,6 +51,7 @@ class RevisionWriter:
         iter_part_elements_with_parts: Callable[[], Iterable[Tuple[Any, Any]]],
         warnings: List[Dict[str, Any]],
         author_name: str = "Marcut",
+        canonical_dates: bool = False,
     ):
         self.doc = doc
         self.index = index
@@ -51,6 +59,18 @@ class RevisionWriter:
         self.warnings = warnings
         self.author_name = author_name
         self._rev_id = 1
+        # F1 (docs/design/metadata_inventory_v2.md): whether ``w:date`` on
+        # marks this writer creates should be the canonical sentinel instead
+        # of the real authoring instant. Set by ``DocxMap`` from the
+        # resolved ``normalize_container`` setting -- this class never reads
+        # settings or the environment directly, it only stores the decision
+        # its caller already made.
+        self.canonical_dates = canonical_dates
+
+    def _date_stamp(self) -> str:
+        if self.canonical_dates:
+            return CANONICAL_REVISION_DATE
+        return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
     def _make_text_run(self, text: str, rPr=None, source_run=None) -> OxmlElement:
         r = OxmlElement("w:r")
@@ -84,7 +104,7 @@ class RevisionWriter:
         del_el.set(qn('w:id'), str(self._rev_id))
         self._rev_id += 1
         del_el.set(qn('w:author'), self.author_name)
-        del_el.set(qn('w:date'), datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        del_el.set(qn('w:date'), self._date_stamp())
 
         # Create run for deleted text, retaining original formatting
         r = self._make_text_run(text, rPr)
@@ -103,7 +123,7 @@ class RevisionWriter:
         ins_el.set(qn('w:id'), str(self._rev_id))
         self._rev_id += 1
         ins_el.set(qn('w:author'), self.author_name)
-        ins_el.set(qn('w:date'), datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        ins_el.set(qn('w:date'), self._date_stamp())
         r = self._make_text_run(text, rPr)
         ins_el.append(r)
         anchor_el.addnext(ins_el)

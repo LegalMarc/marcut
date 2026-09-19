@@ -70,6 +70,7 @@ from typing import Any, Dict
 from lxml import etree
 
 from marcut.docx_io import DocxMap, MetadataCleaningSettings
+from marcut.docx_pkg.revision_writer import CANONICAL_REVISION_DATE
 
 from . import fixtures as fx
 
@@ -82,11 +83,25 @@ _XML_SUFFIXES = (".xml", ".rels")
 
 
 def _normalize_dynamic_attrs(root: etree._Element) -> None:
-    """Blank every `w:date` attribute in-place. See module docstring:
-    this is the one non-deterministic value `DocxMap` writes itself."""
+    """Blank every `w:date` attribute that is still non-deterministic.
+
+    See module docstring: `DocxMap.apply_replacements()` used to stamp
+    every `w:ins`/`w:del` it writes with `datetime.now(timezone.utc)`
+    unconditionally. As of F1 (docs/design/metadata_inventory_v2.md, ADR
+    0002) it stamps the canonical sentinel `CANONICAL_REVISION_DATE`
+    instead whenever `normalize_container` is on (the default settings
+    variant below) -- a fixed literal, not a source of non-determinism, so
+    it is left alone and shows up as itself in the golden snapshot instead
+    of being hidden behind `NORMALIZED_DATE`. The `none`-preset variant
+    turns `normalize_container` off, so Marcut's own marks still carry the
+    real authoring instant there and still need blanking; every
+    already-fixed-literal date the fixtures inject (`PRIOR_REVISION_DATE`)
+    is untouched either way because it was never `datetime.now()` output.
+    """
     date_attr = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}date"
     for el in root.iter():
-        if date_attr in el.attrib:
+        value = el.attrib.get(date_attr)
+        if value and value != CANONICAL_REVISION_DATE:
             el.attrib[date_attr] = "NORMALIZED_DATE"
 
 
@@ -159,6 +174,11 @@ def run_characterization(docx_path: str, out_path: str, settings: MetadataCleani
 
     dm.scrub_metadata(settings)
     dm.harden_document(settings=settings)
+    # F1: the caller decides, before apply_replacements() writes any mark,
+    # whether the container will be normalized -- mirrors pipeline.py's
+    # `_finalize_and_write`, which resolves this from the environment
+    # before its own apply_replacements() call.
+    dm.canonical_revision_dates = bool(settings.normalize_container)
     dm.apply_replacements(spans, track_changes=True)
     dm.save(out_path)
 

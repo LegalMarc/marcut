@@ -458,3 +458,92 @@ class TestRunRedactionOutput:
         assert status == 0
         assert not _current_year_entries(out)
         assert Document(str(out)) is not None
+
+    def _redact(self, tmp_path, out_name, preset, monkeypatch, seed=7):
+        from marcut import pipeline
+
+        source = tmp_path / "in.docx"
+        if not source.exists():
+            document = Document()
+            document.add_paragraph("Call Alice Johnson at alice@example.com.")
+            document.save(str(source))
+            _backdate(source)
+
+        out = tmp_path / out_name
+        report = tmp_path / f"{out_name}.json"
+        monkeypatch.setenv("MARCUT_METADATA_PRESET", preset)
+        status, _timings = pipeline.run_redaction(
+            input_path=str(source),
+            output_path=str(out),
+            report_path=str(report),
+            mode="rules",
+            model_id="",
+            chunk_tokens=1000,
+            overlap=100,
+            temperature=0.0,
+            seed=seed,
+            debug=False,
+        )
+        assert status == 0
+        return out
+
+    @pytest.mark.parametrize("preset", ["balanced", "maximum"])
+    def test_two_redactions_are_byte_identical(self, tmp_path, monkeypatch, preset):
+        """F1: RevisionWriter's own w:date used to be datetime.now(), so two
+        redactions of the same input were never byte-identical -- falsifying
+        ADR 0002's headline claim. With normalize_container on (balanced and
+        maximum both leave it at its default True), the marks Marcut writes
+        now carry the canonical sentinel from the moment they are authored.
+        """
+        out_a = self._redact(tmp_path, "out_a.docx", preset, monkeypatch)
+        out_b = self._redact(tmp_path, "out_b.docx", preset, monkeypatch)
+        assert out_a.read_bytes() == out_b.read_bytes()
+
+    def test_none_preset_keeps_the_real_authoring_date(self, tmp_path, monkeypatch):
+        """The ``none`` preset opts back into the real timestamp (it also
+        turns off normalize_container/restores the input's own ZIP
+        metadata) -- the sentinel is not forced on a preset that asked for
+        no cleaning at all."""
+        before = datetime.datetime.now(datetime.timezone.utc)
+        out = self._redact(tmp_path, "out_none.docx", "none", monkeypatch)
+        after = datetime.datetime.now(datetime.timezone.utc)
+
+        dates = _wdate_values(out)
+        assert dates, "expected at least one w:date on a Marcut-authored mark"
+        for raw in dates:
+            stamp = datetime.datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=datetime.timezone.utc
+            )
+            assert before - datetime.timedelta(seconds=5) <= stamp <= after + datetime.timedelta(seconds=5)
+
+    def test_no_wdate_carries_the_current_year_anywhere(self, tmp_path, monkeypatch):
+        """The property F1 exists for: whatever preset ran, no part of the
+        output package should say *when* it was redacted via a fresh
+        ``w:date``. Under normalize_container (balanced/maximum) that is the
+        1980 sentinel; the ``none`` preset is the one deliberate exception
+        (ADR 0002 "off means look like the input, not leak the clock" --
+        the real timestamp is the input's own choice under that preset,
+        checked separately above), so it is not asserted here.
+        """
+        for preset in ("balanced", "maximum"):
+            out = self._redact(tmp_path, f"out_{preset}.docx", preset, monkeypatch)
+            current_year = str(datetime.datetime.now().year)
+            for raw in _wdate_values(out):
+                assert current_year not in raw, (preset, raw)
+
+
+def _wdate_values(path):
+    """Every ``w:date`` attribute value found in any XML part of ``path``."""
+    import re
+
+    values: list = []
+    with zipfile.ZipFile(path) as zf:
+        for name in zf.namelist():
+            if not name.endswith((".xml", ".rels")):
+                continue
+            try:
+                text = zf.read(name).decode("utf-8", errors="ignore")
+            except Exception:
+                continue
+            values.extend(re.findall(r'w:date="([^"]*)"', text))
+    return values
