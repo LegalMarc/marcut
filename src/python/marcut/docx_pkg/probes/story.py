@@ -62,13 +62,19 @@ def _count_findings(
             hits = scan(root)
             if not hits:
                 continue
+            # Nit: ``before`` already carries the sampled hits; setting
+            # ``samples`` to the same call's result duplicates the identical
+            # payload a second time in the emitted JSON for no reason.
+            # ``ctx.sample`` truncates/bounds, so calling it once and
+            # reusing the result (rather than computing it twice) is also
+            # cheaper and guarantees the two can never disagree.
+            sample = ctx.sample(hits)
             findings.append(ProbeFinding(
                 part=part.name,
                 locator_kind=LocatorKind.XPATH,
                 locator_value=locator,
-                before=ctx.sample(hits),
+                before=sample,
                 count=len(hits),
-                samples=ctx.sample(hits),
             ))
         return findings
 

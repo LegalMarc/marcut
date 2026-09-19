@@ -311,6 +311,40 @@ class TestBudgets:
         assert "INVENTORY_TIMELINE_TRUNCATED" in [w["code"] for w in inventory.warnings]
 
 
+class TestCountFindingsDoesNotDuplicatePayload:
+    """Nit: ``story._count_findings`` used to compute ``ctx.sample(hits)``
+    twice and set both ``before`` and ``samples`` to the (separately
+    computed but identical) result -- the same payload twice in the
+    emitted JSON. ``before`` carries it now; ``samples`` stays empty.
+    """
+
+    def test_hidden_text_finding_carries_before_but_not_a_duplicate_samples(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        hidden = [o for o in inventory.observations if o.probe_id == "story.hidden_text"]
+        assert hidden, "kitchen-sink fixture must contain hidden text"
+        for obs in hidden:
+            assert obs.before
+            assert obs.samples == []
+
+
+class TestDefaultExplanationDistinguishesSharedSurfaces:
+    """Nit: docprops.app.statistics emits several observations sharing one
+    coarse ``spec.surface`` ("document statistics"); several also share the
+    same value ("0" for Words/Characters/Lines/Paragraphs on an empty
+    document), so the fallback explanation must fold in the locator or all
+    of them read identically despite being about different fields.
+    """
+
+    def test_statistics_rows_have_distinct_explanations(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        rows = [o for o in inventory.observations if o.probe_id == "docprops.app.statistics"]
+        assert len(rows) >= 5, "kitchen-sink fixture must carry several statistics fields"
+        explanations = [o.explanation for o in rows]
+        assert len(explanations) == len(set(explanations))
+        for obs in rows:
+            assert obs.locator.value in obs.explanation
+
+
 class TestGating:
     def test_flag_helper(self, monkeypatch):
         assert inventory_enabled() is False
@@ -616,6 +650,27 @@ class TestCheapSizeEstimate:
 
         codes = [w["code"] for w in inventory.warnings]
         assert "INVENTORY_OVER_BUDGET" in codes
+
+
+class TestPreferFailedActionOverFirstMatch:
+    def test_a_later_failed_action_wins_over_an_earlier_non_failed_one(self, kitchen_sink):
+        """N9: when a spec/part has more than one recorded ScrubAction (a
+        part-level REMOVED recorded before a more specific FAILED, say),
+        taking the first one arbitrarily could report the observation as
+        REMOVED/PRESERVED when it actually failed. FAILED must win
+        regardless of position in the list.
+        """
+        actions = [
+            ScrubAction("docprops.core.creator", ProbeAction.REMOVED, "docProps/core.xml", "first"),
+            ScrubAction("docprops.core.creator", ProbeAction.FAILED, "docProps/core.xml", "second"),
+        ]
+        # Input and output are the same file, so without the FAILED action
+        # winning, before == after would derive PRESERVED.
+        inventory = build_inventory(
+            kitchen_sink, kitchen_sink, MetadataCleaningSettings(), mode="scrub", actions=actions,
+        )
+        author = next(o for o in inventory.observations if o.probe_id == "docprops.core.creator")
+        assert author.action is Action.FAILED
 
 
 class TestUnmatchedScrubActionWarning:

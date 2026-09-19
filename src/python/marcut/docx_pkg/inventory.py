@@ -779,40 +779,55 @@ def _default_explanation(
     action: Action,
     setting: Optional[str],
     setting_enabled: Optional[bool],
+    locator: Optional[str] = None,
 ) -> str:
     """A one-sentence, human-readable fallback for ``Observation.explanation``
     (F20) when neither the finding nor its ``ProbeSpec`` supplied one:
     names the surface, what it held (when short enough to quote), and what
     happened to it -- or, in inspect mode, what the current settings would
     do to it.
+
+    Nit: several probes share one coarse ``spec.surface`` across many
+    observations -- ``docprops.app.statistics`` alone emits up to eight
+    (Words/Characters/CharactersWithSpaces/Lines/Paragraphs/Pages/
+    HeadingPairs/TitlesOfParts), all reporting "document statistics". If
+    two of those happen to hold the same value (two counts both "0", say),
+    the ``named`` clause doesn't disambiguate them either, and the fallback
+    sentence reads identically for observations about different fields.
+    ``locator`` (the finding's own locator value, e.g. ``ep:Words``) is
+    folded in whenever it says something the surface alone does not.
     """
     named = ""
     if isinstance(value, str) and value and len(value) <= 80:
         named = f" named '{value}'"
 
+    surface_phrase = surface
+    if locator and locator != surface:
+        surface_phrase = f"{surface} ({locator})"
+
     if action is Action.REPORT_ONLY:
         if setting_enabled is True:
-            return f"{surface}{named} is present and would be cleaned by the current settings."
+            return f"{surface_phrase}{named} is present and would be cleaned by the current settings."
         if setting_enabled is False:
-            return f"{surface}{named} is present and would be preserved by the current settings."
-        return f"{surface}{named} is present."
+            return f"{surface_phrase}{named} is present and would be preserved by the current settings."
+        return f"{surface_phrase}{named} is present."
     if action is Action.REMOVED:
-        return f"{surface}{named} was removed."
+        return f"{surface_phrase}{named} was removed."
     if action is Action.REPLACED:
-        return f"{surface}{named} was replaced."
+        return f"{surface_phrase}{named} was replaced."
     if action is Action.ANONYMIZED:
-        return f"{surface}{named} was anonymized."
+        return f"{surface_phrase}{named} was anonymized."
     if action is Action.PRESERVED:
         if setting_enabled is False and setting:
-            return f"{surface}{named} was preserved because '{setting}' is off."
-        return f"{surface}{named} was preserved."
+            return f"{surface_phrase}{named} was preserved because '{setting}' is off."
+        return f"{surface_phrase}{named} was preserved."
     if action is Action.INTRODUCED:
-        return f"{surface}{named} is newly present in the output."
+        return f"{surface_phrase}{named} is newly present in the output."
     if action is Action.FAILED:
-        return f"Cleaning {surface} failed during scrubbing."
+        return f"Cleaning {surface_phrase} failed during scrubbing."
     if action is Action.UNSUPPORTED:
-        return f"{surface} could not be processed by this build."
-    return f"{surface}{named}."
+        return f"{surface_phrase} could not be processed by this build."
+    return f"{surface_phrase}{named}."
 
 
 def _default_evidence(finding: ProbeFinding) -> List[str]:
@@ -910,8 +925,16 @@ def _build_observations(
             source = before or after
             if source is None:
                 continue
+            # N9: a part can carry more than one recorded action for the same
+            # spec (e.g. a partial success followed by a failure, or several
+            # settings attributed to the same legacy-chain part, N4(b)).
+            # Taking the first one arbitrarily could hide a real FAILED
+            # behind an earlier REMOVED/REPLACED; prefer FAILED when one is
+            # present among the matches.
+            candidates = [a for a in scrub_actions if a.part in (None, source.part)]
             matching_action = next(
-                (a for a in scrub_actions if a.part in (None, source.part)), None
+                (a for a in candidates if a.action is Action.FAILED),
+                candidates[0] if candidates else None,
             )
             action = _derive_action(
                 mode=mode,
@@ -972,6 +995,7 @@ def _build_observations(
                     action,
                     setting,
                     setting_enabled,
+                    locator=source.locator_value or None,
                 ),
                 identity_refs=identity_refs,
                 timeline_refs=timeline_refs,
