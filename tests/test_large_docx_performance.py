@@ -292,3 +292,74 @@ def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
         f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
         f"-- possible streaming regression (whole parts being buffered again)"
     )
+
+
+def test_inspect_peak_memory_bounded(tmp_path):
+    """F12: ``build_inventory`` must not buffer media in memory. It used
+    to parse every XML part with lxml just to read one ``mc:Ignorable``
+    attribute and separately re-read a handful of parts a second time for
+    their XML declaration; media parts were never touched for either, so
+    this is primarily a regression guard against a future change making
+    the software-fingerprint scan (or anything else in ``build_inventory``)
+    read whole media parts into memory -- mirrors
+    ``test_metadata_zip_rewrite_peak_memory_bounded`` above: same fixture,
+    same subprocess-isolated ``ru_maxrss`` delta measurement, same 1.15x
+    bound reasoning.
+    """
+    docx_path = tmp_path / "media_heavy_inspect.docx"
+    file_size = _build_media_heavy_docx(docx_path, n_images=20, image_size=5 * 1024 * 1024)
+
+    src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
+    child_script = textwrap.dedent(
+        f"""
+        import resource, sys
+        sys.path.insert(0, {src_python!r})
+        from marcut.docx_pkg.inventory import build_inventory
+        from marcut.docx_pkg.settings import MetadataCleaningSettings
+
+        rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        build_inventory({str(docx_path)!r}, None, MetadataCleaningSettings(), mode="inspect")
+        rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        unit = 1 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
+        print("RSS_BEFORE", rss_before * unit)
+        print("RSS_AFTER", rss_after * unit)
+        """
+    )
+
+    def _measure_delta():
+        result = subprocess.run(
+            [sys.executable, "-c", child_script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"child process failed: {result.stderr}"
+
+        values = {}
+        for line in result.stdout.splitlines():
+            if line.startswith("RSS_"):
+                key, val = line.split()
+                values[key] = int(val)
+        assert "RSS_BEFORE" in values and "RSS_AFTER" in values, result.stdout
+        return values["RSS_AFTER"] - values["RSS_BEFORE"]
+
+    # Same 1.15x-of-file-size bound and same noise-tolerant retry pattern as
+    # ``test_metadata_zip_rewrite_peak_memory_bounded`` above -- see that
+    # test's comment for why 1.15x is the chosen threshold.
+    max_allowed = int(1.15 * file_size)
+
+    attempts = []
+    for _ in range(3):
+        attempts.append(_measure_delta())
+        if attempts[-1] < max_allowed:
+            break
+    delta = min(attempts)
+
+    assert delta < max_allowed, (
+        f"build_inventory peak RSS delta {delta / (1024*1024):.1f} MB exceeded "
+        f"{max_allowed / (1024*1024):.1f} MB for a {file_size / (1024*1024):.1f} MB "
+        f"document over {len(attempts)} attempt(s) "
+        f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
+        f"-- possible regression (media being buffered into memory)"
+    )

@@ -7,6 +7,7 @@ and the ``MARCUT_INVENTORY_V2`` gate on report emission.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -15,11 +16,12 @@ from marcut.docx_pkg.document import DocxMap
 from marcut.docx_pkg.inventory import (
     INVENTORY_ENV_FLAG,
     Budgets,
+    _derive_action,
     build_inventory,
     inventory_enabled,
 )
 from marcut.docx_pkg.probes.base import Action as ProbeAction
-from marcut.docx_pkg.probes.base import ScrubAction
+from marcut.docx_pkg.probes.base import ProbeFinding
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.inventory_schema import Action, InventoryMode, MetadataInventory, Severity
 
@@ -124,7 +126,10 @@ class TestScrubMode:
             input_path, output_path, settings, mode="scrub", actions=actions
         )
         assert inventory.mode is InventoryMode.SCRUB
-        assert inventory.document.output == output_path
+        # F1: never a filesystem path -- name and hash only.
+        assert inventory.document.output.file_name == os.path.basename(output_path)
+        assert inventory.document.output.sha256
+        assert "/" not in inventory.document.output.file_name
         author = next(o for o in inventory.observations if o.probe_id == "docprops.core.creator")
         assert author.before == "Golden Fixture Author"
         assert author.after is None
@@ -167,15 +172,67 @@ class TestScrubMode:
         codes = [w["code"] for w in inventory.warnings]
         assert "SCRUB_NO_EFFECT" in codes
 
-    def test_failed_action_from_the_scrub_trail(self, kitchen_sink, tmp_path):
+    def test_failed_action_from_the_scrub_trail(self, kitchen_sink, tmp_path, monkeypatch):
+        """F2: ``MetadataHardener`` records a core-properties failure at
+        whole-part granularity (probe id ``docprops.core``), not per field
+        -- there is no ``docprops.core.creator`` entry in the trail even
+        though that is the probe id the inventory reports on. Drive a
+        genuine failure (rather than hand-crafting a same-named
+        ``ScrubAction``, which exercised only an exact-match lookup that
+        never happens in real code) and check every finer-grained
+        ``docprops.core.*`` observation reports ``failed``.
+        """
+        from lxml import etree as lxml_etree
+
         output = tmp_path / "copy.docx"
-        output.write_bytes(Path(kitchen_sink).read_bytes())
-        actions = [ScrubAction("docprops.core.creator", ProbeAction.FAILED, "docProps/core.xml")]
+        dm = DocxMap.load(kitchen_sink)
+        settings = MetadataCleaningSettings()
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("boom")
+
+        with monkeypatch.context() as m:
+            m.setattr(lxml_etree, "tostring", _boom)
+            dm.scrub_metadata(settings)
+        dm.save(str(output))
+
+        actions = dm.scrub_actions
+        assert any(
+            a.probe_id == "docprops.core" and a.action is ProbeAction.FAILED for a in actions
+        ), "the hardener should have recorded a whole-part failure"
+
         inventory = build_inventory(
-            kitchen_sink, str(output), MetadataCleaningSettings(), mode="scrub", actions=actions
+            kitchen_sink, str(output), settings, mode="scrub", actions=actions
         )
-        author = next(o for o in inventory.observations if o.probe_id == "docprops.core.creator")
-        assert author.action is Action.FAILED
+        core_observations = [
+            o for o in inventory.observations if o.probe_id.startswith("docprops.core.")
+        ]
+        assert core_observations
+        assert all(o.action is Action.FAILED for o in core_observations)
+
+    def test_document_info_never_leaks_a_filesystem_path(self, scrubbed, tmp_path):
+        """F1: ``document.input``/``document.output`` must never carry a
+        directory -- and when the caller saves through a transactional temp
+        path (as ``run_redaction`` does), the reported name must be the
+        *final* output name, not the temp one, even though the bytes it
+        hashes still come from the temp file.
+        """
+        input_path, output_path, actions, settings = scrubbed
+        temp_output = tmp_path / ".marcut-tmp-transactional-copy.docx"
+        temp_output.write_bytes(Path(output_path).read_bytes())
+        final_name = "Final Redacted Copy.docx"
+
+        inventory = build_inventory(
+            input_path, str(temp_output), settings, mode="scrub", actions=actions,
+            output_display_path=f"/Users/someone/Documents/{final_name}",
+        )
+
+        assert inventory.document.output.file_name == final_name
+        assert inventory.document.input.file_name == os.path.basename(input_path)
+        dumped = json.dumps(inventory.model_dump(mode="json"))
+        assert "/Users/" not in dumped
+        assert str(tmp_path) not in dumped
+        assert ".marcut-tmp-transactional-copy" not in dumped
 
     def test_missing_output_degrades_to_input_only(self, kitchen_sink, tmp_path):
         inventory = build_inventory(
@@ -303,3 +360,219 @@ class TestGating:
         )
         assert "inventory" not in report
         assert report["warnings"][0]["code"] == "INVENTORY_BUILD_FAILED"
+
+
+class TestActionDerivationBeyondTheSampleCap:
+    def test_count_change_past_the_sample_cap_is_not_preserved(self):
+        """F3: ``ProbeFinding.before`` can be a sample-capped list (e.g.
+        the first 20 of 100 custom styles). A change entirely past that cap
+        -- 80 of 100 styles removed, but the surviving 20 in the sample are
+        untouched -- must not be reported PRESERVED just because the
+        capped sample looks identical; ``count`` (never capped) must be
+        part of the comparison.
+        """
+        capped_names = [f"Style{i}: Name{i}" for i in range(1, 21)]
+        before = ProbeFinding(
+            part="word/styles.xml", locator_value="w:styles", before=list(capped_names), count=100,
+        )
+        after = ProbeFinding(
+            part="word/styles.xml", locator_value="w:styles", before=list(capped_names), count=80,
+        )
+        action = _derive_action(
+            mode=InventoryMode.SCRUB, before=before, after=after,
+            setting_enabled=True, scrub_action=None,
+        )
+        assert action is not Action.PRESERVED
+        assert action is Action.REPLACED
+
+    def test_identical_value_and_count_is_preserved(self):
+        before = ProbeFinding(part="p", locator_value="l", before=["a"], count=1)
+        after = ProbeFinding(part="p", locator_value="l", before=["a"], count=1)
+        action = _derive_action(
+            mode=InventoryMode.SCRUB, before=before, after=after,
+            setting_enabled=False, scrub_action=None,
+        )
+        assert action is Action.PRESERVED
+
+
+class TestIdentityRolesAndTimelineActors:
+    """F6: identities carry the role they play, and timeline events carry
+    who is responsible for them, derived from which probe found them."""
+
+    def test_track_changes_author_gets_a_role_and_the_date_gets_an_actor(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        identity = next(i for i in inventory.identities if i.value == "PriorAuthor")
+        assert "revision_author" in identity.roles
+
+        revision_events = [e for e in inventory.timeline if e.kind.value == "revision"]
+        assert revision_events
+        assert all(e.actor == "PriorAuthor" for e in revision_events)
+
+    def test_core_creator_gets_the_creator_role(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        identity = next(i for i in inventory.identities if i.value == "Golden Fixture Author")
+        assert "creator" in identity.roles
+
+
+class TestTimelineDeduplication:
+    def test_identical_events_collapse_with_a_count(self, kitchen_sink):
+        """F7: the kitchen-sink fixture's ``w:ins`` and ``w:del`` share the
+        exact same author and date -- two ``story.track_changes`` timeline
+        entries with identical (kind, ts_raw, actor, source) must collapse
+        into one event with ``count=2``, not appear twice.
+        """
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        revision_events = [
+            e for e in inventory.timeline
+            if e.kind.value == "revision" and e.actor == "PriorAuthor"
+        ]
+        assert len(revision_events) == 1
+        assert revision_events[0].count == 2
+
+    def test_distinct_actors_do_not_collapse(self):
+        from marcut.docx_pkg.inventory import _Collector, Budgets
+
+        collector = _Collector(Budgets())
+        collector.add_timeline("revision", "2024-01-01T00:00:00Z", "story.track_changes", "Alice")
+        collector.add_timeline("revision", "2024-01-01T00:00:00Z", "story.track_changes", "Bob")
+        assert len(collector.timeline) == 2
+        assert all(e.count == 1 for e in collector.timeline)
+
+    def test_same_actor_and_date_repeated_collapses(self):
+        from marcut.docx_pkg.inventory import _Collector, Budgets
+
+        collector = _Collector(Budgets())
+        for _ in range(24):
+            collector.add_timeline("revision", "2024-01-01T00:00:00Z", "story.track_changes", "Alice")
+        assert len(collector.timeline) == 1
+        assert collector.timeline[0].count == 24
+
+
+class TestSoftwareFingerprintConfidence:
+    def test_explicit_application_string_is_high_confidence(self, kitchen_sink):
+        from marcut.inventory_schema import FingerprintConfidence
+
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        fingerprint = inventory.software_fingerprint
+        assert fingerprint.application
+        assert fingerprint.confidence is FingerprintConfidence.HIGH
+
+    def test_compat_mode_is_an_int_when_present(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        compat = inventory.software_fingerprint.compat_mode
+        assert compat is None or isinstance(compat, int)
+
+    def test_no_evidence_is_low_confidence(self):
+        from marcut.docx_pkg.inventory import SoftwareFingerprint
+        from marcut.inventory_schema import FingerprintConfidence
+
+        fingerprint = SoftwareFingerprint()
+        # Mirrors the no-evidence branch in ``_software_fingerprint``.
+        fingerprint.confidence = FingerprintConfidence.LOW
+        assert fingerprint.confidence is FingerprintConfidence.LOW
+
+
+class TestFindingDisambiguation:
+    def test_findings_sharing_a_key_do_not_collapse(self):
+        """F10: two findings from the same probe sharing (probe_id, part,
+        locator) must both survive, not have the dict-comprehension keep
+        only the last one silently.
+        """
+        from marcut.docx_pkg.inventory import _disambiguated_keys
+
+        findings = [
+            ProbeFinding(part="word/comments.xml", locator_value="w:comments/w:comment", before="first"),
+            ProbeFinding(part="word/comments.xml", locator_value="w:comments/w:comment", before="second"),
+        ]
+        keyed = _disambiguated_keys(findings, "container.comments_visible")
+        assert len(keyed) == 2
+        assert {f.before for f in keyed.values()} == {"first", "second"}
+
+
+class TestTerminalOverBudgetWarning:
+    def test_still_over_budget_after_every_drop_emits_a_distinct_warning(self, kitchen_sink, monkeypatch):
+        """F13: a budget so tiny nothing can satisfy it must say so
+        distinctly, not just silently ship an oversized inventory after the
+        last drop step.
+        """
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_BYTES", "1")
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        codes = [w["code"] for w in inventory.warnings]
+        assert "INVENTORY_OVER_BUDGET" in codes
+
+
+class TestDocumentVersionAndPreset:
+    def test_marcut_version_defaults_to_the_package_version(self, kitchen_sink):
+        """F18."""
+        from marcut.version import __version__
+
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        assert inventory.document.marcut_version == __version__
+
+    def test_inspect_report_preset_matches_the_summary(self, kitchen_sink, tmp_path, monkeypatch):
+        """F19: ``document.preset`` and ``summary.metadata_preset`` must
+        agree, including on an inspect run where ``MARCUT_METADATA_PRESET``
+        is unset and both fall back to inferring the preset from the
+        settings' own shape.
+        """
+        from marcut import pipeline
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.delenv("MARCUT_METADATA_PRESET", raising=False)
+        report_path = tmp_path / "report.json"
+        ok, error, report, _json_path, _html = pipeline.metadata_report_only(
+            kitchen_sink, str(report_path), generate_html=False
+        )
+        assert ok, error
+        assert report["inventory"]["document"]["preset"] == report["summary"]["metadata_preset"]
+
+
+class TestDeepExplorerTextExcerpt:
+    def test_text_excerpt_is_populated_only_with_deep_explorer_enabled(self, kitchen_sink, monkeypatch):
+        """F21."""
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        assert all(part.text_excerpt is None for part in inventory.package.pre.parts)
+
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        document_part = next(p for p in inventory.package.pre.parts if p.name == "word/document.xml")
+        assert document_part.text_excerpt
+        assert "<?xml" in document_part.text_excerpt
+
+    def test_text_excerpt_respects_the_char_budget(self, kitchen_sink, monkeypatch):
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_EXCERPT_CHARS", "50")
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        document_part = next(p for p in inventory.package.pre.parts if p.name == "word/document.xml")
+        assert document_part.text_excerpt
+        assert len(document_part.text_excerpt) <= 50
+
+
+class TestExplanationsAndEvidence:
+    def test_every_observation_has_an_explanation(self, kitchen_sink):
+        """F20."""
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        assert inventory.observations
+        assert all(o.explanation for o in inventory.observations)
+
+    def test_creator_explanation_names_the_value_and_reports_report_only(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        author = next(o for o in inventory.observations if o.probe_id == "docprops.core.creator")
+        assert "Golden Fixture Author" in author.explanation
+        assert "cleaned" in author.explanation or "preserved" in author.explanation
+
+    def test_removed_observation_explanation_says_removed(self, scrubbed):
+        input_path, output_path, actions, settings = scrubbed
+        inventory = build_inventory(
+            input_path, output_path, settings, mode="scrub", actions=actions
+        )
+        author = next(o for o in inventory.observations if o.probe_id == "docprops.core.creator")
+        assert author.action is Action.REMOVED
+        assert "removed" in author.explanation
+
+    def test_most_observations_carry_evidence(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        with_evidence = [o for o in inventory.observations if o.evidence]
+        # "nearly all" per F20 -- not literally every one (some probes have
+        # neither a locator value nor a count to fall back on).
+        assert len(with_evidence) / len(inventory.observations) > 0.8

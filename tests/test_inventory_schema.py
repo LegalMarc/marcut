@@ -16,7 +16,10 @@ from marcut.report_schema import ScrubReport
 def _minimal_inventory(**overrides) -> dict:
     payload = {
         "mode": "inspect",
-        "document": {"input": "/tmp/in.docx", "generated_at": "2026-09-19T00:00:00Z"},
+        "document": {
+            "input": {"file_name": "in.docx"},
+            "generated_at": "2026-09-19T00:00:00Z",
+        },
         "package": {"pre": {"parts": [], "part_count": 0, "total_bytes": 0}},
     }
     payload.update(overrides)

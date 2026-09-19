@@ -101,14 +101,32 @@ class TestParityFailsLoudly:
         with pytest.raises(ValueError, match="duplicate probe id"):
             registry.register(self._probe("t.dupe", ()))
 
-    def test_bad_glossary_key_fails(self):
+    def test_bad_glossary_key_fails(self, tmp_path, monkeypatch):
+        """Give every fake setting a delegate whose source genuinely
+        mentions it (F5's stricter check demands that), so only the
+        glossary-key invariant is left to fail.
+
+        A real method can't be faked with a lambda -- F5's check reads
+        ``inspect.getsource``, which needs an object backed by an actual
+        file -- so this writes one small module to disk mentioning every
+        setting name and monkeypatches it onto ``MetadataHardener``.
+        """
+        module_path = tmp_path / "fake_delegate_mod.py"
+        mentions = " ".join(SETTING_FIELDS)
+        module_path.write_text(f'def fake_delegate(self):\n    """{mentions}"""\n')
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fake_delegate_mod", module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setattr(MetadataHardener, "fake_delegate", module.fake_delegate, raising=False)
+
         probes = [self._probe(f"t.{name}", (name,)) for name in SETTING_FIELDS]
         probes.append(self._probe("t.bad_glossary", (), glossary="No Such Glossary Key"))
         registry = ProbeRegistry(probes)
         # Give every setting-bearing probe a delegate so only the glossary fails.
         original = dict(OBJECT_GRAPH_DELEGATES)
         try:
-            OBJECT_GRAPH_DELEGATES.update({f"t.{name}": "scrub_metadata" for name in SETTING_FIELDS})
+            OBJECT_GRAPH_DELEGATES.update({f"t.{name}": "fake_delegate" for name in SETTING_FIELDS})
             with pytest.raises(AssertionError, match="glossary keys missing"):
                 assert_parity(registry)
         finally:
@@ -120,6 +138,26 @@ class TestParityFailsLoudly:
         registry = ProbeRegistry(probes)
         with pytest.raises(AssertionError, match="no scrub code, no delegate"):
             assert_parity(registry)
+
+    def test_delegate_not_referencing_its_setting_fails(self):
+        """F5: a delegate must be wired to *its* probe's setting, not just
+        exist. ``_remove_watermarks`` is a real ``MetadataHardener`` method
+        (so the old ``hasattr`` check alone would pass) that never
+        mentions ``clean_author`` anywhere in its source. Uses the real
+        ``REGISTRY`` (rather than a single-probe partial one, which fails
+        the earlier "settings with no probe" check before ever reaching
+        the delegate check this test targets) with one delegate corrupted.
+        """
+        original = dict(OBJECT_GRAPH_DELEGATES)
+        try:
+            OBJECT_GRAPH_DELEGATES["docprops.core.creator"] = "_remove_watermarks"
+            with pytest.raises(
+                AssertionError, match="neither its source nor any private method"
+            ):
+                assert_parity(REGISTRY)
+        finally:
+            OBJECT_GRAPH_DELEGATES.clear()
+            OBJECT_GRAPH_DELEGATES.update(original)
 
 
 class TestLookups:

@@ -1663,6 +1663,23 @@ class TestRedactionError:
         assert report_path.read_text(encoding="utf-8")
         assert stat.S_IMODE(report_path.stat().st_mode) == 0o600
 
+    def test_report_json_is_indented_and_key_sorted(self, tmp_path):
+        """F22: the bridge writes this string verbatim to disk, so it must
+        stay human-readable (multi-line, indented) and its key order must
+        be deterministic (sorted) rather than depend on dict insertion
+        order -- both scrub and inspect reports go through this one writer.
+        """
+        report_path = tmp_path / "report.json"
+
+        write_json_file(str(report_path), {"zeta": 1, "alpha": {"b": 2, "a": 1}})
+        payload = report_path.read_text(encoding="utf-8")
+
+        lines = payload.splitlines()
+        assert len(lines) > 1, "report JSON must not collapse to a single line"
+        assert lines[0] == "{"
+        assert payload.index('"alpha"') < payload.index('"zeta"')
+        assert payload.index('"a": 1') < payload.index('"b": 2')
+
     def test_metadata_html_report_is_owner_only(self, tmp_path):
         """App-managed HTML reports should not be group/world-readable."""
         json_path = tmp_path / "scrub_report.json"
