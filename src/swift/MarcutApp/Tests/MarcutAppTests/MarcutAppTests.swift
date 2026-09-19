@@ -4747,21 +4747,33 @@ final class MarcutAppTests: XCTestCase {
             .joined(separator: "\n")
     }
 
-    /// The regions of `text` between paired `// MARK: Metadata Explorer entry point
+    /// The ranges of `text` between paired `// MARK: Metadata Explorer entry point
     /// begin` / `... end` comments, one per pair, in order.
-    private func explorerEntryPointRegions(in text: String) -> [String] {
+    private func explorerEntryPointRanges(in text: String) -> [Range<String.Index>] {
         let beginMarker = "// MARK: Metadata Explorer entry point begin"
         let endMarker = "// MARK: Metadata Explorer entry point end"
-        var regions: [String] = []
+        var ranges: [Range<String.Index>] = []
         var searchStart = text.startIndex
         while let beginRange = text.range(of: beginMarker, range: searchStart ..< text.endIndex),
               let endRange = text.range(of: endMarker, range: beginRange.upperBound ..< text.endIndex)
         {
-            regions.append(String(text[beginRange.upperBound ..< endRange.lowerBound]))
+            ranges.append(beginRange.upperBound ..< endRange.lowerBound)
             searchStart = endRange.upperBound
         }
-        return regions
+        return ranges
     }
+
+    private func explorerEntryPointRegions(in text: String) -> [String] {
+        explorerEntryPointRanges(in: text).map { String(text[$0]) }
+    }
+
+    /// The app-wide files that may host an explorer entry point, and are therefore
+    /// scanned region-by-region rather than whole.
+    private static let explorerEntryPointHostFiles = [
+        "ContentView.swift",       // the "Explore Metadata" toolbar and list-row buttons
+        "MarcutApp.swift",         // the "Explore Metadata…" menu command (⌘⇧E)
+        "DocumentRedactionViewModel.swift", // no entry point today; guarded so one cannot appear unmarked
+    ]
 
     private func explorerSourceFiles() throws -> [(name: String, text: String)] {
         let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -4782,22 +4794,29 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(files.count, 8, "expected the explorer's sources, found \(files.count) file(s)")
 
         // The explorer's entry points also live outside MetadataExplorer/: the
-        // "Explore Metadata" toolbar/list buttons in ContentView.swift and the
-        // "Explore Metadata…" menu command in MarcutApp.swift. Both files are
-        // otherwise far too large and general-purpose to scan whole (F7) -- most of
-        // their content has nothing to do with the explorer and would produce
-        // meaningless false positives/negatives on these invariants -- so only the
-        // regions marked `// MARK: Metadata Explorer entry point begin/end` are
-        // scanned.
-        for name in ["ContentView.swift", "MarcutApp.swift"] {
+        // "Explore Metadata" toolbar/list-row buttons in ContentView.swift and the
+        // "Explore Metadata…" menu command (⌘⇧E) in MarcutApp.swift. Those two
+        // files are otherwise far too large and general-purpose to scan whole (F7)
+        // -- most of their content has nothing to do with the explorer and would
+        // produce meaningless false positives/negatives on these invariants -- so
+        // only the regions marked `// MARK: Metadata Explorer entry point
+        // begin/end` are scanned. DocumentRedactionViewModel.swift carries no entry
+        // point today (the launcher lives in MetadataExplorer/
+        // MetadataExplorerLauncher.swift, which is scanned whole) and is listed only
+        // so `testExplorerEntryPointsAllLieInsideMarkedRegions` catches one being
+        // added there unmarked.
+        for name in Self.explorerEntryPointHostFiles {
             let url = sourcesRoot.appendingPathComponent(name)
             let text = try String(contentsOf: url, encoding: .utf8)
             let regions = explorerEntryPointRegions(in: text)
-            XCTAssertGreaterThan(regions.count, 0, "expected at least one explorer entry point region in \(name)")
             for (index, region) in regions.enumerated() {
                 files.append(("\(name) (entry point \(index + 1))", stripComments(region)))
             }
         }
+        XCTAssertGreaterThan(
+            files.count, 10,
+            "expected the explorer's sources plus at least one marked entry point region"
+        )
         return files
     }
 
@@ -4820,6 +4839,44 @@ final class MarcutAppTests: XCTestCase {
                 )
             }
         }
+    }
+
+    /// N4: the marker regions are only as good as their coverage -- an entry point
+    /// added outside a marked region would simply not be scanned, and every
+    /// invariant above would pass vacuously for it. Every occurrence of
+    /// `openMetadataExplorer` / `MetadataExplorerLauncher` in the app-wide host
+    /// files must therefore lie inside a `// MARK: Metadata Explorer entry point
+    /// begin/end` pair.
+    func testExplorerEntryPointsAllLieInsideMarkedRegions() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourcesRoot = testsDirectory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+
+        var totalOccurrences = 0
+        for name in Self.explorerEntryPointHostFiles {
+            let url = sourcesRoot.appendingPathComponent(name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let markedRanges = explorerEntryPointRanges(in: text)
+
+            for token in ["openMetadataExplorer", "MetadataExplorerLauncher"] {
+                var searchStart = text.startIndex
+                while let found = text.range(of: token, range: searchStart ..< text.endIndex) {
+                    totalOccurrences += 1
+                    let line = text[..<found.lowerBound].split(
+                        separator: "\n", omittingEmptySubsequences: false
+                    ).count
+                    XCTAssertTrue(
+                        markedRanges.contains { $0.contains(found.lowerBound) },
+                        "\(name):\(line) uses \(token) outside a `// MARK: Metadata Explorer entry point "
+                            + "begin/end` region, so the explorer's security invariants never scan it"
+                    )
+                    searchStart = found.upperBound
+                }
+            }
+        }
+        XCTAssertGreaterThan(totalOccurrences, 0, "expected at least one explorer entry point in the host files")
     }
 
     /// Every filesystem path the explorer derives from report JSON goes through
