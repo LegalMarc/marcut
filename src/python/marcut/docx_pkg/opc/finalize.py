@@ -213,6 +213,23 @@ def restore_entry_metadata(
     introduced) gets :data:`CANONICAL_DATE_TIME` and
     :data:`CANONICAL_CREATE_SYSTEM`, never the wall clock.
 
+    **Every entry's ZIP extra field is dropped**, restored or not (F8/F10,
+    docs/design/metadata_inventory_v2.md). Each entry is rewritten as a
+    fresh ``zipfile.ZipInfo(item.filename, ...)``, which starts with
+    ``extra=b""`` and is never assigned ``item.extra`` -- unlike
+    ``comment``, which is carried over explicitly a few lines below. The
+    extra field is where a Zip64 marker, a Unix UID/GID/timestamp block, or
+    an NTFS timestamp block would live; ``python-docx``/``zipfile`` do not
+    write one on a normal-sized DOCX part, and Marcut's own writer never
+    needs one, so a producer-specific extra field surviving into "restored"
+    output would itself be a second, un-restored leak this function exists
+    to prevent -- the same reasoning ``normalize_container``'s
+    :func:`_canonical_info` already applies unconditionally (``info.extra =
+    b""``). A source that legitimately relied on its extra field (rare
+    outside signed or dual-format archives, neither of which is a DOCX
+    part) would lose it here; nothing in this codebase currently produces
+    or depends on one.
+
     Returns ``True`` when the file was rewritten.
     """
     source_infos = source_infos or {}

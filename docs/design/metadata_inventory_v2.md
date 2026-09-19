@@ -40,8 +40,36 @@ raw source text, which could match a docstring or conflate
 non-`FAILED` one for the same spec/part (N9), alongside the nits (a
 duplicated sample payload in `story._count_findings`, locator-qualified
 fallback explanations so probes sharing one coarse surface stay
-distinguishable, and a corrected `CHANGELOG` combination count). Phases
-P3-P9 and S2-S7 remain (see the plan,
+distinguishable, and a corrected `CHANGELOG` combination count). **The P2
+review pass (F1-F5, F7, F8/F10, Q2) is closed:** `RevisionWriter` stamps
+the canonical `1980-01-01T00:00:00Z` sentinel on Marcut's own
+`w:ins`/`w:del` marks when `normalize_container` is on instead of
+`datetime.now()` unconditionally, which had falsified ADR 0002's
+byte-identity claim on every output (F1); `word/people.xml`'s
+`w15:person`/`w15:presenceInfo` (an AAD `w15:userId`) is anonymized by
+`anonymize_revision_authors`, a second author-identity surface
+`_AUTHORED_QNAMES` never covered (F2); `DocxMap.refinalize_container`
+re-runs the restore-or-normalize finalizer after the post-save
+accept-revisions rewrite in `_finalize_and_write`, which otherwise
+un-canonicalized `external_attr` and reverted re-serialized parts'
+declaration (F3); `scrub_metadata_only` validates against the live
+`dm.warnings` list instead of a copy that silently dropped
+`INPUT_PACKAGE_INVALID`/`PACKAGE_VALIDATION_FAILED`/warn-mode
+`OUTPUT_PACKAGE_INVALID` (F4); `docx_revisions.REVISION_PART_PATTERNS`
+covers `word/glossary/*`, which `clean_track_changes`'s accept pass had
+never selected even though the anonymization probe already did (F5);
+`normalize_container` prunes a dangling `Override` (a part a scrub
+removed) alongside the `Default` entries it already pruned (F7); the ADR
+0002 byte-identity claim is annotated with the F1 fix and its pinning
+test, and `restore_entry_metadata`'s docstring now states it drops every
+entry's ZIP extra field and why (F8/F10); and a dropped
+`w:cellDel`/`w:cellMerge` marker emits `TABLE_REVISION_ACCEPTED_AS_MARKER`
+instead of silently diverging from what Word's own accept-all would do
+(Q2). F6 (case-variant sibling-part renaming), F9
+(`revisions.authorship`/`story.track_changes` row duplication -- an S3
+rendering decision) and F11 (`preserve_authors` matching on display name)
+are deliberately deferred; see "Deferred from the P2 review" below.
+Phases P3-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -424,6 +452,49 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
 - **`tests/scripts/run_metadata_matrix.py::validate_docx` now delegates**
   to `validate_package` rather than being replaced by it, so the harness's
   CSV column keeps its string-per-issue shape.
+
+## Deferred from the P2 review (do not implement without re-scoping)
+
+The P2 re-review (F1-F5, F7, F8/F10, Q2 above) closed every finding except
+these three, deliberately deferred rather than folded into that pass:
+
+- **F6: case-variant rename of sibling parts.** `normalize_container`
+  renames a part whose ZIP spelling differs only in case from the spelling
+  its own relationship or `Override` uses (see "The canonical shape"
+  above), but does not also rename that part's `_rels/<name>.rels` sibling
+  or any `itemProps*.xml` companion a custom XML part carries -- those keep
+  their original spelling even after the part they describe is renamed.
+  Narrow in practice (a case-variant part name is already a producer
+  anomaly `normalize_container` is compensating for, and a case-insensitive
+  filesystem masks the mismatch on macOS, which is why it has not surfaced
+  as a real-document bug), but doing it correctly means resolving every
+  sibling-naming convention (`.rels`, `itemProps`, and whatever a future
+  part kind introduces) rather than special-casing the two known today.
+- **F9: `revisions.authorship` and `story.track_changes` report the same
+  underlying revisions as two separate rows.** `revisions.authorship`
+  reports *attributes* (who/when) per revision-bearing part;
+  `story.track_changes` reports *revisions* (what changed) -- deliberately
+  split by the docstring in `docx_pkg/probes/revisions.py` so the same
+  author is not collected twice into `identities`, but a reader of the raw
+  `observations` list still sees two entries for what is, structurally,
+  one tracked change. S3 (the inventory explorer UI, per the phasing table
+  in `docs/plans/2026-09-10-metadata-inventory-v2.md`) is where this
+  becomes a rendering decision -- surfacing the pair as one row with two
+  facets -- rather than a P2 data-layer change that would have to guess at
+  a UI it cannot yet see.
+- **F11: `preserve_authors` matches on display name.** `DocxMap.author_name`
+  ("Marcut" by default) is compared against `w:author`/`w15:author` as a
+  literal string, both in `rewrite_docx_zip`'s stream-phase exemption and
+  `probes/revisions.py`'s `_anonymize_element`/`_anonymize_person_element`.
+  A document whose *editor* happens to be named "Marcut" (or whatever
+  `author_name` is configured to) would be spuriously exempted from
+  anonymization -- the match has no way to distinguish "this is Marcut's
+  own redaction mark" from "a person named Marcut edited this document." A
+  stabler identity (a reserved GUID-style author string, or a dedicated
+  marker attribute Marcut's own `w:ins`/`w:del` elements carry and no real
+  editor would) closes this properly, but changes the on-disk shape of
+  every redaction mark Marcut has ever written and is a coordinated
+  Python+Swift change, not a one-file fix.
 
 ## Verification
 

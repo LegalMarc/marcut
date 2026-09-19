@@ -112,7 +112,13 @@ calling it new would fail runs over already-damaged inputs.
 Easier:
 
 - Two redactions of the same input with the same settings are byte-identical,
-  so a diff of two outputs shows content changes and nothing else.
+  so a diff of two outputs shows content changes and nothing else. (The ZIP
+  layer alone was not sufficient for this: `RevisionWriter` stamped
+  `datetime.now()` on every `w:ins`/`w:del` it wrote regardless of
+  `normalize_container`, which the P2 review caught as F1 --
+  `docs/design/metadata_inventory_v2.md` -- and fixed by threading the same
+  canonical-vs-real decision into `RevisionWriter` itself. Pinned by
+  `tests/test_container_normalization.py::TestRunRedactionOutput::test_two_redactions_are_byte_identical`.)
 - The redaction time is not in the document, on any path.
 - A scrub that breaks a package fails loudly instead of shipping a file that
   prompts Word to repair it.
