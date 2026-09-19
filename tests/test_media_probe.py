@@ -1,0 +1,286 @@
+"""``probes/media.py``: inspection, scrubbing and quarantine (plan P3).
+
+The fixture is a DOCX with a picture in every place Word actually puts one
+-- ``word/media/``, a header's own media relationship, an embedding, and
+chart media -- in five formats, plus one deliberately broken JPEG that the
+fail-closed parser must refuse.
+"""
+
+from __future__ import annotations
+
+import zipfile
+from xml.etree import ElementTree as ET
+
+import pytest
+from docx import Document
+
+from marcut.docx_pkg import binary
+from marcut.docx_pkg.opc.package import OpcPackage
+from marcut.docx_pkg.opc.validate import validate_package
+from marcut.docx_pkg.probes.base import InspectContext, ScrubContext
+from marcut.docx_pkg.probes.media import MediaProbe
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+from tests import binary_fixtures as bfx
+from tests.docx_io_golden.fixtures import (
+    _add_default_content_type,
+    _add_relationship,
+    _patch_zip,
+    _qn,
+    _read_zip_entry,
+    _write_document_xml,
+)
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+V_NS = "urn:schemas-microsoft-com:vml"
+IMAGE_REL = f"{R_NS}/image"
+
+#: ``part name -> (bytes, relationship id, owning .rels part)``.
+BROKEN_PART = "word/media/broken.jpeg"
+
+
+def _broken_jpeg() -> bytes:
+    """A real JPEG truncated mid-segment: recognized format, unparseable."""
+    return bfx.build_jpeg()[:40]
+
+
+MEDIA_PARTS = {
+    "word/media/image1.jpeg": bfx.build_jpeg,
+    "word/media/image2.png": bfx.build_png,
+    "word/media/image3.gif": bfx.build_gif,
+    "word/media/image4.tiff": bfx.build_tiff,
+    "word/media/image5.webp": bfx.build_webp,
+    "word/embeddings/embedded.png": bfx.build_png,
+    "word/charts/media/chart1.png": bfx.build_png,
+    BROKEN_PART: _broken_jpeg,
+}
+
+
+def _drawing_paragraph(rel_id: str) -> ET.Element:
+    para = ET.Element(_qn(W_NS, "p"))
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    drawing = ET.SubElement(run, _qn(W_NS, "drawing"))
+    inline = ET.SubElement(drawing, _qn(WP_NS, "inline"))
+    graphic = ET.SubElement(inline, _qn(A_NS, "graphic"))
+    graphic_data = ET.SubElement(graphic, _qn(A_NS, "graphicData"))
+    ET.SubElement(graphic_data, _qn(A_NS, "blip"), {_qn(R_NS, "embed"): rel_id})
+    return para
+
+
+def _pict_paragraph(rel_id: str) -> ET.Element:
+    para = ET.Element(_qn(W_NS, "p"))
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    pict = ET.SubElement(run, _qn(W_NS, "pict"))
+    shape = ET.SubElement(pict, _qn(V_NS, "shape"))
+    ET.SubElement(shape, _qn(V_NS, "imagedata"), {_qn(R_NS, "id"): rel_id})
+    return para
+
+
+def build_media_docx(path: str) -> None:
+    """A DOCX with pictures in body, header, embeddings and chart media."""
+    doc = Document()
+    doc.add_paragraph("A document with pictures.")
+    doc.sections[0].header.paragraphs[0].text = "Header"
+    doc.save(path)
+
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    for extension, media_type in (
+        ("jpeg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif"),
+        ("tiff", "image/tiff"), ("webp", "image/webp"),
+    ):
+        content_types = _add_default_content_type(content_types, extension, media_type)
+
+    doc_rels = _read_zip_entry(path, "word/_rels/document.xml.rels")
+    for index, name in enumerate(
+        ["word/media/image1.jpeg", "word/media/image2.png", "word/media/image3.gif",
+         "word/media/image4.tiff", "word/media/image5.webp",
+         "word/embeddings/embedded.png", "word/charts/media/chart1.png"],
+        start=1,
+    ):
+        target = name[len("word/"):]
+        doc_rels = _add_relationship(doc_rels, f"rIdImg{index}", IMAGE_REL, target)
+
+    header_rels_name = "word/_rels/header1.xml.rels"
+    header_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rIdBroken" '
+        b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+        b'Target="media/broken.jpeg"/></Relationships>'
+    )
+
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {
+            header_rels_name: header_rels,
+            **{name: builder() for name, builder in MEDIA_PARTS.items()},
+        },
+    )
+
+    root = ET.fromstring(_read_zip_entry(path, "word/document.xml"))
+    body = root.find(_qn(W_NS, "body"))
+    for index in range(1, 8):
+        body.insert(0, _drawing_paragraph(f"rIdImg{index}"))
+    _write_document_xml(path, root)
+
+    header = ET.fromstring(_read_zip_entry(path, "word/header1.xml"))
+    header.append(_pict_paragraph("rIdBroken"))
+    _patch_zip(path, {"word/header1.xml": ET.tostring(header, encoding="utf-8", xml_declaration=True)})
+
+
+@pytest.fixture()
+def media_docx(tmp_path) -> str:
+    path = str(tmp_path / "media.docx")
+    build_media_docx(path)
+    return path
+
+
+def _inspect(path: str, settings=None):
+    probe = MediaProbe()
+    ctx = InspectContext(settings=settings or MetadataCleaningSettings())
+    with OpcPackage.open(path) as pkg:
+        return probe.inspect(pkg, ctx), ctx
+
+
+def _scrub_settings(**overrides) -> MetadataCleaningSettings:
+    """Only the media settings on.
+
+    The ``maximum`` preset also removes headers, embeddings and orphans,
+    which would delete the very parts these tests are about; starting from
+    ``none`` keeps each assertion about the media probe alone.
+    """
+    settings = MetadataCleaningSettings.from_preset("none")
+    settings.clean_image_exif = True
+    for name, value in overrides.items():
+        setattr(settings, name, value)
+    return settings
+
+
+def _entry_names(path: str):
+    with zipfile.ZipFile(path) as zf:
+        return set(zf.namelist())
+
+
+class TestInspect:
+    def test_every_format_and_location_is_inspected(self, media_docx):
+        findings, _ctx = _inspect(media_docx)
+        parts = {f.part for f in findings}
+        for name in MEDIA_PARTS:
+            assert name in parts, f"{name} was not inspected"
+
+    def test_gps_is_its_own_critical_observation(self, media_docx):
+        findings, _ctx = _inspect(media_docx)
+        gps = [f for f in findings if f.locator_value.endswith("#gps")]
+        assert gps, "a JPEG with an Exif GPS IFD must raise its own observation"
+        assert all(f.severity.value == "critical" for f in gps)
+        assert {f.part for f in gps} == {"word/media/image1.jpeg", "word/media/image4.tiff"}
+
+    def test_unparseable_part_is_reported_not_silently_skipped(self, media_docx):
+        findings, ctx = _inspect(media_docx)
+        broken = [f for f in findings if f.part == BROKEN_PART]
+        assert broken and broken[0].locator_value.endswith("#format")
+        assert "unsupported" in str(broken[0].before)
+        assert any(w["code"] == "MEDIA_PARSE_FAILED" for w in ctx.warnings)
+
+    def test_unknown_format_warns_distinctly(self, tmp_path):
+        path = str(tmp_path / "unknown.docx")
+        build_media_docx(path)
+        _patch_zip(path, {"word/media/image3.gif": b"NOT-AN-IMAGE-AT-ALL" * 8})
+        _findings, ctx = _inspect(path)
+        assert any(w["code"] == "MEDIA_UNSUPPORTED_FORMAT" for w in ctx.warnings)
+
+
+class TestScrub:
+    def test_every_media_part_is_scrubbed_in_place(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings())
+        with zipfile.ZipFile(media_docx) as zf:
+            for name in MEDIA_PARTS:
+                if name == BROKEN_PART:
+                    continue
+                assert binary.inspect_media(zf.read(name)) == [], f"{name} still carries metadata"
+
+    def test_the_unparseable_part_survives_untouched(self, media_docx):
+        before = _read_zip_entry(media_docx, BROKEN_PART)
+        rewrite_docx_zip(media_docx, _scrub_settings())
+        assert _read_zip_entry(media_docx, BROKEN_PART) == before
+
+    def test_the_scrub_records_an_unsupported_action(self, media_docx):
+        actions = []
+        rewrite_docx_zip(media_docx, _scrub_settings(), actions=actions)
+        unsupported = [
+            a for a in actions
+            if a.probe_id == MediaProbe.spec.id and a.action.value == "unsupported"
+        ]
+        assert [a.part for a in unsupported] == [BROKEN_PART]
+
+    def test_setting_off_leaves_every_image_alone(self, media_docx):
+        before = {name: _read_zip_entry(media_docx, name) for name in MEDIA_PARTS}
+        settings = MetadataCleaningSettings.from_preset("none")
+        rewrite_docx_zip(media_docx, settings)
+        for name, data in before.items():
+            assert _read_zip_entry(media_docx, name) == data
+
+    def test_the_output_package_is_still_valid(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings())
+        assert validate_package(media_docx).errors == []
+
+
+class TestQuarantine:
+    def test_part_relationship_and_override_are_removed(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+        assert BROKEN_PART not in _entry_names(media_docx)
+        assert b"rIdBroken" not in _read_zip_entry(media_docx, "word/_rels/header1.xml.rels")
+        assert b"broken.jpeg" not in _read_zip_entry(media_docx, "[Content_Types].xml")
+
+    def test_the_referencing_picture_becomes_a_placeholder(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+        header = _read_zip_entry(media_docx, "word/header1.xml")
+        assert binary.PLACEHOLDER_IMAGE_TEXT.encode() in header
+        assert b"imagedata" not in header
+
+    def test_parseable_images_are_not_quarantined(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+        names = _entry_names(media_docx)
+        for name in MEDIA_PARTS:
+            assert (name in names) == (name != BROKEN_PART)
+        assert binary.PLACEHOLDER_IMAGE_TEXT.encode() not in _read_zip_entry(
+            media_docx, "word/document.xml"
+        )
+
+    def test_the_package_validates_after_quarantine(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+        assert validate_package(media_docx).errors == []
+
+    def test_a_warning_names_the_quarantine(self, media_docx):
+        warnings: list = []
+        _run_with_warnings(media_docx, _scrub_settings(replace_unparseable_media=True), warnings)
+        assert any(w["code"] == "MEDIA_QUARANTINED" for w in warnings)
+
+    def test_setting_off_keeps_the_unparseable_part(self, media_docx):
+        rewrite_docx_zip(media_docx, _scrub_settings())
+        assert BROKEN_PART in _entry_names(media_docx)
+
+
+def _run_with_warnings(path: str, settings, warnings: list) -> None:
+    """``rewrite_docx_zip`` with a caller-owned warning list.
+
+    ``rewrite_docx_zip`` builds its own ``ScrubContext``; the probe appends
+    warnings to it, so the test drives the probe's ``plan``/``apply``
+    directly against the same package to read them back.
+    """
+    from marcut.docx_pkg.probes.base import PartEditor
+
+    probe = MediaProbe()
+    ctx = ScrubContext(settings=settings, warnings=warnings)
+    with zipfile.ZipFile(path) as zin:
+        items = zin.infolist()
+        plan = probe.plan(zin, items, settings)
+        for item in items:
+            if item.filename in plan.removed_parts:
+                continue
+            editor = PartEditor(item.filename, zin.read(item.filename))
+            probe.apply(editor, settings, plan, ctx)

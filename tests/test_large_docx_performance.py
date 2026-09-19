@@ -182,14 +182,14 @@ def _make_fake_jpeg(filler_size: int, width: int = 100, height: int = 100) -> by
     app0 = b"JFIF\x00" + bytes([1, 1, 1]) + struct.pack(">HH", 72, 72) + bytes([0, 0])
     out += b"\xFF\xE0" + struct.pack(">H", len(app0) + 2) + app0
 
-    app1 = b"\x00\x00\x00\x00"
+    app1 = b"Exif\x00\x00" + b"II\x2a\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00\x00"
     out += b"\xFF\xE1" + struct.pack(">H", len(app1) + 2) + app1
 
     sof = bytes([8]) + struct.pack(">HH", height, width) + bytes([1]) + bytes([1, 0x11, 0])
     out += b"\xFF\xC0" + struct.pack(">H", len(sof) + 2) + sof
 
     out += b"\xFF\xDA" + struct.pack(">H", 2)  # SOS, no header content
-    out += os.urandom(filler_size)
+    out += os.urandom(filler_size).replace(b"\xFF", b"\x7F")
     out += b"\xFF\xD9"  # EOI
     return bytes(out)
 
@@ -292,6 +292,30 @@ def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
         f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
         f"-- possible streaming regression (whole parts being buffered again)"
     )
+
+
+def test_media_heavy_rewrite_actually_strips_every_image(tmp_path):
+    """P3 companion to the bound above: the memory assertion is only
+    meaningful if the rewrite is really doing the work. A fixture the parser
+    fails closed on would pass any RSS bound trivially, so pin that the
+    media probe parsed and stripped every image in a (small) media-heavy
+    package."""
+    from marcut.docx_pkg import binary
+    from marcut.docx_pkg.settings import MetadataCleaningSettings
+    from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+
+    docx_path = tmp_path / "media_small.docx"
+    _build_media_heavy_docx(docx_path, n_images=3, image_size=64 * 1024)
+    with zipfile.ZipFile(docx_path) as zf:
+        media = [n for n in zf.namelist() if n.startswith("word/media/")]
+        assert media
+        assert all(binary.inspect_media(zf.read(n)) for n in media), "fixture carries no metadata"
+
+    rewrite_docx_zip(str(docx_path), MetadataCleaningSettings())
+
+    with zipfile.ZipFile(docx_path) as zf:
+        for name in media:
+            assert binary.inspect_media(zf.read(name)) == [], name
 
 
 def test_inspect_peak_memory_bounded(tmp_path):
