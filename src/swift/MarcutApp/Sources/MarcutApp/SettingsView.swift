@@ -13,8 +13,10 @@ struct SettingsView: View {
     /// The setting the metadata sheet should open focused on, taken from
     /// `viewModel.pendingMetadataSettingFocus` (the Metadata Explorer's "Jump to
     /// setting"). Held here for as long as the sheet is presented, so the view
-    /// model's hook can be cleared immediately and a second jump re-triggers.
-    @State private var metadataFocusKey: String?
+    /// model's hook can be cleared immediately and a second jump re-triggers --
+    /// including a repeat jump to the same setting, which the request's bumped
+    /// sequence number keeps distinct (N2).
+    @State private var metadataFocus: MetadataFocusRequest?
     @State private var showingLogViewer = false
     @State private var metadataSettings = MetadataCleaningSettings.load()
     @StateObject private var overridesController = SettingsOverridesController()
@@ -38,14 +40,15 @@ struct SettingsView: View {
     private func consumePendingMetadataFocus() {
         let decision = MetadataFocusPresenter.decide(
             pendingKey: viewModel.pendingMetadataSettingFocus,
-            isSheetPresented: showingMetadataEditor
+            isSheetPresented: showingMetadataEditor,
+            previous: metadataFocus
         )
-        guard let key = decision.focusKey else { return }
+        guard let request = decision.request else { return }
         viewModel.pendingMetadataSettingFocus = nil
         if decision.reloadSettings {
             metadataSettings = MetadataCleaningSettings.load()
         }
-        metadataFocusKey = key
+        metadataFocus = request
         showingMetadataEditor = decision.presentSheet
     }
 
@@ -256,10 +259,10 @@ struct SettingsView: View {
             )
         }
         .sheet(isPresented: $showingMetadataEditor) {
-            MetadataCleaningSheet(settings: $metadataSettings, initialFocusKey: metadataFocusKey)
+            MetadataCleaningSheet(settings: $metadataSettings, initialFocus: metadataFocus)
         }
         .onChange(of: showingMetadataEditor) { _, isPresented in
-            if !isPresented { metadataFocusKey = nil }
+            if !isPresented { metadataFocus = nil }
         }
         .onAppear { consumePendingMetadataFocus() }
         .onChange(of: viewModel.pendingMetadataSettingFocus) { _, _ in

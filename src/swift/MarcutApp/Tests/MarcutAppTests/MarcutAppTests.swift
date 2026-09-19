@@ -4432,12 +4432,12 @@ final class MarcutAppTests: XCTestCase {
     /// unsaved toggle is silently lost.
     func testMetadataFocusReloadsSettingsOnlyWhenTheSheetIsClosed() {
         let closed = MetadataFocusPresenter.decide(pendingKey: "clean_author", isSheetPresented: false)
-        XCTAssertEqual(closed.focusKey, "clean_author")
+        XCTAssertEqual(closed.request?.key, "clean_author")
         XCTAssertTrue(closed.reloadSettings, "a first jump opens the sheet on freshly-loaded settings")
         XCTAssertTrue(closed.presentSheet)
 
         let open = MetadataFocusPresenter.decide(pendingKey: "clean_company", isSheetPresented: true)
-        XCTAssertEqual(open.focusKey, "clean_company")
+        XCTAssertEqual(open.request?.key, "clean_company")
         XCTAssertFalse(open.reloadSettings, "a jump into an open sheet must not discard unsaved edits")
         XCTAssertTrue(open.presentSheet)
     }
@@ -4453,6 +4453,28 @@ final class MarcutAppTests: XCTestCase {
             MetadataFocusPresenter.decide(pendingKey: nil, isSheetPresented: true),
             MetadataFocusPresenter.Decision.idle
         )
+    }
+
+    /// N2: jumping twice to the *same* setting must still produce a new request
+    /// value. `MetadataCleaningSheet` re-focuses from `.onChange(of: initialFocus)`,
+    /// which never fires when the value is unchanged, so a bare key would leave the
+    /// second jump silently doing nothing.
+    func testRepeatJumpToTheSameSettingProducesADistinctRequest() {
+        let first = MetadataFocusPresenter.decide(
+            pendingKey: "clean_author", isSheetPresented: false, previous: nil
+        ).request
+        let second = MetadataFocusPresenter.decide(
+            pendingKey: "clean_author", isSheetPresented: true, previous: first
+        ).request
+
+        XCTAssertEqual(first?.key, second?.key)
+        XCTAssertNotEqual(first, second, "a repeat jump must be a distinct value, or .onChange never fires")
+        XCTAssertEqual(second?.sequence, (first?.sequence ?? 0) + 1)
+
+        let third = MetadataFocusPresenter.decide(
+            pendingKey: "clean_company", isSheetPresented: true, previous: second
+        ).request
+        XCTAssertEqual(third?.sequence, (second?.sequence ?? 0) + 1, "the sequence is monotonic across keys too")
     }
 
     func testJumpToKnownMetadataSettingSetsPendingFocus() {

@@ -9,16 +9,17 @@ struct MetadataCleaningSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    /// The Python setting name (`clean_author`) the sheet should open focused on,
-    /// set by the Metadata Explorer's "Jump to setting" action. `nil` for every
-    /// ordinary presentation of the sheet.
+    /// The focus request (a Python setting name such as `clean_author`, plus a
+    /// per-jump sequence number) the sheet should open focused on, set by the
+    /// Metadata Explorer's "Jump to setting" action. `nil` for every ordinary
+    /// presentation of the sheet.
     ///
     /// A focused open switches to Custom (the per-field toggles are only meaningful
     /// there), expands that field's group, scrolls its row into view and pulses a
     /// highlight behind it. An unknown key -- a Python setting whose Swift mirror
     /// has not landed yet -- is simply ignored here; the explorer is what tells the
     /// user the setting is not available in this version.
-    let initialFocusKey: String?
+    let initialFocus: MetadataFocusRequest?
 
     /// The anchor id currently pulsing, or `nil`. Cleared after the pulse so a
     /// re-open does not leave a stale highlight.
@@ -33,9 +34,9 @@ struct MetadataCleaningSheet: View {
         "advancedHardening",
     ]
 
-    init(settings: Binding<MetadataCleaningSettings>, initialFocusKey: String? = nil) {
+    init(settings: Binding<MetadataCleaningSettings>, initialFocus: MetadataFocusRequest? = nil) {
         self._settings = settings
-        self.initialFocusKey = initialFocusKey
+        self.initialFocus = initialFocus
         let currentPreset = settings.wrappedValue.detectPreset()
         self._selectedPreset = State(initialValue: currentPreset)
         self._customSettings = State(initialValue: settings.wrappedValue)
@@ -566,11 +567,13 @@ struct MetadataCleaningSheet: View {
             }
             .onAppear { focusInitialSetting(using: scrollProxy) }
             // F9: a second "Jump to setting" while this sheet is already presented
-            // changes `initialFocusKey` (the parent clears/re-sets
-            // `metadataFocusKey`) but does not dismiss and re-present the sheet, so
-            // `.onAppear` alone never fires again. Observing the key directly
-            // re-focuses on every change, not just the first.
-            .onChange(of: initialFocusKey) { _, _ in focusInitialSetting(using: scrollProxy) }
+            // changes `initialFocus` (the parent clears/re-sets `metadataFocus`) but
+            // does not dismiss and re-present the sheet, so `.onAppear` alone never
+            // fires again. Observing the request directly re-focuses on every
+            // change. N2: the request carries a bumped sequence number, so a repeat
+            // jump to the *same* setting is still a change and still re-scrolls and
+            // re-pulses -- observing the bare key would not fire at all.
+            .onChange(of: initialFocus) { _, _ in focusInitialSetting(using: scrollProxy) }
             }
 
             Divider()
@@ -613,7 +616,7 @@ struct MetadataCleaningSheet: View {
     /// view and pulses a highlight behind it. No-op when the sheet was opened
     /// normally or when the key has no Swift mirror yet.
     private func focusInitialSetting(using proxy: ScrollViewProxy) {
-        guard let key = initialFocusKey,
+        guard let key = initialFocus?.key,
               let field = MetadataCleaningSettings.field(forPythonKey: key)
         else {
             return
@@ -1042,5 +1045,5 @@ struct MetadataGroupView: View {
 }
 
 #Preview {
-    MetadataCleaningSheet(settings: .constant(.default), initialFocusKey: nil)
+    MetadataCleaningSheet(settings: .constant(.default), initialFocus: nil)
 }
