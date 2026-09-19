@@ -3996,6 +3996,206 @@ final class MarcutAppTests: XCTestCase {
             XCTAssertNotNil(section.plannedPhase, "\(section.title) must name the phase that implements it")
         }
     }
+
+    // MARK: - Metadata Explorer: settings field registry
+
+    /// The registry must cover every mirrored `CodingKeys` case exactly once. The
+    /// coding keys are read back out of an encoded settings value rather than
+    /// hand-listed, so a new field cannot be added to the model without this failing.
+    func testFieldRegistryCoversEveryMirroredCodingKey() throws {
+        let encoded = try JSONEncoder().encode(MetadataCleaningSettings())
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        let codingKeys = Set(object.keys)
+        let registryKeys = Set(MetadataCleaningSettings.fieldRegistry.map(\.codingKey))
+
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 71)
+        // `cleanReviewComments` is the 72nd CodingKeys case but is decode-only (a
+        // legacy convenience flag that sets both review-comment fields), so it never
+        // appears in an encoded payload and is correctly absent from the registry.
+        XCTAssertEqual(codingKeys, registryKeys)
+        XCTAssertFalse(codingKeys.contains("cleanReviewComments"))
+        XCTAssertEqual(
+            Set(MetadataCleaningSettings.fieldRegistry.map(\.pythonKey)).count,
+            MetadataCleaningSettings.fieldRegistry.count,
+            "python keys are unique"
+        )
+    }
+
+    /// Every entry's keyPath must reach a different field: toggling one entry must
+    /// flip exactly one boolean.
+    func testFieldRegistryKeyPathsAreDistinct() throws {
+        for field in MetadataCleaningSettings.fieldRegistry {
+            var settings = MetadataCleaningSettings.none
+            settings[keyPath: field.keyPath] = true
+
+            let encoded = try JSONEncoder().encode(settings)
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            let flipped = object.filter { ($0.value as? Bool) == true }.keys.sorted()
+
+            XCTAssertEqual(
+                flipped, [field.codingKey],
+                "\(field.pythonKey)'s keyPath does not uniquely address \(field.codingKey)"
+            )
+        }
+    }
+
+    /// The anchor ids must be exactly the accessibility identifiers
+    /// `MetadataGroupView` assigns, or "jump to setting" scrolls to nothing.
+    func testFieldRegistryAnchorIDsMatchTheSheetIdentifiers() {
+        let sheetGroups: Set<String> = [
+            "appProperties", "coreProperties", "customProperties",
+            "documentStructure", "embeddedContent", "advancedHardening",
+        ]
+
+        for field in MetadataCleaningSettings.fieldRegistry {
+            XCTAssertTrue(sheetGroups.contains(field.group), "\(field.pythonKey) names group \(field.group)")
+            XCTAssertEqual(field.anchorID, "metadata.\(field.group).item.\(field.label)")
+            XCTAssertFalse(field.label.isEmpty)
+        }
+        XCTAssertEqual(
+            Set(MetadataCleaningSettings.fieldRegistry.map(\.anchorID)).count,
+            MetadataCleaningSettings.fieldRegistry.count,
+            "anchor ids must be unique, or a jump is ambiguous"
+        )
+        // Spot-check one well-known row end to end.
+        XCTAssertEqual(
+            MetadataCleaningSettings.field(forPythonKey: "clean_author")?.anchorID,
+            "metadata.coreProperties.item.Author"
+        )
+    }
+
+    // MARK: - Metadata Explorer: jump to setting
+
+    func testJumpToKnownMetadataSettingSetsPendingFocus() {
+        let viewModel = createTestViewModel()
+        var opened = 0
+
+        let handled = viewModel.jumpToMetadataSetting("clean_author", openSettings: { opened += 1 })
+
+        XCTAssertTrue(handled)
+        XCTAssertEqual(viewModel.pendingMetadataSettingFocus, "clean_author")
+        XCTAssertEqual(opened, 1)
+    }
+
+    /// Python's phases run ahead of Swift's: a setting whose mirror lands in S6 must
+    /// be reported, not silently ignored.
+    func testJumpToUnknownMetadataSettingIsRefused() {
+        let viewModel = createTestViewModel()
+        var opened = 0
+
+        let handled = viewModel.jumpToMetadataSetting("normalize_container", openSettings: { opened += 1 })
+
+        XCTAssertFalse(handled)
+        XCTAssertNil(viewModel.pendingMetadataSettingFocus)
+        XCTAssertEqual(opened, 0)
+    }
+
+    /// The explorer turns that refusal into a message the user sees.
+    func testExplorerReportsUnavailableSetting() throws {
+        var actions = ExplorerActions()
+        actions.jumpToSetting = { _ in false }
+        let viewModel = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+
+        viewModel.jumpToSetting("normalize_container")
+
+        let message = try XCTUnwrap(viewModel.settingUnavailableMessage)
+        XCTAssertTrue(message.contains("normalize_container"))
+    }
+
+    // MARK: - Metadata Explorer: auto-open and burn
+
+    func testAutoOpenMetadataExplorerDefaultsOn() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "explorer-autoopen-\(UUID().uuidString)"))
+        defer { suite.removePersistentDomain(forName: suite.description) }
+        let viewModel = createTestViewModel(defaults: suite)
+
+        XCTAssertTrue(viewModel.autoOpenMetadataExplorer, "the explorer opens after a single-document extract")
+
+        suite.set(false, forKey: DefaultsKey.autoOpenMetadataExplorer.key)
+        XCTAssertFalse(viewModel.autoOpenMetadataExplorer)
+    }
+
+    /// Burning from the explorer erases the files, drops the store record and clears
+    /// the row's headers and report URLs, so nothing in the UI points at bytes that
+    /// are gone.
+    func testBurnInventoryReportEvictsRecordAndClearsRow() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-vm-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let jsonURL = dir.appendingPathComponent("report.json")
+        let htmlURL = dir.appendingPathComponent("report.html")
+        try loadInventoryFixture("inventory_v2_inspect").write(to: jsonURL)
+        try Data("<html></html>".utf8).write(to: htmlURL)
+        let forensic = dir.appendingPathComponent("forensic_explorer/pre_scrub", isDirectory: true)
+        try fm.createDirectory(at: forensic, withIntermediateDirectories: true)
+        try Data("<w:document/>".utf8).write(to: forensic.appendingPathComponent("document.xml"))
+
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        item.metadataReportOutputURL = jsonURL
+        item.metadataReportHTMLOutputURL = htmlURL
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        viewModel.metadataInventoryStore.register(
+            documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: htmlURL
+        )
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertTrue(viewModel.canExploreMetadata(item))
+
+        XCTAssertTrue(viewModel.burnInventoryReport(item, kind: .inspect))
+
+        XCTAssertFalse(fm.fileExists(atPath: jsonURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: htmlURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("forensic_explorer").path))
+        XCTAssertNil(viewModel.metadataInventoryStore.record(for: item.id, kind: .inspect))
+        XCTAssertTrue(item.inventoryHeaders.isEmpty)
+        XCTAssertNil(item.metadataReportOutputURL)
+        XCTAssertNil(item.metadataReportHTMLOutputURL)
+        XCTAssertFalse(viewModel.canExploreMetadata(item))
+    }
+
+    /// The Explore affordances gate on an inventory record, not on the HTML report,
+    /// and the toolbar button only acts when exactly one document has one.
+    func testExplorableItemSelection() throws {
+        let viewModel = createTestViewModel()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let first = DocumentItem(url: URL(fileURLWithPath: "/tmp/a.docx"))
+        let second = DocumentItem(url: URL(fileURLWithPath: "/tmp/b.docx"))
+        viewModel.items = [first, second]
+
+        XCTAssertNil(viewModel.soleExplorableItem)
+        XCTAssertFalse(viewModel.canExploreMetadata(first))
+
+        viewModel.metadataInventoryStore.register(documentID: first.id, kind: .inspect, inventory: inventory)
+        first.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: first.id)
+        XCTAssertTrue(viewModel.canExploreMetadata(first))
+        XCTAssertEqual(viewModel.soleExplorableItem?.id, first.id)
+
+        viewModel.metadataInventoryStore.register(documentID: second.id, kind: .inspect, inventory: inventory)
+        second.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: second.id)
+        XCTAssertNil(viewModel.soleExplorableItem, "a batch has no single document to explore")
+    }
+
+    /// A scrub inventory is preferred over an inspect one for the same document: it
+    /// has both package sides and the real actions.
+    func testExplorerPrefersScrubInventoryOverInspect() throws {
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+
+        viewModel.metadataInventoryStore.register(documentID: item.id, kind: .inspect, inventory: inspect)
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .inspect)
+
+        viewModel.metadataInventoryStore.register(documentID: item.id, kind: .scrub, inventory: scrub)
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .scrub)
+    }
 }
 
 // MARK: - Test Extensions

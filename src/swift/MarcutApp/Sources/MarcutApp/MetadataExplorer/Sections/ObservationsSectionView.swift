@@ -100,7 +100,7 @@ struct ObservationsSectionView: View {
         }
 
         if let setting = selected.first?.setting, selected.count == 1 {
-            Button("Jump to Setting") { viewModel.actions.jumpToSetting(setting) }
+            Button("Jump to Setting") { viewModel.jumpToSetting(setting) }
         }
     }
 }
@@ -142,7 +142,7 @@ private struct ObservationInspector: View {
                         }
                         if let setting = observation.setting {
                             Button {
-                                viewModel.actions.jumpToSetting(setting)
+                                viewModel.jumpToSetting(setting)
                             } label: {
                                 Label("Jump to Setting", systemImage: "arrow.right.circle")
                             }

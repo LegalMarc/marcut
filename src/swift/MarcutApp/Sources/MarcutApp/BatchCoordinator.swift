@@ -37,6 +37,11 @@ final class BatchCoordinator {
     /// Writes the view model's `@Published var batchETA` -- reset to `nil` at the start of every
     /// `processAllDocuments` run, since estimates never persist across runs or app launches.
     private let setBatchETA: (TimeInterval?) -> Void
+    /// Called once `generateMetadataReportsInPlace` has finished, with the items it
+    /// actually ran. The view model decides what to do with that (S2: auto-open the
+    /// Metadata Explorer for a single-document run); this collaborator stays out of
+    /// window management.
+    private let didFinishMetadataReports: ([DocumentItem]) -> Void
 
     /// Every other member of this file reads the runner through here, mirroring
     /// `DocumentRedactionViewModel.pythonRunner`/`ProcessRunner.pythonRunner`.
@@ -70,7 +75,8 @@ final class BatchCoordinator {
         runnerProvider: @escaping () -> (any RedactionRunning)?,
         itemsProvider: @escaping () -> [DocumentItem],
         updateState: @escaping () -> Void,
-        setBatchETA: @escaping (TimeInterval?) -> Void
+        setBatchETA: @escaping (TimeInterval?) -> Void,
+        didFinishMetadataReports: @escaping ([DocumentItem]) -> Void = { _ in }
     ) {
         self.defaults = defaults
         self.pythonBridge = pythonBridge
@@ -81,6 +87,7 @@ final class BatchCoordinator {
         self.itemsProvider = itemsProvider
         self.updateState = updateState
         self.setBatchETA = setBatchETA
+        self.didFinishMetadataReports = didFinishMetadataReports
     }
 
     deinit {
@@ -427,6 +434,7 @@ final class BatchCoordinator {
         }
 
         updateState()
+        didFinishMetadataReports(validItems)
     }
 
     func stopProcessing() {

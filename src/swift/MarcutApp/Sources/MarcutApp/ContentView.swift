@@ -650,6 +650,26 @@ struct ContentView: View {
             .animation(.easeInOut(duration: 0.2), value: hasScrubWork)
             .accessibilityIdentifier("content.scrubMetadata")
 
+            // Explore the inventory of the one document that has one. Deliberately
+            // sized to its label rather than sharing the two action buttons' flexible
+            // width: it is a navigation affordance, not a third thing to run.
+            Button(action: { viewModel.soleExplorableItem.map { viewModel.openMetadataExplorer($0) } }) {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.3.group.bubble")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Explore")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .padding(.horizontal, 16)
+                .frame(height: actionButtonHeight)
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.soleExplorableItem == nil)
+            .help(viewModel.soleExplorableItem == nil
+                ? "Extract metadata for exactly one document to explore its inventory"
+                : "Open the Metadata Explorer")
+            .accessibilityIdentifier("content.exploreMetadata")
+
             // Process/Stop Button (right side)
             if isPreparing {
                 // Show progress indicator while preparing
@@ -1533,6 +1553,21 @@ struct DocumentRow: View {
                         accessibilityId: "document.openScrubReport.\(item.id.uuidString)"
                     )
 
+                    if canExploreMetadata {
+                        TooltipButton(
+                            action: {
+                                performUserAction(failureMessage: "The metadata inventory is not available yet.") {
+                                    viewModel.openMetadataExplorer(item)
+                                }
+                            },
+                            icon: "rectangle.3.group.bubble",
+                            tooltip: "Explore Metadata",
+                            description: "Opens the native Metadata Explorer for this document's inventory",
+                            isEnabled: true,
+                            accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
+                        )
+                    }
+
                     TooltipButton(
                         action: {
                             performUserAction(failureMessage: "The document is not available yet.") {
@@ -1561,6 +1596,21 @@ struct DocumentRow: View {
                             isEnabled: metadataReportAvailable,
                             accessibilityId: "document.openMetadataReport.\(item.id.uuidString)"
                         )
+                        if canExploreMetadata {
+                            TooltipButton(
+                                action: {
+                                    performUserAction(failureMessage: "The metadata inventory is not available yet.") {
+                                        viewModel.openMetadataExplorer(item)
+                                    }
+                                },
+                                icon: "rectangle.3.group.bubble",
+                                tooltip: "Explore Metadata",
+                                description: "Opens the native Metadata Explorer for this document's inventory",
+                                isEnabled: true,
+                                accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
+                            )
+                        }
+
                         TooltipButton(
                             action: {
                                 performUserAction(failureMessage: "The metadata report is not available yet.") {
@@ -1617,6 +1667,13 @@ struct DocumentRow: View {
 
     private var metadataReportAvailable: Bool {
         item.metadataReportOutputURL != nil || item.metadataReportHTMLOutputURL != nil
+    }
+
+    /// The Explore button appears only once this row has an inventory recorded --
+    /// an older Python, or a run whose report carried no v2 body, leaves the row
+    /// with the HTML report alone and no explorer to open.
+    private var canExploreMetadata: Bool {
+        viewModel.canExploreMetadata(item)
     }
 
     private var iconName: String {

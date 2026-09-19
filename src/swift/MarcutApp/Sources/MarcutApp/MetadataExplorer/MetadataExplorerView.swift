@@ -20,6 +20,18 @@ struct MetadataExplorerView: View {
                 .toolbar { toolbarContent }
         }
         .navigationTitle(viewModel.documentName)
+        .alert(
+            "Setting Not Available",
+            isPresented: Binding(
+                get: { viewModel.settingUnavailableMessage != nil },
+                set: { if !$0 { viewModel.settingUnavailableMessage = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+                .accessibilityIdentifier("explorer.settingUnavailable.ok")
+        } message: {
+            Text(viewModel.settingUnavailableMessage ?? "")
+        }
         .task {
             if !viewModel.isLoaded {
                 await viewModel.load(from: store)

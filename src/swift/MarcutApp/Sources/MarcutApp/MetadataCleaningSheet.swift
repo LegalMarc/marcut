@@ -9,6 +9,21 @@ struct MetadataCleaningSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
+    /// The Python setting name (`clean_author`) the sheet should open focused on,
+    /// set by the Metadata Explorer's "Jump to setting" action. `nil` for every
+    /// ordinary presentation of the sheet.
+    ///
+    /// A focused open switches to Custom (the per-field toggles are only meaningful
+    /// there), expands that field's group, scrolls its row into view and pulses a
+    /// highlight behind it. An unknown key -- a Python setting whose Swift mirror
+    /// has not landed yet -- is simply ignored here; the explorer is what tells the
+    /// user the setting is not available in this version.
+    let initialFocusKey: String?
+
+    /// The anchor id currently pulsing, or `nil`. Cleared after the pulse so a
+    /// re-open does not leave a stale highlight.
+    @State private var highlightedAnchorID: String?
+
     private let groupNames = [
         "appProperties",
         "coreProperties",
@@ -18,8 +33,9 @@ struct MetadataCleaningSheet: View {
         "advancedHardening",
     ]
 
-    init(settings: Binding<MetadataCleaningSettings>) {
+    init(settings: Binding<MetadataCleaningSettings>, initialFocusKey: String? = nil) {
         self._settings = settings
+        self.initialFocusKey = initialFocusKey
         let currentPreset = settings.wrappedValue.detectPreset()
         self._selectedPreset = State(initialValue: currentPreset)
         self._customSettings = State(initialValue: settings.wrappedValue)
@@ -81,6 +97,7 @@ struct MetadataCleaningSheet: View {
             .padding(.bottom, 16)
 
             // Scrollable checkbox groups
+            ScrollViewReader { scrollProxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     // Group 1: App Properties
@@ -90,6 +107,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "appProperties",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "Company",
@@ -171,6 +189,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "coreProperties",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "Author",
@@ -262,6 +281,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "customProperties",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "Custom Properties & Custom XML",
@@ -283,6 +303,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "documentStructure",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "Visible Review Comments",
@@ -374,6 +395,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "embeddedContent",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "Thumbnail Image",
@@ -440,6 +462,7 @@ struct MetadataCleaningSheet: View {
                         groupKey: "advancedHardening",
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
                         items: [
                             MetadataItem(
                                 label: "External Link Paths",
@@ -541,6 +564,8 @@ struct MetadataCleaningSheet: View {
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
             }
+            .onAppear { focusInitialSetting(using: scrollProxy) }
+            }
 
             Divider()
 
@@ -575,6 +600,38 @@ struct MetadataCleaningSheet: View {
             }
             // Update preset detection when settings change
             selectedPreset = newSettings.detectPreset()
+        }
+    }
+
+    /// Switches to Custom, expands the focused field's group, scrolls its row into
+    /// view and pulses a highlight behind it. No-op when the sheet was opened
+    /// normally or when the key has no Swift mirror yet.
+    private func focusInitialSetting(using proxy: ScrollViewProxy) {
+        guard let key = initialFocusKey,
+              let field = MetadataCleaningSettings.field(forPythonKey: key)
+        else {
+            return
+        }
+        if selectedPreset != .custom {
+            customSettings = settings
+            selectedPreset = .custom
+        }
+        if collapsedStates[field.group] == nil {
+            collapsedStates[field.group] = [:]
+        }
+        collapsedStates[field.group]?[.custom] = false
+
+        let anchor = field.anchorID
+        DispatchQueue.main.async {
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(anchor, anchor: .center)
+                highlightedAnchorID = anchor
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                withAnimation(.easeInOut(duration: 0.4)) {
+                    highlightedAnchorID = nil
+                }
+            }
         }
     }
 
@@ -871,6 +928,9 @@ struct MetadataGroupView: View {
     let groupKey: String
     @Binding var collapsedStates: [String: [MetadataCleaningPreset: Bool]]
     let currentPreset: MetadataCleaningPreset
+    /// The anchor id of the row the Metadata Explorer jumped to, highlighted until
+    /// the pulse ends. `nil` for every ordinary presentation.
+    var highlightedAnchorID: String?
     let items: [MetadataItem]
     let onSelectAll: () -> Void
     let onClearAll: () -> Void
@@ -944,6 +1004,7 @@ struct MetadataGroupView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(items.indices, id: \.self) { index in
                         let item = items[index]
+                        let anchorID = "metadata.\(groupKey).item.\(item.label)"
                         Toggle(isOn: item.binding) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.label)
@@ -959,7 +1020,13 @@ struct MetadataGroupView: View {
                             }
                         }
                         .toggleStyle(.checkbox)
-                        .accessibilityIdentifier("metadata.\(groupKey).item.\(item.label)")
+                        .accessibilityIdentifier(anchorID)
+                        .id(anchorID)
+                        .padding(.horizontal, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color.accentColor.opacity(highlightedAnchorID == anchorID ? 0.22 : 0))
+                        )
                     }
                 }
                 .padding(.leading, 22)
@@ -969,5 +1036,5 @@ struct MetadataGroupView: View {
 }
 
 #Preview {
-    MetadataCleaningSheet(settings: .constant(.default))
+    MetadataCleaningSheet(settings: .constant(.default), initialFocusKey: nil)
 }

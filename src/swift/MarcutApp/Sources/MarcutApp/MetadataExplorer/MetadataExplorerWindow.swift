@@ -24,9 +24,12 @@ extension LifecycleUtils {
         actions: ExplorerActions = ExplorerActions()
     ) -> Bool {
         guard let record = store.record(for: documentID, kind: kind) else { return false }
+        // `NSApp` is an implicitly unwrapped optional that is nil until an
+        // application object exists -- which it does not under `swift test`.
+        guard let app: NSApplication = NSApp else { return false }
 
         if let jsonURL = record.jsonURL?.standardizedFileURL,
-           let existing = NSApp.windows.first(where: { $0.representedURL?.standardizedFileURL == jsonURL })
+           let existing = app.windows.first(where: { $0.representedURL?.standardizedFileURL == jsonURL })
         {
             existing.makeKeyAndOrderFront(nil)
             return true
@@ -60,8 +63,8 @@ extension LifecycleUtils {
     /// burn, since the report the window is reading no longer exists.
     @MainActor
     static func closeMetadataExplorerWindow(jsonURL: URL?) {
-        guard let target = jsonURL?.standardizedFileURL else { return }
-        NSApp.windows
+        guard let target = jsonURL?.standardizedFileURL, let app: NSApplication = NSApp else { return }
+        app.windows
             .filter { $0.representedURL?.standardizedFileURL == target }
             .forEach { $0.performClose(nil) }
     }

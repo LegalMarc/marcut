@@ -685,7 +685,15 @@ struct MarcutAppScene: App {
                 .accessibilityIdentifier("menu.quit")
             }
 
-            // Tools menu removed
+            // Metadata menu
+            CommandMenu("Metadata") {
+                Button("Explore Metadata…") {
+                    viewModel.soleExplorableItem.map { viewModel.openMetadataExplorer($0) }
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(viewModel.soleExplorableItem == nil)
+                .accessibilityIdentifier("menu.exploreMetadata")
+            }
 
             // Help menu
             CommandGroup(replacing: .help) {
@@ -784,6 +792,25 @@ enum LifecycleUtils {
         window.contentView = NSHostingView(rootView: HelpView(resourceName: "forensics-guide"))
         window.isReleasedWhenClosed = false
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Brings the Settings scene forward from code.
+    ///
+    /// SwiftUI's `Settings` scene has no programmatic opener on macOS 14 -- the
+    /// `openSettings` environment action is macOS 14+ but only usable from inside a
+    /// SwiftUI view, and the explorer opens Settings from an `NSWindow` it hosts
+    /// itself. The AppKit selector is the documented fallback; its name changed in
+    /// Ventura, so both spellings are tried.
+    @MainActor
+    static func openSettingsWindow() {
+        guard let app: NSApplication = NSApp else { return }
+        app.activate(ignoringOtherApps: true)
+        for name in ["showSettingsWindow:", "showPreferencesWindow:"] {
+            if app.sendAction(Selector((name)), to: nil, from: nil) {
+                return
+            }
+        }
+        DebugLogger.shared.log("Unable to open the Settings window programmatically", component: "LifecycleUtils")
     }
 
     @MainActor

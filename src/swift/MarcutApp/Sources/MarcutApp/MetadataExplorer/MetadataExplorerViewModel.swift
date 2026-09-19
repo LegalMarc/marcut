@@ -22,8 +22,12 @@ struct ExplorerActions {
     /// Burn the report, its siblings and any `forensic_explorer/` tree, then evict
     /// the store record and clear the row's headers.
     var burn: () -> Void = {}
-    /// Open Settings with the metadata sheet focused on the given Python setting key.
-    var jumpToSetting: (String) -> Void = { _ in }
+    /// Open Settings with the metadata sheet focused on the given Python setting
+    /// key. Returns false when this build has no such setting -- Python's phases run
+    /// ahead of Swift's, so an inventory can name one whose Swift mirror has not
+    /// landed yet (`normalize_container`/`anonymize_revision_authors`, S6) -- and the
+    /// explorer says so instead of silently opening an unfocused sheet.
+    var jumpToSetting: (String) -> Bool = { _ in false }
     /// Put a string on the pasteboard.
     var copy: (String) -> Void = { _ in }
     /// Re-run the scrub with the settings the inventory recommends. `nil` until S6,
@@ -125,6 +129,10 @@ final class MetadataExplorerViewModel: ObservableObject {
     @Published var criteria = InventoryFilter.Criteria()
     @Published var selectedObservationIDs: Set<String> = []
     @Published var selectedResidualIDs: Set<String> = []
+
+    /// Set when a jump names a setting this build does not have; the view shows it
+    /// as an alert and clears it.
+    @Published var settingUnavailableMessage: String?
 
     /// Which side of the scrub the observation list shows. Always `.before` for an
     /// inspect inventory: nothing happened, so "after" would be the same list under
@@ -299,6 +307,15 @@ final class MetadataExplorerViewModel: ObservableObject {
         criteria.categories = [category]
         section = .observations
         selectedObservationIDs = []
+    }
+
+    /// Routes a "Jump to setting" through `ExplorerActions`, reporting the
+    /// unknown-key case rather than swallowing it.
+    func jumpToSetting(_ pythonKey: String) {
+        if !actions.jumpToSetting(pythonKey) {
+            settingUnavailableMessage = "\"\(pythonKey)\" is not available in this version of Marcut. "
+                + "The inventory was produced by a newer metadata engine than this app's settings sheet mirrors."
+        }
     }
 
     var selectedObservation: InventoryObservation? {

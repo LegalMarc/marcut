@@ -89,6 +89,15 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// or `discardPendingJob()`.
     @Published var pendingResumeRecord: PendingBatchJobRecord? = nil
 
+    /// The Python metadata setting name (`clean_author`) the Settings window should
+    /// open focused on, set by the Metadata Explorer's "Jump to setting" action and
+    /// cleared by `SettingsView` once it has presented the sheet.
+    ///
+    /// This view model is the object `SettingsView` already observes, which is why
+    /// the hook lives here rather than in a second navigation object nothing else
+    /// would own.
+    @Published var pendingMetadataSettingFocus: String?
+
     /// Guards against re-persisting the same empty/non-empty state repeatedly from `updateState()`.
     private var lastPersistedPendingPaths: [String] = []
 
@@ -283,7 +292,10 @@ final class DocumentRedactionViewModel: ObservableObject {
         runnerProvider: { [weak self] in self?.runnerProvider() },
         itemsProvider: { [weak self] in self?.items ?? [] },
         updateState: { [weak self] in self?.updateState() },
-        setBatchETA: { [weak self] eta in self?.batchETA = eta }
+        setBatchETA: { [weak self] eta in self?.batchETA = eta },
+        didFinishMetadataReports: { [weak self] items in
+            self?.autoOpenExplorerAfterMetadataReports(items)
+        }
     )
 
     init(
