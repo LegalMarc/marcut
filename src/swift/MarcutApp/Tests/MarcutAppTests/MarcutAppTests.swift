@@ -4426,6 +4426,35 @@ final class MarcutAppTests: XCTestCase {
 
     // MARK: - Metadata Explorer: jump to setting
 
+    /// N1: a jump that arrives while the metadata sheet is already presented must
+    /// not re-read the settings from disk. `SettingsView` binds `metadataSettings`
+    /// into the open sheet, so a reload replaces what the user is editing and every
+    /// unsaved toggle is silently lost.
+    func testMetadataFocusReloadsSettingsOnlyWhenTheSheetIsClosed() {
+        let closed = MetadataFocusPresenter.decide(pendingKey: "clean_author", isSheetPresented: false)
+        XCTAssertEqual(closed.focusKey, "clean_author")
+        XCTAssertTrue(closed.reloadSettings, "a first jump opens the sheet on freshly-loaded settings")
+        XCTAssertTrue(closed.presentSheet)
+
+        let open = MetadataFocusPresenter.decide(pendingKey: "clean_company", isSheetPresented: true)
+        XCTAssertEqual(open.focusKey, "clean_company")
+        XCTAssertFalse(open.reloadSettings, "a jump into an open sheet must not discard unsaved edits")
+        XCTAssertTrue(open.presentSheet)
+    }
+
+    /// No pending jump changes nothing at all -- `onAppear` runs this on every
+    /// presentation of Settings.
+    func testMetadataFocusWithNoPendingKeyIsIdle() {
+        XCTAssertEqual(
+            MetadataFocusPresenter.decide(pendingKey: nil, isSheetPresented: false),
+            MetadataFocusPresenter.Decision.idle
+        )
+        XCTAssertEqual(
+            MetadataFocusPresenter.decide(pendingKey: nil, isSheetPresented: true),
+            MetadataFocusPresenter.Decision.idle
+        )
+    }
+
     func testJumpToKnownMetadataSettingSetsPendingFocus() {
         let viewModel = createTestViewModel()
         var opened = 0

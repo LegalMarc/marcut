@@ -36,11 +36,17 @@ struct SettingsView: View {
     /// Presents the metadata sheet focused on whatever the explorer asked for, then
     /// clears the hook so the same jump does not re-fire on the next `onAppear`.
     private func consumePendingMetadataFocus() {
-        guard let key = viewModel.pendingMetadataSettingFocus else { return }
+        let decision = MetadataFocusPresenter.decide(
+            pendingKey: viewModel.pendingMetadataSettingFocus,
+            isSheetPresented: showingMetadataEditor
+        )
+        guard let key = decision.focusKey else { return }
         viewModel.pendingMetadataSettingFocus = nil
-        metadataSettings = MetadataCleaningSettings.load()
+        if decision.reloadSettings {
+            metadataSettings = MetadataCleaningSettings.load()
+        }
         metadataFocusKey = key
-        showingMetadataEditor = true
+        showingMetadataEditor = decision.presentSheet
     }
 
     private var outputSaveLocationBinding: Binding<OutputSaveLocation> {
