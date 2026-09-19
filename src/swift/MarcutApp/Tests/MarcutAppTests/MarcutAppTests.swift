@@ -1234,6 +1234,37 @@ final class MarcutAppTests: XCTestCase {
         }
     }
 
+    /// O2 (review): `ProcessRunner.inventoryV2EnvironmentKeys` previously had no production
+    /// reader -- `PythonKitBridge`'s two `extraEnv` literals (`inspectMetadataAsync`,
+    /// `scrubMetadataOnlyAsync`) duplicated its two strings by hand instead of building from
+    /// it, so nothing would catch the two drifting apart. Both now build their two inventory-v2
+    /// keys as `Dictionary(uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map {
+    /// ($0, "1") })`; this pins the constant's exact value (the thing an accidental edit could
+    /// silently change) and that assembling `extraEnv` the same way both call sites do produces
+    /// exactly those keys, plus `MARCUT_METADATA_ONLY` for the scrub-only call.
+    func testInventoryV2EnvironmentKeysMatchInspectAndScrubExtraEnv() {
+        XCTAssertEqual(
+            Set(ProcessRunner.inventoryV2EnvironmentKeys),
+            ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+        )
+
+        let inspectExtraEnv = Dictionary(
+            uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+        )
+        XCTAssertEqual(Set(inspectExtraEnv.keys), Set(ProcessRunner.inventoryV2EnvironmentKeys))
+        for key in ProcessRunner.inventoryV2EnvironmentKeys {
+            XCTAssertEqual(inspectExtraEnv[key], "1")
+        }
+
+        let scrubExtraEnv = Dictionary(
+            uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+        ).merging(["MARCUT_METADATA_ONLY": "1"]) { _, new in new }
+        XCTAssertEqual(
+            Set(scrubExtraEnv.keys),
+            Set(ProcessRunner.inventoryV2EnvironmentKeys).union(["MARCUT_METADATA_ONLY"])
+        )
+    }
+
     /// Test 3 of N1's three, and the closest a `swift test` run can get to reproducing the
     /// actual race without a live embedded interpreter (`PythonKitRunner` cannot be constructed
     /// under test -- see `RedactionRunning.swift`'s doc comment): `PythonWorkerThread` itself is

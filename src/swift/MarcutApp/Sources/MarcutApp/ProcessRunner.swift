@@ -677,9 +677,15 @@ final class ProcessRunner {
     /// (metadata-scrub-only) are the only two entry points that want the explorer data; each
     /// now asks for it directly on its own bridge call (`PythonKitRunner.inspectMetadataAsync`
     /// always includes it, `scrubMetadataOnlyAsync(includeInventoryV2Flags:)` includes it only
-    /// when `true`), scoped under the GIL to that one worker-thread task. Kept here purely as a
-    /// shared name list for tests/comments that enumerate the two keys.
-    static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+    /// when `true`), scoped under the GIL to that one worker-thread task.
+    ///
+    /// O2: both of those `extraEnv` literals build their two keys from this array rather than
+    /// repeating the strings -- previously this had no production reader at all and existed
+    /// only for tests/comments to enumerate the two keys, which meant nothing enforced that the
+    /// bridge's literals stayed in sync with it. `nonisolated` (rather than inheriting
+    /// `ProcessRunner`'s `@MainActor`): it is an immutable constant with no actor state behind
+    /// it, and both `PythonKitBridge` call sites run off the main actor on the worker thread.
+    nonisolated static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
 
     func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")
