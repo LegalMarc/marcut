@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -54,6 +55,30 @@ enum ReportBurner {
     /// file outside it while leaving the intended target byte-for-byte untouched.
     /// The symlink itself is still removed, so the burn stays idempotent and the
     /// report directory still ends up empty.
+    ///
+    /// Two residual limits a caller must know about, neither of them fixable from
+    /// here:
+    ///
+    /// - **Hard links.** A hard link is indistinguishable from "the file" -- it is
+    ///   a second name for the same inode, it passes the regular-file check, and
+    ///   overwriting through either name writes the one shared inode, so the bytes
+    ///   are destroyed for every name at once. That is the *opposite* of a leak
+    ///   when the link is inside the report directory, and a destructive surprise
+    ///   when it is not: a link planted elsewhere (or a user's own link to the
+    ///   report) means a burn overwrites a file outside the report tree. So a file
+    ///   whose link count is above one is unlinked *without* being overwritten:
+    ///   this burn drops the report's name for the data, and the remaining
+    ///   name(s) -- which this code neither owns nor can see -- keep it. The data
+    ///   itself therefore survives the burn, which the `linkCount` check makes
+    ///   explicit rather than accidental.
+    /// - **Check-then-open (TOCTOU).** The symlink/regular-file test above reads
+    ///   the path, and `FileHandle(forWritingTo:)` re-resolves it: anything that
+    ///   can write to the report directory between the two can swap the entry for
+    ///   a symlink and redirect the overwrite. The link-count test below is taken
+    ///   from `fstat` on the *opened descriptor* rather than from the path, so it
+    ///   at least describes the file actually being written. Closing the window
+    ///   entirely needs `O_NOFOLLOW` on an `open(2)` this API does not expose;
+    ///   report directories are app-owned, which is what makes that acceptable.
     static func secureEraseFile(at url: URL) throws {
         let fm = FileManager.default
         let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
@@ -73,6 +98,15 @@ enum ReportBurner {
         if fileSize > 0 {
             let handle = try FileHandle(forWritingTo: url)
             defer { try? handle.close() }
+            var status = stat()
+            if fstat(handle.fileDescriptor, &status) == 0, status.st_nlink > 1 {
+                // Shared inode: overwriting here would destroy data reachable under
+                // a name this burn does not own. Drop our name only (see the doc
+                // comment's hard-link note).
+                try? handle.close()
+                try fm.removeItem(at: url)
+                return
+            }
             var remaining = fileSize
             let chunkSize = 1024 * 1024
             while remaining > 0 {

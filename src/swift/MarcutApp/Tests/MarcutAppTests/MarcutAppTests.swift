@@ -3839,6 +3839,51 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: outsideFile), originalBytes, "outside file bytes are byte-identical")
     }
 
+    /// N3: a hard link is a second name for the same inode, so overwriting through
+    /// the report's name destroys the bytes under every other name too -- including
+    /// one outside the report tree. A file whose link count is above one is
+    /// therefore unlinked without being overwritten: the burn drops its own name,
+    /// and the other name keeps byte-identical data.
+    func testSecureEraseFileUnlinksHardLinkedFileWithoutOverwritingTheInode() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-hardlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let reportFile = dir.appendingPathComponent("report.json")
+        let originalBytes = Data("{\"inventory_version\": 2}".utf8)
+        try originalBytes.write(to: reportFile)
+
+        let outsideLink = fm.temporaryDirectory.appendingPathComponent("outside-link-\(UUID().uuidString).json")
+        try fm.linkItem(at: reportFile, to: outsideLink)
+        defer { try? fm.removeItem(at: outsideLink) }
+
+        try ReportBurner.secureEraseFile(at: reportFile)
+
+        XCTAssertFalse(fm.fileExists(atPath: reportFile.path), "the report's own name is gone")
+        XCTAssertTrue(fm.fileExists(atPath: outsideLink.path), "the other name for the inode survives")
+        XCTAssertEqual(
+            try Data(contentsOf: outsideLink), originalBytes,
+            "the shared inode must not be overwritten through the report's name"
+        )
+    }
+
+    /// The link-count guard must not change the ordinary case: a file with exactly
+    /// one name is still overwritten and removed.
+    func testSecureEraseFileStillOverwritesAnUnlinkedRegularFile() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-plain-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let reportFile = dir.appendingPathComponent("report.json")
+        try Data(repeating: 0xAB, count: 4096).write(to: reportFile)
+
+        try ReportBurner.secureEraseFile(at: reportFile)
+
+        XCTAssertFalse(fm.fileExists(atPath: reportFile.path))
+    }
+
     /// F2 (review): `secureEraseDirectory`'s enumerator must not descend into a
     /// symlinked subdirectory, which would walk and erase files outside the report
     /// tree that the symlink happens to point at.
