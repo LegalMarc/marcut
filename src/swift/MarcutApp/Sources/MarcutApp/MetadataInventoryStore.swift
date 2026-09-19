@@ -133,10 +133,28 @@ final class MetadataInventoryStore: ObservableObject {
     /// different record (or was evicted and re-registered) and the stale load's result must not
     /// be cached over it -- the pre-existing `records[id] != nil` check alone only catches "the
     /// record is gone", not "the record was replaced".
+    ///
+    /// O1: an id's entry is removed once no record remains for it (`evict`/`clearAll`), so a
+    /// long batch session that keeps burning and re-adding documents does not grow this
+    /// dictionary forever. Values come from a single ever-increasing `nextGeneration` counter
+    /// shared across every id, rather than each id counting from its own 0 -- if pruning let a
+    /// per-id counter restart at 1, an evict-then-immediately-re-register racing an in-flight
+    /// load could land on the exact same number the load captured, which a per-id counter
+    /// cannot tell apart from "nothing happened".
     private var generations: [RecordID: Int] = [:]
+    private var nextGeneration = 1
 
     private func bumpGeneration(_ id: RecordID) {
-        generations[id, default: 0] += 1
+        generations[id] = nextGeneration
+        nextGeneration += 1
+    }
+
+    /// Removes `id`'s generation entry entirely, once its record is gone. Call
+    /// after `bumpGeneration`, never before -- an in-flight load must still see a
+    /// changed (indeed absent) generation, not silently keep comparing against a
+    /// stale captured value that happens to match a later re-insertion.
+    private func pruneGeneration(_ id: RecordID) {
+        generations.removeValue(forKey: id)
     }
 
     /// LRU of decoded inventories. `NSCache` evicts on its own under memory
@@ -286,6 +304,11 @@ final class MetadataInventoryStore: ObservableObject {
     /// re-register during the load leaves `records[id]` non-nil (it is simply a different
     /// record now), so without the generation check this method would cache the stale load's
     /// result over the newer registration.
+    ///
+    /// O1: `generations[id]` is compared as an `Optional` (via `-1`, a value `nextGeneration`
+    /// never produces, standing in for "pruned/never seen") rather than defaulting a missing
+    /// entry to the captured value's own default -- an id whose generation entry was pruned
+    /// (evicted with no re-register) must read as changed, not as coincidentally unchanged.
     func inventory(for id: RecordID) async throws -> MetadataInventory {
         guard records[id] != nil else { throw StoreError.unknownRecord(id) }
         if let cached = cache.object(forKey: Self.cacheKey(id)) {
@@ -293,11 +316,11 @@ final class MetadataInventoryStore: ObservableObject {
         }
         guard let record = records[id] else { throw StoreError.unknownRecord(id) }
         guard let jsonURL = record.jsonURL else { throw StoreError.noJSONPath(id) }
-        let generationAtLoad = generations[id, default: 0]
+        let generationAtLoad = generations[id] ?? -1
 
         let loaded = try await loader(jsonURL)
         guard records[id] != nil else { throw StoreError.unknownRecord(id) }
-        guard generations[id, default: 0] == generationAtLoad else { throw StoreError.recordChanged(id) }
+        guard generations[id] ?? -1 == generationAtLoad else { throw StoreError.recordChanged(id) }
         cache.setObject(CachedInventory(loaded.inventory), forKey: Self.cacheKey(id), cost: loaded.byteCount)
         return loaded.inventory
     }
@@ -328,6 +351,7 @@ final class MetadataInventoryStore: ObservableObject {
             records.removeValue(forKey: id)
             cache.removeObject(forKey: Self.cacheKey(id))
             bumpGeneration(id)
+            pruneGeneration(id)
         }
     }
 
@@ -335,17 +359,20 @@ final class MetadataInventoryStore: ObservableObject {
         records.removeValue(forKey: id)
         cache.removeObject(forKey: Self.cacheKey(id))
         bumpGeneration(id)
+        pruneGeneration(id)
     }
 
     /// Drops everything. Wired to the same app-open/app-close points that clear
     /// the on-disk metadata report cache, so the two never disagree. Every id with a captured
     /// generation is invalidated (N2): a load in flight for any of them will see its captured
-    /// generation no longer match after this returns.
+    /// generation no longer match after this returns. Every entry is then pruned (O1): nothing
+    /// remains to bump generations for once every record is gone.
     func clearAll() {
         records.removeAll()
         cache.removeAllObjects()
         for id in Array(generations.keys) {
             bumpGeneration(id)
+            pruneGeneration(id)
         }
     }
 
