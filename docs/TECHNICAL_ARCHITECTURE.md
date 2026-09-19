@@ -50,6 +50,14 @@ Marcut is a native macOS redaction application that combines a deterministic rul
   - `PythonWorkerThread` serializes CPython calls on a single owner thread (GIL safety).
   - `PythonBridgeService` prepares environment variables, manages Ollama, and centralizes logs.
   - `DocumentRedactionViewModel` controls queueing, progress, and error handling.
+  - `MetadataInventory.swift` mirrors the frozen v2 metadata-inventory contract
+    (`src/python/marcut/inventory_schema.py`): tolerant string enums so a contract
+    addition decodes as `.unknown` rather than failing, every list defaulted to
+    empty, and timestamps kept as strings with a lazily parsed `Date?`.
+  - `MetadataInventoryStore` holds one header-only record per (document, run kind)
+    plus an `NSCache` LRU of four decoded inventories / 64 MB, reloading from the
+    report JSON off the main actor and clearing itself whenever
+    `FileAccessCoordinator.clearMetadataReportCache()` runs.
 
 #### 2. Embedded Python Runtime
 - **Purpose**: Self-contained execution environment for all redaction logic.
@@ -114,6 +122,15 @@ Marcut is a native macOS redaction application that combines a deterministic rul
 2. **XML Safety**: XML parsing is done with entity resolution disabled (XXE-safe).
 3. **Text Mapping**: Runs/paragraphs are mapped back to original XML for precise edits.
 4. **Metadata Snapshot**: Existing document properties are captured for scrub reports.
+5. **Metadata Inventory (v2)**: with `MARCUT_INVENTORY_V2=1` (which the app always
+   sets, alongside `MARCUT_ENABLE_DEEP_EXPLORER=1`), `docx_pkg/inventory.py` attaches
+   a typed `inventory` to the report. `PythonKitRunner.inspectMetadataAsync` /
+   `scrubMetadataOnlyAsync` marshal that report out of the GIL as a JSON string,
+   decode it into `MetadataInventory` *outside* the watchdog closure (payloads over
+   8 MB are left for `MetadataInventoryStore` to load lazily from disk, and a decode
+   failure logs `PK_INVENTORY_DECODE_FAILED` without failing the run), and
+   `ProcessRunner` registers the result in the store, mirroring its header onto
+   `DocumentItem.inventoryHeaders`.
 
 #### Stage 2: Rules Engine (Always On)
 1. **Regex Detection**: Structured PII detection via `rules.py` (email, phone, SSN, money, etc.).

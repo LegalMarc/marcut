@@ -1,12 +1,14 @@
 # Metadata inventory v2
 
-Status: **Phase P1 implemented.** The OPC package layer (`docx_pkg/opc/`),
-the frozen v2 contract (`inventory_schema.py`), the probe registry
-(`docx_pkg/probes/`) with a spec for all 71 `MetadataCleaningSettings`
-fields, the plan/stream restructure of `rewrite_docx_zip()`, the inventory
-builder (`docx_pkg/inventory.py`), the `marcut inspect` subcommand, the B1
-ink-relationship fix and the F16 docProps warnings are landed. Phases S1,
-P2-P9 and S2-S7 remain (see the plan,
+Status: **Phases P1 and S1 implemented.** P1: the OPC package layer
+(`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
+registry (`docx_pkg/probes/`) with a spec for all 71
+`MetadataCleaningSettings` fields, the plan/stream restructure of
+`rewrite_docx_zip()`, the inventory builder (`docx_pkg/inventory.py`), the
+`marcut inspect` subcommand, the B1 ink-relationship fix and the F16 docProps
+warnings. S1: the Swift data layer -- `MetadataInventory.swift`,
+`MetadataInventoryStore.swift`, the bridge rename and typed result, and the
+env gates. Phases P2-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -117,6 +119,58 @@ which are present and empty so the shape is stable from the start.
 `inventory: Optional[MetadataInventory]`. Reports written without them --
 every report before this feature -- keep validating unchanged.
 
+## Swift data layer (S1)
+
+`src/swift/MarcutApp/Sources/MarcutApp/`.
+
+`MetadataInventory.swift` is the Decodable mirror of `inventory_schema.py`.
+Python is authoritative; the mirror never invents a field. Three rules make
+it survive a newer Python, which is what the contract freeze promises:
+
+1. every closed vocabulary is a `TolerantStringEnum` (unknown raw value ->
+   `.unknown`);
+2. every array is `decodeIfPresent ?? []` and every scalar except
+   `inventory_version`/`mode` is optional, so a section a later phase fills
+   (`sessions`, `integrity`, `residuals`, `content_leakage`,
+   `correlation_ids`) decodes as absent rather than as an error;
+3. timestamps stay strings (`InventoryTimestamp`) with a lazily parsed
+   `Date?`; an unparseable timestamp is data, never a decode failure.
+
+`MetadataInventory.decode(_:)` reads a whole report document and returns its
+`inventory`, or `nil` for a pre-v2 report -- every legacy key is ignored.
+
+`MetadataInventoryStore` is the `@MainActor ObservableObject` that owns the
+results: a `Record` per `(documentID, kind: inspect|scrub|postScrubInspect)`
+with its JSON/HTML/scrubbed-output URLs and a small `InventoryHeader`
+(mode, report type, version, severity counts, integrity flag, top severity,
+timestamp), plus an `NSCache` LRU of four decoded inventories / 64 MB costed
+by JSON byte count. `inventory(for:)` returns the cached body or reloads from
+`jsonURL` off the main actor. `clearAll()` runs on the
+`marcutMetadataReportCacheCleared` notification that
+`FileAccessCoordinator.clearMetadataReportCache()` always posts, so records
+and on-disk reports cannot disagree; `evict(documentID:)` drops one document's
+records across all kinds.
+
+Bridge: `PythonKitRunner.inspectMetadataAsync` (renamed from
+`metadataReportOnlyAsync`, which survives one release as a deprecated
+forwarding shim) and `scrubMetadataOnlyAsync` both return
+`MetadataInventoryBridgeResult{success, error, summary, inventoryVersion,
+inventory, jsonPath, htmlPath, rawJSON}`. The GIL/watchdog closure only
+marshals the report out as a JSON string; decoding happens after it returns.
+A payload over 8 MB skips the inline decode (`inventory == nil`) and is left
+for the store to load lazily; a decode failure logs
+`PK_INVENTORY_DECODE_FAILED` and keeps `success` true, so the HTML report
+path is unaffected. `MetadataReportBridgePayload` stays the schema gate and
+gains `inventory_version`/`inventory`; the `[String: Any]` flattening
+(`asDictionary`) and the write-only `DocumentItem.metadataReport` are gone,
+replaced by the typed `LegacySummary` counters and
+`DocumentItem.inventoryHeaders`.
+
+`ProcessRunner.applyMetadataSettingsEnvironment` sets `MARCUT_INVENTORY_V2=1`
+and `MARCUT_ENABLE_DEEP_EXPLORER=1` for every metadata run; both, plus
+`MARCUT_DEEP_EXPLORER_MAX_BYTES`, are in `PythonKitRunner.pythonEnvKeys` and
+`PythonBridge`'s mirror list.
+
 ## Environment variables
 
 | Variable | Default | Effect |
@@ -175,6 +229,40 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   instead of `tests/test_probe_registry.py`, since they test the inventory
   builder's action derivation rather than the registry's static shape.
 
+## Deviations from the plan (S1)
+
+- **`MetadataInventoryBridgeResult` carries `rawJSON` and `inventoryVersion`
+  beyond the plan's field list.** `scrub_metadata_only` returns its report
+  without writing a file -- the Swift side writes it -- so with `asDictionary`
+  deleted there would be nothing left to write. `rawJSON` is the bytes exactly
+  as Python serialized them, which is also strictly more faithful than the
+  dictionary round-trip it replaces (that round-trip silently dropped every key
+  the payload type did not model). `inventoryVersion` lets a deferred-decode
+  record be registered as v2 without decoding the body.
+- **`software_fingerprint.confidence` stays a `String?`**, not a tolerant enum:
+  the contract types it `Optional[str]` and has carried two different
+  vocabularies there, neither worth losing to an `.unknown` case.
+- **`document.input`/`output` and `compat_mode` decode two shapes each.** A
+  Python review pass is reshaping `input`/`output` from a path string to an
+  object with `file_name`/`sha256`, and `compat_mode` from a string to an
+  integer. `InventoryDocumentRef` accepts either form and exposes both views;
+  `compat_mode` accepts either and normalizes to a string. `timeline[].count`
+  defaults to 1 where absent. The Swift side therefore does not have to land in
+  lockstep with Python.
+- **`MetadataInventoryStore.clearAll()` is wired by notification.** The plan
+  said "wired where `FileAccessCoordinator.clearMetadataReportCache()` is
+  called"; those two call sites are in `AppDelegate`, which has no handle on the
+  view model that owns the store. `clearMetadataReportCache()` now always posts
+  `marcutMetadataReportCacheCleared` (including on its early-return paths) and
+  the store observes it, which is one hook instead of two and cannot be missed
+  by a third future caller.
+- **`DocumentItem.metadataReport`'s "two logging readers" were one and a half.**
+  The reader in `ProcessRunner`'s scrub path also read
+  `report["embedded_docs_found"]`, a key `MetadataReportBridgePayload` never
+  decoded, so that branch had been silently dead since the payload type landed
+  (#91). It is deleted rather than re-typed; the log line now reports
+  cleaned/preserved/unchanged from `LegacySummary`.
+
 ## Verification
 
 ```bash
@@ -189,3 +277,18 @@ Suites added in P1: `tests/test_opc_package.py`,
 (`tests/test_docx_io_golden.py`) and the peak-RSS bound
 (`tests/test_large_docx_performance.py`) are the two gates that prove the
 rewrite restructure changed no output and no memory profile.
+
+S1:
+
+```bash
+swift test --package-path src/swift/MarcutApp
+```
+
+The `Metadata inventory v2` section of `MarcutAppTests.swift` decodes both
+committed fixtures whole (`Tests/MarcutAppTests/Fixtures/`, generated by
+`marcut inspect` and `scrub_metadata_only` over the synthetic kitchen-sink
+DOCX -- never over `sample-files/`), and pins the tolerant-enum fallback, the
+empty-section and unparseable-timestamp paths, the v1-report `nil` result,
+header severity counts, store registration/lazy load/eviction,
+`LegacySummary`, both shapes of the four reshaping fields, and a decode-time
+bound on a budget-sized (5000-observation) inventory.
