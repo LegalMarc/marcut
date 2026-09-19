@@ -2275,7 +2275,8 @@ final class MarcutAppTests: XCTestCase {
         ) async throws -> MetadataInventoryBridgeResult {
             MetadataInventoryBridgeResult(
                 success: true, error: nil, summary: nil, inventoryVersion: nil,
-                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+                rawJSONByteCount: nil
             )
         }
 
@@ -2285,7 +2286,8 @@ final class MarcutAppTests: XCTestCase {
         ) async throws -> MetadataInventoryBridgeResult {
             MetadataInventoryBridgeResult(
                 success: true, error: nil, summary: nil, inventoryVersion: nil,
-                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+                rawJSONByteCount: nil
             )
         }
 
@@ -2690,7 +2692,46 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(observation.probeID, "future.probe", "unknown enums must not damage sibling fields")
         XCTAssertEqual(inventory.identities.first?.kind, .unknown)
         XCTAssertEqual(inventory.identities.first?.confidence, .unknown)
-        XCTAssertEqual(inventory.package?.pre?.parts.first?.kind, .unknown)
+        XCTAssertEqual(
+            inventory.package?.pre?.parts.first?.kind,
+            .unknown("hologram_part"),
+            "InventoryPartKind's fallback carries the raw string (F10), unlike a TolerantStringEnum's bare .unknown"
+        )
+    }
+
+    // MARK: - InventoryPartKind / InventoryTimePrecision raw-string fallbacks (F10)
+
+    /// `InventoryPartKind` has no genuine "unknown" member on the Python side at all (its
+    /// catch-all is `.other`), so any raw value this reader has never seen must carry that
+    /// exact string via `.unknown(String)`, distinguishable from every named case.
+    func testInventoryPartKindFallbackCarriesRawString() {
+        XCTAssertEqual(InventoryPartKind(rawValue: "document"), .document)
+        XCTAssertEqual(InventoryPartKind(rawValue: "other"), .other)
+        XCTAssertEqual(InventoryPartKind(rawValue: "brand_new_kind"), .unknown("brand_new_kind"))
+        XCTAssertNotEqual(
+            InventoryPartKind(rawValue: "brand_new_kind"),
+            InventoryPartKind(rawValue: "another_new_kind"),
+            "two different unrecognized raw values must not collide into one indistinguishable case"
+        )
+        XCTAssertEqual(InventoryPartKind.unknown("brand_new_kind").rawValue, "brand_new_kind")
+        XCTAssertEqual(InventoryPartKind.document.rawValue, "document")
+    }
+
+    /// `InventoryTimePrecision.unknown` is Python's own genuine `TimePrecision.UNKNOWN` value
+    /// (the producer really does not know the precision) and must decode distinctly from
+    /// `.other(String)`, this reader's fallback for a raw value it has never seen -- the two
+    /// must never collide into the same case.
+    func testInventoryTimePrecisionDistinguishesGenuineUnknownFromFallback() {
+        XCTAssertEqual(InventoryTimePrecision(rawValue: "second"), .second)
+        XCTAssertEqual(InventoryTimePrecision(rawValue: "unknown"), .unknown)
+        XCTAssertEqual(InventoryTimePrecision(rawValue: "quantum"), .other("quantum"))
+        XCTAssertNotEqual(
+            InventoryTimePrecision(rawValue: "unknown"),
+            InventoryTimePrecision(rawValue: "quantum"),
+            "Python's genuine unknown must not collide with this reader's own fallback"
+        )
+        XCTAssertEqual(InventoryTimePrecision.unknown.rawValue, "unknown")
+        XCTAssertEqual(InventoryTimePrecision.other("quantum").rawValue, "quantum")
     }
 
     /// Every list section is `decodeIfPresent ?? []`, so a minimal inventory --
@@ -2890,6 +2931,118 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(store.records(for: other).isEmpty)
     }
 
+    /// F4: `inventory(for:)` must not resurrect a cache entry for a record that was evicted
+    /// (or replaced) while its on-disk load was in flight -- without the post-`await`
+    /// `records[id] != nil` re-check, the losing load would still `cache.setObject(...)` after
+    /// the fact, disagreeing with the store's `records` dictionary until the next eviction.
+    /// Deterministic via an injected `loader` that suspends on a continuation until this test
+    /// explicitly releases it, racing the eviction against the load precisely instead of hoping
+    /// a real file read is slow enough to lose the race.
+    @MainActor
+    func testInventoryStoreDoesNotCacheAResultThatLostARaceWithEviction() async throws {
+        actor LoadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var started = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForRelease() async {
+                if released { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let jsonURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-for-this-test.json")
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: jsonURL
+        )
+
+        let gate = LoadGate()
+        store.loader = { _ in
+            await gate.markStarted()
+            await gate.waitForRelease()
+            return (inventory, 12345)
+        }
+
+        let loadTask = Task { try await store.inventory(for: documentID, kind: .inspect) }
+        await gate.waitUntilStarted()
+
+        // Evict while the load is still suspended inside `loader`.
+        store.evict(documentID: documentID)
+        await gate.release()
+
+        do {
+            _ = try await loadTask.value
+            XCTFail("a load that lost the race to an eviction must throw, not resurrect the record")
+        } catch {
+            // expected: StoreError.unknownRecord
+        }
+
+        // And the cache must not have been populated behind the store's back by the losing load.
+        do {
+            _ = try await store.inventory(for: documentID, kind: .inspect)
+            XCTFail("the record is gone; reading it again must still throw, not return a stale cached value")
+        } catch {
+            // expected
+        }
+    }
+
+    /// F11: `estimatedCost(for:)` must return a positive number that scales with the
+    /// inventory's size (previously `register()` fell back to a flat cost of `0` whenever the
+    /// caller had no measured `jsonByteCount`, giving `NSCache`'s `totalCostLimit` no signal at
+    /// all for that entry).
+    func testMetadataInventoryStoreEstimatedCostScalesWithObservationCount() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        XCTAssertFalse(inventory.observations.isEmpty, "the fixture must have observations for a non-trivial estimate")
+
+        let cost = MetadataInventoryStore.estimatedCost(for: inventory)
+
+        XCTAssertGreaterThan(cost, 0, "a zero cost gives NSCache's totalCostLimit no signal at all")
+        XCTAssertEqual(cost, inventory.observations.count * 500)
+    }
+
+    /// `register()` must actually use that estimate (not a flat `0`) when no `jsonByteCount`
+    /// is supplied -- the cached value stays readable, which only reliably holds when the
+    /// entry carries a real, non-zero cost `NSCache` can reason about instead of `0`.
+    @MainActor
+    func testInventoryStoreRegisterEstimatesCostWhenByteCountIsNil() async throws {
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+
+        let documentID = UUID()
+        // No `jsonByteCount` passed -- this is the path that used to fall back to cost 0.
+        store.register(documentID: documentID, kind: .inspect, inventory: inventory)
+
+        let cached = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(cached.observations.count, inventory.observations.count)
+    }
+
     /// A report whose JSON is not a v2 report at all must surface as an error from
     /// the store, not as an empty inventory.
     @MainActor
@@ -2951,6 +3104,106 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(payload.inventory?.mode, .inspect)
         XCTAssertEqual(payload.summary.reportType, "metadata_only")
         XCTAssertEqual(payload.summary.totalObserved, 88)
+    }
+
+    // MARK: - MetadataInventoryBridgeResult.decodingMetadataPayload (F6)
+
+    /// A decode failure (well-formed JSON that fails the typed `MetadataReportBridgePayload`
+    /// decode) must log `PK_INVENTORY_DECODE_FAILED` and keep `success` exactly as the caller
+    /// passed it in -- a bad inventory body must not turn a successful Python run into a
+    /// failed one; the HTML report path is unaffected (plan risk R3).
+    func testDecodingMetadataPayloadLogsAndDegradesOnDecodeFailure() {
+        let malformed = #"{"summary": "not an object"}"#
+        var logged: [String] = []
+
+        let result = MetadataInventoryBridgeResult.decodingMetadataPayload(
+            jsonString: malformed,
+            success: true,
+            error: nil,
+            jsonPath: "/tmp/report.json",
+            htmlPath: nil,
+            context: "test_context",
+            inlineDecodeLimit: 8 * 1024 * 1024,
+            log: { logged.append($0) }
+        )
+
+        XCTAssertTrue(result.success, "a decode failure must not turn a successful Python run into a failure")
+        XCTAssertNil(result.inventory)
+        XCTAssertNil(result.summary)
+        XCTAssertTrue(
+            logged.contains { $0.contains("PK_INVENTORY_DECODE_FAILED") && $0.contains("test_context") },
+            "expected a PK_INVENTORY_DECODE_FAILED log line, got: \(logged)"
+        )
+    }
+
+    /// A payload over `inlineDecodeLimit` must skip the inline decode: `inventory` stays nil,
+    /// but the header (`summary`/`inventory_version`) still decodes so a document row can
+    /// render before `MetadataInventoryStore` loads the body lazily (plan risk R8).
+    func testDecodingMetadataPayloadDefersOverInlineLimit() {
+        let json =
+            #"{"summary": {"total_observed": 5, "report_type": "metadata_only"}, "groups": {}, "inventory_version": 2}"#
+
+        let result = MetadataInventoryBridgeResult.decodingMetadataPayload(
+            jsonString: json,
+            success: true,
+            error: nil,
+            jsonPath: "/tmp/report.json",
+            htmlPath: "/tmp/report.html",
+            context: "metadata_report",
+            inlineDecodeLimit: 4, // trivially small, so this well-formed-but-tiny payload still defers
+            log: { _ in }
+        )
+
+        XCTAssertNil(result.inventory, "over the limit, the inventory body must not be decoded inline")
+        XCTAssertEqual(result.summary?.totalObserved, 5)
+        XCTAssertEqual(result.inventoryVersion, 2)
+        XCTAssertEqual(result.rawJSONByteCount, json.utf8.count)
+        XCTAssertNil(
+            result.rawJSON,
+            "F7: the inspect path (jsonPath != nil) must not hold the full deferred payload in memory, only its byte count"
+        )
+    }
+
+    /// F7: on the scrub path (`jsonPath == nil` -- `scrub_metadata_only` writes no file of its
+    /// own), the deferred branch must still keep `rawJSON`, since the caller needs those exact
+    /// bytes to write the report file itself.
+    func testDecodingMetadataPayloadKeepsRawJSONOnDeferredScrubPath() {
+        let json = #"{"summary": {"total_cleaned": 1}, "groups": {}, "inventory_version": 2}"#
+
+        let result = MetadataInventoryBridgeResult.decodingMetadataPayload(
+            jsonString: json,
+            success: true,
+            error: nil,
+            jsonPath: nil,
+            htmlPath: nil,
+            context: "metadata_scrub",
+            inlineDecodeLimit: 4,
+            log: { _ in }
+        )
+
+        XCTAssertNil(result.inventory)
+        XCTAssertEqual(result.rawJSONByteCount, json.utf8.count)
+        XCTAssertEqual(result.rawJSON, json.data(using: .utf8))
+    }
+
+    /// An empty `jsonString` (the marshaling closure returned nothing -- e.g. a non-dict
+    /// Python result) must decode to an all-nil result rather than throwing.
+    func testDecodingMetadataPayloadHandlesEmptyJSONString() {
+        let result = MetadataInventoryBridgeResult.decodingMetadataPayload(
+            jsonString: "",
+            success: false,
+            error: "Unexpected result from Python",
+            jsonPath: nil,
+            htmlPath: nil,
+            context: "metadata_report",
+            inlineDecodeLimit: 8 * 1024 * 1024
+        )
+
+        XCTAssertFalse(result.success)
+        XCTAssertEqual(result.error, "Unexpected result from Python")
+        XCTAssertNil(result.inventory)
+        XCTAssertNil(result.rawJSON)
+        XCTAssertNil(result.rawJSONByteCount)
     }
 
     /// Four contract fields are being reshaped on the Python side after review:

@@ -152,11 +152,48 @@ enum InventoryTimelineKind: String, TolerantStringEnum {
     case unknown
 }
 
-enum InventoryTimePrecision: String, TolerantStringEnum {
+/// Not a `TolerantStringEnum`: Python's `TimePrecision.UNKNOWN` ("unknown") is a
+/// genuine, meaningful value (the producer really does not know the precision),
+/// distinct from this reader falling back on a raw value it has never seen at
+/// all. `.other(String)` carries that fallback's raw string so it stays
+/// nameable in the explorer instead of colliding with the real `.unknown` case
+/// (F10).
+enum InventoryTimePrecision: Hashable {
     case second
     case minute
     case day
+    /// Python's genuine `TimePrecision.UNKNOWN`.
     case unknown
+    /// A raw value this reader does not recognize as one of the contract's
+    /// named `TimePrecision` members, carried verbatim.
+    case other(String)
+
+    init(rawValue raw: String) {
+        switch raw {
+        case "second": self = .second
+        case "minute": self = .minute
+        case "day": self = .day
+        case "unknown": self = .unknown
+        default: self = .other(raw)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .second: "second"
+        case .minute: "minute"
+        case .day: "day"
+        case .unknown: "unknown"
+        case let .other(raw): raw
+        }
+    }
+}
+
+extension InventoryTimePrecision: Decodable {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
 }
 
 enum InventorySessionOrdering: String, TolerantStringEnum {
@@ -167,40 +204,128 @@ enum InventorySessionOrdering: String, TolerantStringEnum {
 
 /// Mirrors `docx_pkg/opc/package.PartKind`. The contract types `PackagePart.kind`
 /// as a plain `Optional[str]`, so this stays tolerant in the same way the closed
-/// vocabularies do.
-enum InventoryPartKind: String, TolerantStringEnum {
-    case contentTypes = "content_types"
+/// vocabularies do. Not a `TolerantStringEnum`: Python's `PartKind` has no
+/// `unknown` member at all (its own catch-all is `.other`), so a raw value this
+/// reader has never seen carries its original string in `.unknown(String)`
+/// rather than colliding with a real Python value -- unrecognized kinds stay
+/// nameable in the explorer instead of showing a bare "unknown" (F10).
+enum InventoryPartKind: Hashable {
+    case contentTypes
     case relationships
-    case docProps = "doc_props"
+    case docProps
     case thumbnail
     case document
     case story
     case settings
     case styles
     case numbering
-    case fontTable = "font_table"
-    case webSettings = "web_settings"
+    case fontTable
+    case webSettings
     case theme
     case comments
     case people
     case glossary
     case chart
     case diagram
-    case customXML = "custom_xml"
+    case customXML
     case media
     case embedding
-    case embeddedFont = "embedded_font"
+    case embeddedFont
     case vba
-    case activeX = "activex"
-    case printerSettings = "printer_settings"
+    case activeX
+    case printerSettings
     case signature
     case ink
     case versions
-    case webExtension = "web_extension"
-    case labelInfo = "label_info"
+    case webExtension
+    case labelInfo
     case trash
     case other
-    case unknown
+    /// A raw value this reader does not recognize as one of the contract's
+    /// named `PartKind` members, carried verbatim (the contract freeze permits
+    /// new members without a version bump).
+    case unknown(String)
+
+    init(rawValue raw: String) {
+        switch raw {
+        case "content_types": self = .contentTypes
+        case "relationships": self = .relationships
+        case "doc_props": self = .docProps
+        case "thumbnail": self = .thumbnail
+        case "document": self = .document
+        case "story": self = .story
+        case "settings": self = .settings
+        case "styles": self = .styles
+        case "numbering": self = .numbering
+        case "font_table": self = .fontTable
+        case "web_settings": self = .webSettings
+        case "theme": self = .theme
+        case "comments": self = .comments
+        case "people": self = .people
+        case "glossary": self = .glossary
+        case "chart": self = .chart
+        case "diagram": self = .diagram
+        case "custom_xml": self = .customXML
+        case "media": self = .media
+        case "embedding": self = .embedding
+        case "embedded_font": self = .embeddedFont
+        case "vba": self = .vba
+        case "activex": self = .activeX
+        case "printer_settings": self = .printerSettings
+        case "signature": self = .signature
+        case "ink": self = .ink
+        case "versions": self = .versions
+        case "web_extension": self = .webExtension
+        case "label_info": self = .labelInfo
+        case "trash": self = .trash
+        case "other": self = .other
+        default: self = .unknown(raw)
+        }
+    }
+
+    var rawValue: String {
+        switch self {
+        case .contentTypes: "content_types"
+        case .relationships: "relationships"
+        case .docProps: "doc_props"
+        case .thumbnail: "thumbnail"
+        case .document: "document"
+        case .story: "story"
+        case .settings: "settings"
+        case .styles: "styles"
+        case .numbering: "numbering"
+        case .fontTable: "font_table"
+        case .webSettings: "web_settings"
+        case .theme: "theme"
+        case .comments: "comments"
+        case .people: "people"
+        case .glossary: "glossary"
+        case .chart: "chart"
+        case .diagram: "diagram"
+        case .customXML: "custom_xml"
+        case .media: "media"
+        case .embedding: "embedding"
+        case .embeddedFont: "embedded_font"
+        case .vba: "vba"
+        case .activeX: "activex"
+        case .printerSettings: "printer_settings"
+        case .signature: "signature"
+        case .ink: "ink"
+        case .versions: "versions"
+        case .webExtension: "web_extension"
+        case .labelInfo: "label_info"
+        case .trash: "trash"
+        case .other: "other"
+        case let .unknown(raw): raw
+        }
+    }
+}
+
+extension InventoryPartKind: Decodable {
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
 }
 
 // MARK: - Timestamps
