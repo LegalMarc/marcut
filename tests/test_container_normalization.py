@@ -547,3 +547,89 @@ def _wdate_values(path):
                 continue
             values.extend(re.findall(r'w:date="([^"]*)"', text))
     return values
+
+
+class TestPostSaveRefinalization:
+    """F3: the post-save accept-revisions rewrite in ``_finalize_and_write``
+    writes the output a second time with stdlib ``zipfile.writestr()``,
+    using the ``ZipInfo`` objects from ``dm.save()``'s own (already
+    canonical) write. ``ZipFile._open_to_write`` substitutes
+    ``0o600 << 16`` for a zero ``external_attr`` on the way in, so that
+    second write un-canonicalizes it again, and any part the rewrite itself
+    re-serialized reverts to lxml's own XML declaration. The fix re-runs
+    the finalizer (``DocxMap.refinalize_container``) after that rewrite.
+    """
+
+    def _input_with_a_pending_revision(self, tmp_path) -> Path:
+        """A document with one pre-existing tracked insertion, so
+        ``clean_track_changes`` finds something to accept post-save.
+
+        ``run_redaction`` itself always loads through
+        ``DocxMap.load_accepting_revisions``, which strips every
+        pre-existing revision at *load* time -- so by the time
+        ``_finalize_and_write``'s own post-save accept-revisions rewrite
+        runs, a document that went through the full ``run_redaction`` path
+        never has anything left for it to find. This test calls
+        ``_finalize_and_write`` directly with a plain ``DocxMap.load()``
+        (revisions intact) instead, which is the only way to actually
+        exercise that rewrite with real content in it.
+        """
+        path = tmp_path / "in.docx"
+        document = Document()
+        document.add_paragraph("Plain paragraph, nothing to redact here.")
+        document.save(str(path))
+
+        w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        body = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{w}"><w:body>'
+            f'<w:p><w:ins w:id="1" w:author="Dana Reviewer" w:date="2024-03-04T05:06:00Z">'
+            f"<w:r><w:t>inserted text</w:t></w:r></w:ins></w:p>"
+            f"</w:body></w:document>"
+        ).encode()
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buffer, "w") as zout:
+            for item in zin.infolist():
+                data = body if item.filename == "word/document.xml" else zin.read(item.filename)
+                zout.writestr(item, data)
+        path.write_bytes(buffer.getvalue())
+        _backdate(path)
+        return path
+
+    def test_accept_revisions_rewrite_is_refinalized(self, tmp_path, monkeypatch):
+        from marcut.pipeline import _finalize_and_write
+
+        source = self._input_with_a_pending_revision(tmp_path)
+        dm = DocxMap.load(str(source))
+        text = dm.text
+
+        out = tmp_path / "out.docx"
+        report = tmp_path / "out.json"
+        monkeypatch.setenv("MARCUT_METADATA_PRESET", "maximum")
+
+        # clean_track_changes on, zero replacements -- exactly the branch
+        # that runs the post-save accept-revisions rewrite.
+        code = _finalize_and_write(
+            dm,
+            text,
+            [],
+            str(out),
+            str(report),
+            str(source),
+            "mock-model",
+        )
+        assert code == 0
+
+        # The accept-revisions rewrite must actually have run (otherwise
+        # this test proves nothing) -- the pre-existing insertion's
+        # authorship is gone, and the inserted text survives unwrapped.
+        with zipfile.ZipFile(out) as zf:
+            document_xml = zf.read("word/document.xml")
+            assert b"Dana Reviewer" not in document_xml
+            assert b"inserted text" in document_xml
+
+            for info in zf.infolist():
+                assert info.external_attr == 0, (info.filename, info.external_attr)
+                assert tuple(info.date_time) == CANONICAL_DATE_TIME, info.filename
+                if info.filename.endswith((".xml", ".rels")):
+                    assert zf.read(info.filename).startswith(XML_DECLARATION), info.filename

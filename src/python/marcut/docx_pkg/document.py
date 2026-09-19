@@ -240,6 +240,27 @@ class DocxMap:
                 str(exc),
             )
 
+    def refinalize_container(self, path: str) -> None:
+        """Re-run the restore-or-normalize finalization ``save()`` already
+        performed, against ``path`` instead of whatever path was last saved
+        to (F3, docs/design/metadata_inventory_v2.md; ADR 0002).
+
+        Needed when something writes to the output file *after*
+        ``save()`` -- today, ``pipeline.py``'s post-save accept-revisions
+        rewrite, which uses stdlib ``zipfile.writestr()`` with the
+        *previous* run's ``ZipInfo`` objects for every entry it does not
+        itself change. ``ZipFile._open_to_write`` substitutes
+        ``0o600 << 16`` for a zero ``external_attr`` on the way in -- the
+        same stdlib quirk ``_finalize_container`` already works around once
+        below -- so a package ``normalize_container`` already canonicalized
+        comes back with that field un-canonicalized, and any XML part the
+        rewrite itself re-serialized (through ``lxml``'s own declaration,
+        not this codebase's Word-form one) reverts its declaration too.
+        Re-running the same finalizer repairs both, using the settings and
+        source ZIP metadata already resolved for the original ``save()``.
+        """
+        self._finalize_container(path)
+
     def _rewrite_docx_zip(self, path: str, settings: MetadataCleaningSettings):
         """Raw ZIP/XML post-processing pass, extracted to
         marcut/docx_pkg/zip_postprocess.py (docx_io package split, Slice 3

@@ -1871,6 +1871,17 @@ def _finalize_and_write(
                 if changed and cleaned_bytes:
                     with open(output_temp_path, "wb") as fh:
                         fh.write(cleaned_bytes)
+                    # F3 (docs/design/metadata_inventory_v2.md): this rewrite
+                    # uses stdlib zipfile.writestr() with the ZipInfo objects
+                    # dm.save()'s finalizer already canonicalized, which
+                    # un-canonicalizes external_attr again (the same
+                    # zero-external_attr stdlib quirk ADR 0002 already
+                    # works around once) and reverts the declaration on any
+                    # part it re-serialized. Re-run the same finalizer so
+                    # the file _validate_output_package sees below, and the
+                    # one the user gets, is finalized again.
+                    dm.refinalize_container(output_temp_path)
+                    _sync_dm_warnings()
                     warnings.append({
                         "code": "TRACK_CHANGES_REMOVED",
                         "message": "Track changes were accepted and removed per settings."
@@ -1883,8 +1894,9 @@ def _finalize_and_write(
                 })
 
         # The output file is final from here on -- the accept-revisions
-        # rewrite above is the last thing that writes it -- so this is the
-        # only point where validation sees what the user will actually get.
+        # rewrite (and its re-finalization) above is the last thing that
+        # writes it -- so this is the only point where validation sees what
+        # the user will actually get.
         output_integrity, new_error_codes = _validate_output_package(
             output_temp_path, package_baseline, warnings
         )
