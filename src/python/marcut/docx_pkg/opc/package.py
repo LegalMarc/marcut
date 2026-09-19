@@ -31,10 +31,27 @@ from ..xml_utils import _safe_fromstring
 from . import names as part_names
 from .refs import iter_r_references
 
+
+def _env_int(name: str, default: int) -> int:
+    """Small local mirror of ``inventory._env_int`` -- ``opc`` must not
+    import ``docx_pkg.inventory`` (that would invert the module graph)."""
+    try:
+        return max(0, int(os.environ.get(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
 #: Total bytes of parsed XML retained by one package's part cache.
 DEFAULT_XML_CACHE_BYTES = 8 * 1024 * 1024
 #: Largest single part that may enter the XML cache.
 DEFAULT_XML_PART_MAX_BYTES = 2 * 1024 * 1024
+#: Largest single part ``xml_of`` will decompress and parse at all (N2):
+#: a decompression-bomb bound checked against ``ZipInfo.file_size`` --
+#: which ``zipfile`` reads from the central directory, so this check never
+#: inflates the entry -- before ``ZipFile.read`` is ever called. A part
+#: over this cap parses as ``None`` and its name is recorded on
+#: ``oversized_xml_parts`` rather than being decompressed. Overridable via
+#: ``MARCUT_OPC_XML_PARSE_MAX_BYTES``.
+DEFAULT_XML_PARSE_MAX_BYTES = 64 * 1024 * 1024
 
 CONTENT_TYPES_PART = "[Content_Types].xml"
 ROOT_RELS_PART = "_rels/.rels"
@@ -373,14 +390,21 @@ class OpcPackage:
         source: str = "",
         xml_cache_bytes: int = DEFAULT_XML_CACHE_BYTES,
         xml_part_max_bytes: int = DEFAULT_XML_PART_MAX_BYTES,
+        xml_parse_max_bytes: Optional[int] = None,
     ):
         self._zip = zip_file
         self.source = source
         self._xml_cache_bytes = max(0, xml_cache_bytes)
         self._xml_part_max_bytes = max(0, xml_part_max_bytes)
+        self._xml_parse_max_bytes = (
+            xml_parse_max_bytes
+            if xml_parse_max_bytes is not None
+            else _env_int("MARCUT_OPC_XML_PARSE_MAX_BYTES", DEFAULT_XML_PARSE_MAX_BYTES)
+        )
         self._xml_cache: Dict[str, Any] = {}
         self._xml_cache_used = 0
         self._duplicate_names: List[str] = []
+        self._oversized_xml_parts: List[str] = []
 
         infos: Dict[str, zipfile.ZipInfo] = {}
         for info in self._zip.infolist():
@@ -440,6 +464,12 @@ class OpcPackage:
     @property
     def duplicate_entry_names(self) -> List[str]:
         return list(self._duplicate_names)
+
+    @property
+    def oversized_xml_parts(self) -> List[str]:
+        """Names of parts ``xml_of`` refused to parse because their
+        uncompressed size exceeds ``xml_parse_max_bytes`` (N2)."""
+        return list(self._oversized_xml_parts)
 
     @property
     def total_bytes(self) -> int:
@@ -519,13 +549,24 @@ class OpcPackage:
         return self._xml_cache.get(part.name)
 
     def xml_of(self, name: str):
-        """Parse a part as XML, honoring the bounded cache. ``None`` on failure."""
+        """Parse a part as XML, honoring the bounded cache. ``None`` on
+        failure -- including a part whose uncompressed size (N2, read from
+        the central directory's ``ZipInfo.file_size``, never by inflating
+        it) exceeds ``xml_parse_max_bytes``, which is recorded on
+        :attr:`oversized_xml_parts` rather than decompressed and parsed.
+        A small compressed part can inflate to hundreds of megabytes; this
+        guard runs before ``ZipFile.read`` so that amplification is never
+        paid for."""
         part = self.part(name)
         if part is None or not part.is_xml:
             return None
         cached = self._xml_cache.get(part.name)
         if cached is not None:
             return cached
+        if self._xml_parse_max_bytes and part.size > self._xml_parse_max_bytes:
+            if part.name not in self._oversized_xml_parts:
+                self._oversized_xml_parts.append(part.name)
+            return None
         try:
             data = self._zip.read(part.name)
         except Exception:

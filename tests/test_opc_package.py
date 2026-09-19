@@ -217,6 +217,45 @@ class TestPackage:
         with OpcPackage.open(kitchen_sink) as pkg:
             assert pkg.xml_of("word/does-not-exist.xml") is None
 
+    def test_xml_of_refuses_oversized_part_without_decompressing(self, tmp_path):
+        """N2: a highly-compressible part whose *uncompressed* size exceeds
+        ``xml_parse_max_bytes`` must be refused by ``ZipInfo.file_size``
+        alone -- ``xml_of`` must never call ``ZipFile.read`` (which would
+        fully inflate it) to find that out. Verified two ways: the parse is
+        refused, and the part is recorded on ``oversized_xml_parts`` so a
+        caller can report the condition rather than silently treating it as
+        "nothing found"."""
+        path = tmp_path / "bomb.docx"
+        # ~10 MB decompressed, but highly repetitive so it compresses to a
+        # few KB -- if the guard read the entry first, this would still be
+        # fast; the point is that it must not read it at all.
+        huge_xml = b"<a>" + b"x" * 10_000_000 + b"</a>"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", b"<Types/>")
+            zf.writestr("word/document.xml", huge_xml)
+
+        with OpcPackage.open(path, xml_parse_max_bytes=1024) as pkg:
+            assert pkg.xml_of("word/document.xml") is None
+            assert pkg.oversized_xml_parts == ["word/document.xml"]
+            # A bounded read of the same part is unaffected by the parse cap.
+            assert pkg.read_head("word/document.xml", 3) == b"<a>"
+
+        # The default cap (64 MiB) does not refuse this 10 MB part.
+        with OpcPackage.open(path) as pkg:
+            assert pkg.xml_of("word/document.xml") is not None
+            assert pkg.oversized_xml_parts == []
+
+    def test_xml_parse_max_bytes_env_override(self, tmp_path, monkeypatch):
+        path = tmp_path / "small.docx"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("[Content_Types].xml", b"<Types/>")
+            zf.writestr("word/document.xml", b"<a>hi</a>")
+
+        monkeypatch.setenv("MARCUT_OPC_XML_PARSE_MAX_BYTES", "1")
+        with OpcPackage.open(path) as pkg:
+            assert pkg.xml_of("word/document.xml") is None
+            assert pkg.oversized_xml_parts == ["word/document.xml"]
+
     def test_duplicate_entries_keep_last_and_are_reported(self, tmp_path):
         path = tmp_path / "dupes.docx"
         with zipfile.ZipFile(path, "w") as zf:
