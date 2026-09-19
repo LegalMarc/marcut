@@ -429,21 +429,26 @@ def _build_xml_heavy_docx(path: Path, target_inflated_size: int) -> int:
 
 
 def test_inspect_xml_heavy_document_peak_memory_and_time_bounded(tmp_path):
-    """N3: the media-heavy fixture above never exercises the case that
+    """N3/N4: the media-heavy fixture above never exercises the case that
     caused the real regression (F12/N2) -- a *highly compressible XML*
     part that decompresses far past its on-disk size, which the old
     software-fingerprint scan re-decompressed a second time (via
     ``read_part``) on top of the parse every probe already paid for. This
     fixture inflates ``word/document.xml`` to ~50 MB from a few KB
-    on-disk; ``build_inventory`` must still complete in a few seconds and
-    within a bound proportional to the part's real inflated size -- proof
-    that the fix does not decompress or parse the part more than the one
-    time actually needed. Unlike the media-heavy case, this part *is*
-    legitimately parsed (probes need document.xml's content), and a single
-    lxml parse of ~50 MB of text genuinely costs several times that in
-    tree/node overhead -- so this uses its own generous multiple-of-size
-    bound rather than the media-heavy test's absolute one, which would
-    otherwise fail on the real, expected cost of one parse.
+    on-disk.
+
+    N4 (review): this used to infer the regression from peak RSS, which
+    the N2 review's lower default parse cap (16 MiB, this part is ~50 MB)
+    makes unreliable as a *parse-count* signal -- a part refused outright
+    by the cap also has a tiny RSS delta, which would make this test pass
+    for the wrong reason (nothing parsed at all) once that default
+    shrank. This raises the parse-size caps for the child process
+    explicitly (so the part is still genuinely parsed) and instruments
+    ``zipfile.ZipFile.read`` to count how many times ``word/document.xml``
+    is actually decompressed -- the direct signal for "parsed once" that
+    ``docx_pkg/opc/package.py``'s ``pinned_parts``/``memoizable_parts``
+    memoization (N4) exists to guarantee, rather than inferring it from a
+    memory delta that a several-times-raw-size lxml tree makes noisy.
     """
     docx_path = tmp_path / "xml_heavy_inspect.docx"
     inflated_size = _build_xml_heavy_docx(docx_path, target_inflated_size=50 * 1024 * 1024)
@@ -452,64 +457,56 @@ def test_inspect_xml_heavy_document_peak_memory_and_time_bounded(tmp_path):
     src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
     child_script = textwrap.dedent(
         f"""
-        import resource, sys, time
+        import sys, time, zipfile
         sys.path.insert(0, {src_python!r})
         from marcut.docx_pkg.inventory import build_inventory
         from marcut.docx_pkg.settings import MetadataCleaningSettings
 
-        rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        counts = {{}}
+        _orig_read = zipfile.ZipFile.read
+        def _counting_read(self, name, *a, **kw):
+            counts[name] = counts.get(name, 0) + 1
+            return _orig_read(self, name, *a, **kw)
+        zipfile.ZipFile.read = _counting_read
+
         start = time.monotonic()
         build_inventory({str(docx_path)!r}, None, MetadataCleaningSettings(), mode="inspect")
         elapsed = time.monotonic() - start
-        rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
-        unit = 1 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
-        print("RSS_BEFORE", rss_before * unit)
-        print("RSS_AFTER", rss_after * unit)
+        print("PARSE_COUNT", counts.get("word/document.xml", 0))
         print("ELAPSED", elapsed)
         """
     )
+    env = dict(os.environ)
+    # This part is deliberately larger than the new 16 MiB default -- raise
+    # both caps for this one process so it is genuinely parsed, which is
+    # the point of the test (proving one parse, not that the cap refused it).
+    env["MARCUT_OPC_XML_PARSE_MAX_BYTES"] = str(128 * 1024 * 1024)
+    env["MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES"] = str(256 * 1024 * 1024)
 
-    def _measure():
-        result = subprocess.run(
-            [sys.executable, "-c", child_script],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert result.returncode == 0, f"child process failed: {result.stderr}"
-        values = {}
-        for line in result.stdout.splitlines():
-            if line.startswith("RSS_") or line.startswith("ELAPSED"):
-                key, val = line.split()
-                values[key] = float(val)
-        assert "RSS_BEFORE" in values and "RSS_AFTER" in values and "ELAPSED" in values, result.stdout
-        return values["RSS_AFTER"] - values["RSS_BEFORE"], values["ELAPSED"]
-
-    # A single lxml parse of a ~50 MB single-text-node part costs several
-    # times its raw size in tree overhead (measured ~3.5x); 6x leaves
-    # comfortable margin while still catching a regression that decompresses
-    # or parses the part more than once (which would push the delta toward
-    # 2x this bound or more).
-    max_allowed_bytes = 6 * inflated_size
-    max_allowed_seconds = 10.0
-
-    attempts = []
-    for _ in range(3):
-        attempts.append(_measure())
-        if attempts[-1][0] < max_allowed_bytes:
-            break
-    delta, elapsed = min(attempts, key=lambda pair: pair[0])
-
-    assert delta < max_allowed_bytes, (
-        f"build_inventory peak RSS delta {delta / (1024*1024):.1f} MB exceeded "
-        f"{max_allowed_bytes / (1024*1024):.1f} MB for a document.xml inflating to "
-        f"{inflated_size / (1024*1024):.1f} MB over {len(attempts)} attempt(s) "
-        f"({', '.join(f'{d / (1024*1024):.1f}' for d, _ in attempts)} MB) -- "
-        f"possible regression (the XML part being decompressed more than once)"
+    result = subprocess.run(
+        [sys.executable, "-c", child_script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
     )
-    assert elapsed < max_allowed_seconds, (
-        f"build_inventory took {elapsed:.1f}s on a ~50 MB XML part, expected under "
+    assert result.returncode == 0, f"child process failed: {result.stderr}"
+    values = {}
+    for line in result.stdout.splitlines():
+        if line.startswith("PARSE_COUNT") or line.startswith("ELAPSED"):
+            key, val = line.split()
+            values[key] = float(val)
+    assert "PARSE_COUNT" in values and "ELAPSED" in values, result.stdout
+
+    max_allowed_seconds = 10.0
+    assert values["PARSE_COUNT"] == 1, (
+        f"word/document.xml was decompressed {values['PARSE_COUNT']:.0f} times during "
+        "build_inventory -- expected exactly 1 (memoized via OpcPackage.pinned_parts, N4); "
+        "a regression here re-decompresses/re-parses the part on every probe/scan that reads it"
+    )
+    assert values["ELAPSED"] < max_allowed_seconds, (
+        f"build_inventory took {values['ELAPSED']:.1f}s on a ~50 MB XML part, expected under "
         f"{max_allowed_seconds:.0f}s"
     )
 
@@ -595,4 +592,102 @@ def test_container_finalization_peak_memory_bounded(tmp_path):
         f"document over {len(attempts)} attempt(s) "
         f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
         f"-- possible streaming regression in container finalization"
+    )
+
+
+def _build_oversized_rels_docx(path: Path, target_inflated_size: int) -> int:
+    """A tiny-on-disk DOCX whose ``word/_rels/document.xml.rels`` inflates
+    to roughly ``target_inflated_size`` (highly compressible filler inside
+    one relationship's ``Target`` attribute). Returns the part's actual
+    uncompressed (``ZipInfo.file_size``) size. Mirrors ``_build_xml_heavy_docx``
+    but targets a ``.rels`` part -- the N1 case (``_read_optional`` reading
+    ``.rels``/``[Content_Types].xml`` unconditionally, unlike ``xml_of``'s
+    already-bounded ``document.xml`` path).
+    """
+    doc = Document()
+    doc.add_paragraph("seed")
+    doc.save(path)
+
+    filler = "x" * (target_inflated_size - 200)
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+        f'Target="styles.xml?{filler}"/>'
+        "</Relationships>"
+    ).encode("utf-8")
+
+    _patch_zip(path, {"word/_rels/document.xml.rels": rels_xml}, {})
+    with zipfile.ZipFile(path) as zf:
+        return zf.getinfo("word/_rels/document.xml.rels").file_size
+
+
+def test_opc_package_open_bounded_by_oversized_rels(tmp_path):
+    """N1: ``OpcPackage.__init__`` used to read ``.rels`` parts (via
+    ``_read_optional`` -> ``_parse_relationships``) unconditionally, with
+    no size check at all -- unlike ``xml_of``'s already-bounded
+    ``document.xml`` path. A small, highly-compressible
+    ``word/_rels/document.xml.rels`` inflating to ~300 MB used to drive
+    ``OpcPackage.__init__`` to gigabytes of RSS. Bounded now: the read is
+    refused before ``ZipFile.read`` ever runs, and the part is recorded on
+    ``oversized_xml_parts``, for both the read-only package layer and the
+    package-integrity validator built on top of it.
+    """
+    docx_path = tmp_path / "oversized_rels.docx"
+    inflated_size = _build_oversized_rels_docx(docx_path, target_inflated_size=200 * 1024 * 1024)
+    assert inflated_size > 150 * 1024 * 1024, "fixture must actually inflate to ~200 MB"
+
+    src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
+    child_script = textwrap.dedent(
+        f"""
+        import resource, sys
+        sys.path.insert(0, {src_python!r})
+        from marcut.docx_pkg.opc.package import OpcPackage
+        from marcut.docx_pkg.opc.validate import validate_package
+
+        rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        with OpcPackage.open({str(docx_path)!r}) as pkg:
+            oversized = list(pkg.oversized_xml_parts)
+        rss_after_open = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        result = validate_package({str(docx_path)!r})
+        rss_after_validate = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        unit = 1 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
+        print("RSS_BEFORE", rss_before * unit)
+        print("RSS_AFTER_OPEN", rss_after_open * unit)
+        print("RSS_AFTER_VALIDATE", rss_after_validate * unit)
+        print("OVERSIZED", "word/_rels/document.xml.rels" in oversized)
+        print("VALIDATE_HAS_TOO_LARGE", any(i.code == "XML_PART_TOO_LARGE" and i.part == "word/_rels/document.xml.rels" for i in result.issues))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", child_script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"child process failed: {result.stderr}"
+    values = {}
+    for line in result.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2:
+            values[parts[0]] = parts[1]
+    assert values.get("OVERSIZED") == "True", result.stdout
+    assert values.get("VALIDATE_HAS_TOO_LARGE") == "True", result.stdout
+
+    delta_open = int(values["RSS_AFTER_OPEN"]) - int(values["RSS_BEFORE"])
+    delta_validate = int(values["RSS_AFTER_VALIDATE"]) - int(values["RSS_BEFORE"])
+    # Well under the ~200 MB (let alone gigabytes) a naive unconditional
+    # decompress-and-hold would cost; generous margin for interpreter/import
+    # overhead in the child process.
+    max_allowed = 80 * 1024 * 1024
+    assert delta_open < max_allowed, (
+        f"OpcPackage.open RSS delta {delta_open / (1024*1024):.1f} MB exceeded "
+        f"{max_allowed / (1024*1024):.1f} MB for a package with a 200 MB-inflating .rels part"
+    )
+    assert delta_validate < max_allowed, (
+        f"validate_package RSS delta {delta_validate / (1024*1024):.1f} MB exceeded "
+        f"{max_allowed / (1024*1024):.1f} MB for a package with a 200 MB-inflating .rels part"
     )

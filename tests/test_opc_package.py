@@ -203,6 +203,30 @@ class TestPackage:
             assert first is not None and second is not None
             assert first is not second, "cap of 0 must disable retention"
 
+    def test_pinned_parts_forces_caching_past_the_part_cap(self, kitchen_sink):
+        """N4: ``pinned_parts`` forces a part into the cache for the
+        duration of the context regardless of ``xml_part_max_bytes``, so a
+        multi-pass caller like ``build_inventory`` parses a large
+        ``document.xml`` once instead of once per pass."""
+        with OpcPackage.open(kitchen_sink, xml_part_max_bytes=0) as pkg:
+            with pkg.pinned_parts(["word/document.xml"]):
+                first = pkg.xml_of("word/document.xml")
+                second = pkg.xml_of("word/document.xml")
+                assert first is not None
+                assert first is second, "pinned parts must be memoized within the context"
+            # Outside the context, the part cap (0) applies again.
+            third = pkg.xml_of("word/document.xml")
+            fourth = pkg.xml_of("word/document.xml")
+            assert third is not None and fourth is not None
+            assert third is not fourth, "pinning must not leak past its context"
+
+    def test_memoizable_parts_includes_story_settings_and_styles(self, kitchen_sink):
+        with OpcPackage.open(kitchen_sink) as pkg:
+            names = set(pkg.memoizable_parts())
+        assert "word/document.xml" in names
+        assert "word/settings.xml" in names
+        assert "word/styles.xml" in names
+
     def test_media_bytes_are_never_cached(self, kitchen_sink, tmp_path):
         with OpcPackage.open(kitchen_sink) as pkg:
             # No media in the base fixture; assert the invariant structurally:
@@ -253,8 +277,64 @@ class TestPackage:
 
         monkeypatch.setenv("MARCUT_OPC_XML_PARSE_MAX_BYTES", "1")
         with OpcPackage.open(path) as pkg:
+            # N1: with a 1-byte cap, even ``[Content_Types].xml`` itself
+            # (read at construction, via the same bounded reader) is over
+            # the cap -- it is recorded first, at ``__init__`` time.
+            assert "[Content_Types].xml" in pkg.oversized_xml_parts
+            assert pkg.xml_of("word/document.xml") is None
+            assert pkg.oversized_xml_parts == ["[Content_Types].xml", "word/document.xml"]
+
+    def test_default_parse_cap_is_16_mib(self, tmp_path):
+        """N2 review: lowered from 64 MiB -- the cap bounds compressed-part
+        bytes, not the several-times-larger memory an lxml tree built from
+        them costs, so a lower per-part default keeps that worst case in
+        the tens of MB rather than hundreds."""
+        path = tmp_path / "twenty_mb.docx"
+        # ~20 MB decompressed, tiny on disk (highly repetitive).
+        huge_xml = b"<a>" + b"x" * 20_000_000 + b"</a>"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", b"<Types/>")
+            zf.writestr("word/document.xml", huge_xml)
+
+        with OpcPackage.open(path) as pkg:
             assert pkg.xml_of("word/document.xml") is None
             assert pkg.oversized_xml_parts == ["word/document.xml"]
+
+    def test_total_parse_budget_refuses_a_part_that_fits_the_per_part_cap(self, tmp_path):
+        """N2: ``MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES`` bounds the sum of
+        every part decompressed/parsed across the whole package, not just
+        the largest one -- several parts each individually under the
+        per-part cap can still add up to an unbounded total. Two 3 MB
+        parts (each well under a 10 MB per-part cap) with a 4 MB total
+        budget: the first is parsed and counted, the second is refused
+        because it would push the running total over budget."""
+        path = tmp_path / "two_parts.docx"
+        part_bytes = b"<a>" + b"y" * 3_000_000 + b"</a>"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", b"<Types/>")
+            zf.writestr("word/document.xml", part_bytes)
+            zf.writestr("word/settings.xml", part_bytes)
+
+        with OpcPackage.open(
+            path, xml_parse_max_bytes=10_000_000, xml_parse_total_max_bytes=4_000_000,
+        ) as pkg:
+            assert pkg.xml_of("word/document.xml") is not None
+            assert pkg.xml_of("word/settings.xml") is None
+            assert pkg.oversized_xml_parts == ["word/settings.xml"]
+
+    def test_total_parse_budget_env_override(self, tmp_path, monkeypatch):
+        path = tmp_path / "two_parts_env.docx"
+        part_bytes = b"<a>" + b"z" * 3_000_000 + b"</a>"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", b"<Types/>")
+            zf.writestr("word/document.xml", part_bytes)
+            zf.writestr("word/settings.xml", part_bytes)
+
+        monkeypatch.setenv("MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES", "4000000")
+        with OpcPackage.open(path, xml_parse_max_bytes=10_000_000) as pkg:
+            assert pkg.xml_of("word/document.xml") is not None
+            assert pkg.xml_of("word/settings.xml") is None
+            assert "word/settings.xml" in pkg.oversized_xml_parts
 
     def test_duplicate_entries_keep_last_and_are_reported(self, tmp_path):
         path = tmp_path / "dupes.docx"

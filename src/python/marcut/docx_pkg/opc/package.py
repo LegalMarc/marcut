@@ -19,13 +19,14 @@ Two hard invariants (see docs/design/metadata_inventory_v2.md):
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import os
 import zipfile
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from ..xml_utils import _safe_fromstring
 from . import names as part_names
@@ -50,8 +51,22 @@ DEFAULT_XML_PART_MAX_BYTES = 2 * 1024 * 1024
 #: inflates the entry -- before ``ZipFile.read`` is ever called. A part
 #: over this cap parses as ``None`` and its name is recorded on
 #: ``oversized_xml_parts`` rather than being decompressed. Overridable via
-#: ``MARCUT_OPC_XML_PARSE_MAX_BYTES``.
-DEFAULT_XML_PARSE_MAX_BYTES = 64 * 1024 * 1024
+#: ``MARCUT_OPC_XML_PARSE_MAX_BYTES``. Lowered from 64 MiB to 16 MiB (N2
+#: review): the cap bounds compressed-part *bytes*, not the memory an lxml
+#: tree built from them costs, which runs several times the raw byte count
+#: (a 50 MB part costs ~350 MB parsed) -- 16 MiB keeps one part's worst case
+#: in the tens of MB rather than hundreds.
+DEFAULT_XML_PARSE_MAX_BYTES = 16 * 1024 * 1024
+#: Cumulative uncompressed bytes one ``OpcPackage`` will decompress and
+#: parse (or raw-read via ``_read_optional``) across *all* of its parts put
+#: together (N2): the per-part cap alone still lets many parts just under
+#: it add up to an unbounded total. Checked and reserved by
+#: ``_reserve_parse_budget`` before any read; a part that would push the
+#: running total over this cap is refused exactly like an over-the-per-part-
+#: cap part -- ``None``/skipped and recorded on ``oversized_xml_parts`` --
+#: even though it would have fit the per-part cap alone. Overridable via
+#: ``MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES``.
+DEFAULT_XML_PARSE_TOTAL_MAX_BYTES = 64 * 1024 * 1024
 
 CONTENT_TYPES_PART = "[Content_Types].xml"
 ROOT_RELS_PART = "_rels/.rels"
@@ -391,6 +406,7 @@ class OpcPackage:
         xml_cache_bytes: int = DEFAULT_XML_CACHE_BYTES,
         xml_part_max_bytes: int = DEFAULT_XML_PART_MAX_BYTES,
         xml_parse_max_bytes: Optional[int] = None,
+        xml_parse_total_max_bytes: Optional[int] = None,
     ):
         self._zip = zip_file
         self.source = source
@@ -401,10 +417,19 @@ class OpcPackage:
             if xml_parse_max_bytes is not None
             else _env_int("MARCUT_OPC_XML_PARSE_MAX_BYTES", DEFAULT_XML_PARSE_MAX_BYTES)
         )
+        self._xml_parse_total_max_bytes = (
+            xml_parse_total_max_bytes
+            if xml_parse_total_max_bytes is not None
+            else _env_int(
+                "MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES", DEFAULT_XML_PARSE_TOTAL_MAX_BYTES
+            )
+        )
         self._xml_cache: Dict[str, Any] = {}
         self._xml_cache_used = 0
         self._duplicate_names: List[str] = []
         self._oversized_xml_parts: List[str] = []
+        self._parsed_bytes_used = 0
+        self._pinned_parts: Set[str] = set()
 
         infos: Dict[str, zipfile.ZipInfo] = {}
         for info in self._zip.infolist():
@@ -466,6 +491,14 @@ class OpcPackage:
         return list(self._duplicate_names)
 
     @property
+    def xml_parse_max_bytes(self) -> int:
+        """The per-part cap ``xml_of``/``_read_optional`` enforce (0 means
+        no cap). Public so callers deciding whether to even attempt a
+        separate, unbounded read of a story part (N7) can check the same
+        bound without reaching into a private attribute."""
+        return self._xml_parse_max_bytes
+
+    @property
     def oversized_xml_parts(self) -> List[str]:
         """Names of parts ``xml_of`` refused to parse because their
         uncompressed size exceeds ``xml_parse_max_bytes`` (N2)."""
@@ -518,9 +551,60 @@ class OpcPackage:
         with self._zip.open(target, "r") as handle:
             return handle.read(max_bytes)
 
+    def _reserve_parse_budget(self, name: str, size: int) -> bool:
+        """True iff ``size`` uncompressed bytes of part ``name`` may be
+        decompressed/parsed under both the per-part cap
+        (``xml_parse_max_bytes``) and the cumulative per-package cap
+        (``xml_parse_total_max_bytes``) (N1/N2). Records ``name`` on
+        ``oversized_xml_parts`` and returns ``False`` otherwise -- the one
+        place every raw or parsed read of an XML-ish part must go through
+        *before* calling ``ZipFile.read``/``ZipFile.open``, so a 300 MB
+        ``.rels`` or ``[Content_Types].xml`` is refused exactly like an
+        oversized ``document.xml`` (N1) instead of being read unconditionally
+        by ``_read_optional``."""
+        if self._xml_parse_max_bytes and size > self._xml_parse_max_bytes:
+            if name not in self._oversized_xml_parts:
+                self._oversized_xml_parts.append(name)
+            return False
+        if (
+            self._xml_parse_total_max_bytes
+            and self._parsed_bytes_used + size > self._xml_parse_total_max_bytes
+        ):
+            if name not in self._oversized_xml_parts:
+                self._oversized_xml_parts.append(name)
+            return False
+        self._parsed_bytes_used += size
+        return True
+
     def _read_optional(self, name: str) -> Optional[bytes]:
+        """A best-effort raw read of ``name``, bounded exactly like
+        ``xml_of`` (N1): used for ``[Content_Types].xml`` and every
+        ``.rels`` part, which are read here (at construction, and by
+        ``_parse_relationships``) *before* ``OpcPart`` objects exist, so
+        the size check goes against the raw ``ZipInfo.file_size`` from the
+        central directory rather than a part's cached size."""
+        info = self._infos.get(name)
+        if info is not None and not self._reserve_parse_budget(name, info.file_size):
+            return None
         try:
             return self._zip.read(name)
+        except Exception:
+            return None
+
+    def read_part_bounded(self, name: str) -> Optional[bytes]:
+        """Like ``read_part``, but refuses (returning ``None``, recording
+        ``name`` on ``oversized_xml_parts``) a part over the parse budget
+        instead of decompressing it unconditionally. The bounded
+        counterpart callers that need raw bytes (rather than a parsed XML
+        tree) -- e.g. ``opc/validate.py``'s content-types/rels well-
+        formedness checks -- should use in place of ``read_part`` (N1)."""
+        part = self.part(name)
+        target = part.name if part is not None else name
+        info = self._infos.get(target)
+        if info is not None and not self._reserve_parse_budget(target, info.file_size):
+            return None
+        try:
+            return self._zip.read(target)
         except Exception:
             return None
 
@@ -563,9 +647,7 @@ class OpcPackage:
         cached = self._xml_cache.get(part.name)
         if cached is not None:
             return cached
-        if self._xml_parse_max_bytes and part.size > self._xml_parse_max_bytes:
-            if part.name not in self._oversized_xml_parts:
-                self._oversized_xml_parts.append(part.name)
+        if not self._reserve_parse_budget(part.name, part.size):
             return None
         try:
             data = self._zip.read(part.name)
@@ -575,13 +657,50 @@ class OpcPackage:
             root = _safe_fromstring(data)
         except Exception:
             return None
-        if (
+        if part.name in self._pinned_parts or (
             part.size <= self._xml_part_max_bytes
             and self._xml_cache_used + part.size <= self._xml_cache_bytes
         ):
             self._xml_cache[part.name] = root
             self._xml_cache_used += part.size
         return root
+
+    @contextlib.contextmanager
+    def pinned_parts(self, names: Iterable[str]) -> Iterator[None]:
+        """Force ``xml_of`` results for ``names`` to enter (and stay in)
+        the cache for the duration of this context, regardless of
+        ``xml_part_max_bytes`` (N4): a multi-pass caller like
+        ``build_inventory`` (every probe, plus the software-fingerprint
+        scan) or ``validate_package`` (content checks, then story-reference
+        checks) otherwise re-decompresses and re-parses a large
+        ``document.xml`` on every single pass, since a part over the 2 MiB
+        default part-cache cap never gets cached at all. Parses each pinned
+        part once on first access within the context (still subject to the
+        parse-budget caps above); evicts the entries added here on exit so
+        a long-lived ``OpcPackage`` does not keep an oversized part cached
+        forever after the one call that needed it."""
+        added = [name for name in names if name not in self._pinned_parts]
+        self._pinned_parts.update(added)
+        try:
+            yield
+        finally:
+            for name in added:
+                self._pinned_parts.discard(name)
+                part = self.part(name)
+                if part is not None and part.size > self._xml_part_max_bytes:
+                    if self._xml_cache.pop(part.name, None) is not None:
+                        self._xml_cache_used = max(0, self._xml_cache_used - part.size)
+
+    def memoizable_parts(self) -> List[str]:
+        """Parts worth pinning (via :meth:`pinned_parts`) for the lifetime
+        of one multi-pass caller: the story parts plus ``settings.xml``/
+        ``styles.xml``, which every probe or integrity check reads
+        repeatedly regardless of size (N4)."""
+        names = {part.name for part in self.story_parts()}
+        for extra in ("word/settings.xml", "word/styles.xml"):
+            if self.has_part(extra):
+                names.add(extra)
+        return sorted(names)
 
     # -- structure --------------------------------------------------------
 
