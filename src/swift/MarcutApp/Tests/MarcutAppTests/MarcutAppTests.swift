@@ -4225,6 +4225,28 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNotEqual(reversed.map(\.id), first.map(\.id), "a different sort order actually re-sorts")
     }
 
+    /// N5: entering `.loading` must invalidate the memoized derivations. Before the
+    /// fix `load(from:)` set `.loading` without bumping the generation, so a reload
+    /// that failed (or was still in flight) kept serving the previous inventory's
+    /// filtered observations and overview as if they were current.
+    func testBeginLoadingInvalidatesMemoizedDerivations() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertFalse(viewModel.filteredObservations.isEmpty)
+        XCTAssertNotNil(viewModel.overview)
+        let generationRecomputes = viewModel.recomputeCount
+
+        viewModel.beginLoading()
+
+        XCTAssertEqual(viewModel.state, .loading)
+        XCTAssertTrue(viewModel.filteredObservations.isEmpty, "stale observations must not survive into .loading")
+        XCTAssertNil(viewModel.overview, "stale overview must not survive into .loading")
+        XCTAssertTrue(viewModel.sectionCounts.isEmpty)
+        XCTAssertGreaterThan(viewModel.recomputeCount, generationRecomputes, "the generation key actually changed")
+    }
+
     /// A loaded inventory lands on the Overview with a derived overview model.
     func testExplorerViewModelLoadsIntoOverview() throws {
         let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))

@@ -200,8 +200,21 @@ final class MetadataExplorerViewModel: ObservableObject {
         inventory?.mode == .scrub
     }
 
-    func load(from store: MetadataInventoryStore) async {
+    /// Enters `.loading` and invalidates every memoized derivation.
+    ///
+    /// N5: bumping the generation here (not only in `apply`/`fail`) is what stops a
+    /// reload from serving the *previous* inventory's filtered observations,
+    /// overview and section counts while the new body is still being read -- the
+    /// memoization key is the generation, so leaving it unchanged made the stale
+    /// values look current.
+    func beginLoading() {
+        generation += 1
+        derivedKey = nil
         state = .loading
+    }
+
+    func load(from store: MetadataInventoryStore) async {
+        beginLoading()
         do {
             let inventory = try await store.inventory(for: documentID, kind: recordKind)
             apply(inventory)
