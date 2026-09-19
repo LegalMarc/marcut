@@ -3685,6 +3685,317 @@ final class MarcutAppTests: XCTestCase {
         ReportBurner.cleanupBinaryExportsDirectory(for: tree.json)
         XCTAssertFalse(fm.fileExists(atPath: binaries.path))
     }
+
+    // MARK: - Metadata Explorer: InventoryFilter reducer
+
+    /// Builds an observation from JSON so a test can pin one field at a time
+    /// without hand-constructing the whole contract type (which is decode-only).
+    private func makeObservation(
+        id: String = "obs_000001",
+        probeID: String = "probe.test",
+        surface: String = "docProps/core.xml",
+        category: InventoryCategory = .identity,
+        severity: InventorySeverity = .high,
+        part: String? = "docProps/core.xml",
+        locator: String = "/cp:coreProperties/dc:creator",
+        before: String? = "Jane Doe",
+        after: String? = nil,
+        action: InventoryAction = .reportOnly,
+        setting: String? = "clean_author",
+        explanation: String = "The document's stated author."
+    ) throws -> InventoryObservation {
+        var fields: [String] = [
+            "\"id\": \"\(id)\"",
+            "\"probe_id\": \"\(probeID)\"",
+            "\"surface\": \"\(surface)\"",
+            "\"category\": \"\(category.rawValue)\"",
+            "\"severity\": \"\(severity.rawValue)\"",
+            "\"action\": \"\(action.rawValue)\"",
+            "\"locator\": {\"kind\": \"xpath\", \"value\": \"\(locator)\"}",
+            "\"explanation\": \"\(explanation)\"",
+        ]
+        if let part { fields.append("\"part\": \"\(part)\"") }
+        if let before { fields.append("\"before\": \"\(before)\"") }
+        if let after { fields.append("\"after\": \"\(after)\"") }
+        if let setting { fields.append("\"setting\": \"\(setting)\"") }
+        let data = try XCTUnwrap("{\(fields.joined(separator: ","))}".data(using: .utf8))
+        return try JSONDecoder().decode(InventoryObservation.self, from: data)
+    }
+
+    func testInventoryFilterIntersectsSeverityAndCategory() throws {
+        let observations = [
+            try makeObservation(id: "a", category: .identity, severity: .critical),
+            try makeObservation(id: "b", category: .identity, severity: .low),
+            try makeObservation(id: "c", category: .timestamps, severity: .critical),
+        ]
+        var criteria = InventoryFilter.Criteria()
+        criteria.severities = [.critical]
+        criteria.categories = [.identity]
+
+        let result = InventoryFilter.observations(observations, criteria: criteria)
+
+        XCTAssertEqual(result.map(\.id), ["a"], "the two dimensions intersect, they do not union")
+    }
+
+    /// An empty set in a dimension means "not filtering on that dimension".
+    func testInventoryFilterEmptyCriteriaMatchesEverything() throws {
+        let observations = [
+            try makeObservation(id: "a", severity: .info),
+            try makeObservation(id: "b", category: .container, action: .removed),
+        ]
+
+        XCTAssertTrue(InventoryFilter.Criteria().isEmpty)
+        XCTAssertEqual(
+            InventoryFilter.observations(observations, criteria: InventoryFilter.Criteria()).map(\.id),
+            ["a", "b"]
+        )
+    }
+
+    /// The query searches the fields a reader can see, case-insensitively, and does
+    /// not search the contract identifiers.
+    func testInventoryFilterQueryMatchesEachSearchableField() throws {
+        let observation = try makeObservation(
+            id: "obs_000042",
+            probeID: "docprops.core.creator",
+            surface: "core-properties",
+            part: "docProps/core.xml",
+            locator: "/cp:coreProperties/dc:creator",
+            before: "Jane Doe",
+            after: "REDACTED",
+            action: .replaced,
+            explanation: "The document's stated author."
+        )
+
+        for needle in ["jane doe", "REDACTED", "dc:creator", "docprops/core.xml", "stated author", "CORE-properties"] {
+            XCTAssertTrue(
+                InventoryFilter.matchesQuery(observation, needle),
+                "expected \(needle) to match"
+            )
+        }
+        XCTAssertFalse(InventoryFilter.matchesQuery(observation, "obs_000042"), "ids are not prose")
+        XCTAssertTrue(InventoryFilter.matchesQuery(observation, "   "), "a blank query filters nothing")
+    }
+
+    /// Snapshot semantics follow the action vocabulary: removed exists only before,
+    /// introduced only after, not_present on neither side.
+    func testInventoryFilterSnapshotSemantics() throws {
+        let removed = try makeObservation(id: "removed", action: .removed)
+        let introduced = try makeObservation(id: "introduced", action: .introduced)
+        let preserved = try makeObservation(id: "preserved", action: .preserved)
+        let absent = try makeObservation(id: "absent", action: .notPresent)
+        let all = [removed, introduced, preserved, absent]
+
+        XCTAssertEqual(
+            InventoryFilter.observations(all, criteria: .init(), snapshot: .before).map(\.id),
+            ["removed", "preserved"]
+        )
+        XCTAssertEqual(
+            InventoryFilter.observations(all, criteria: .init(), snapshot: .after).map(\.id),
+            ["introduced", "preserved"]
+        )
+    }
+
+    /// The facet menus only offer values the inventory actually contains, in the
+    /// fixed display order rather than in encounter order.
+    func testInventoryFilterFacetsFollowDisplayOrder() throws {
+        let observations = [
+            try makeObservation(id: "a", category: .container, action: .preserved),
+            try makeObservation(id: "b", category: .identity, action: .removed),
+            try makeObservation(id: "c", category: .identity, part: "word/settings.xml", action: .removed),
+        ]
+
+        XCTAssertEqual(InventoryFilter.availableCategories(observations), [.identity, .container])
+        XCTAssertEqual(InventoryFilter.availableActions(observations), [.removed, .preserved])
+        XCTAssertEqual(InventoryFilter.availableParts(observations), ["docProps/core.xml", "word/settings.xml"])
+    }
+
+    // MARK: - Metadata Explorer: view model
+
+    private func makeExplorerViewModel(
+        actions: ExplorerActions = ExplorerActions()
+    ) -> MetadataExplorerViewModel {
+        MetadataExplorerViewModel(
+            documentID: UUID(),
+            recordKind: .inspect,
+            documentName: "ks.docx",
+            actions: actions
+        )
+    }
+
+    /// A loaded inventory lands on the Overview with a derived overview model.
+    func testExplorerViewModelLoadsIntoOverview() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+
+        XCTAssertEqual(viewModel.state, .loading)
+        XCTAssertNil(viewModel.overview)
+
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.isLoaded)
+        XCTAssertEqual(viewModel.section, .overview)
+        let overview = try XCTUnwrap(viewModel.overview)
+        XCTAssertEqual(overview.observationCount, inventory.observations.count)
+        XCTAssertEqual(overview.topSeverity, .critical)
+        XCTAssertEqual(overview.fileName, "ks.docx")
+    }
+
+    /// The sidebar badge for Observations is the filtered count, so the sidebar and
+    /// the table can never disagree.
+    func testExplorerSectionCountsFollowTheFilter() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.count(for: .observations), inventory.observations.count)
+
+        viewModel.criteria.severities = [.critical]
+
+        let expected = inventory.observations.filter { $0.severity == .critical }.count
+        XCTAssertGreaterThan(expected, 0)
+        XCTAssertEqual(viewModel.filteredObservations.count, expected)
+        XCTAssertEqual(viewModel.count(for: .observations), expected)
+        XCTAssertEqual(
+            viewModel.count(for: .identities), inventory.identities.count,
+            "sections the filter does not apply to keep their own total"
+        )
+    }
+
+    /// Reveal switches section, selects the row and clears exactly the filters that
+    /// would have hidden it.
+    func testExplorerRevealClearsConflictingFilters() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
+        viewModel.criteria.severities = [.low]
+        viewModel.criteria.query = "no-such-string"
+        viewModel.section = .warnings
+
+        viewModel.reveal(observationID: target.id)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.selectedObservationIDs, [target.id])
+        XCTAssertTrue(viewModel.criteria.isEmpty)
+        XCTAssertTrue(viewModel.filteredObservations.contains { $0.id == target.id })
+        XCTAssertEqual(viewModel.selectedObservation?.id, target.id)
+    }
+
+    /// A reveal whose observation already matches leaves the user's filters alone.
+    func testExplorerRevealKeepsCompatibleFilters() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
+        viewModel.criteria.severities = [.critical]
+
+        viewModel.reveal(observationID: target.id)
+
+        XCTAssertEqual(viewModel.criteria.severities, [.critical])
+    }
+
+    func testExplorerRevealPartScopesObservationsToThatPart() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(inventory.observations.compactMap(\.part).first)
+
+        viewModel.reveal(part: part)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.criteria.parts, [part])
+        XCTAssertFalse(viewModel.filteredObservations.isEmpty)
+        XCTAssertTrue(viewModel.filteredObservations.allSatisfy { $0.part == part })
+    }
+
+    /// An inspect inventory has no "after": the picker is hidden and the snapshot
+    /// cannot be moved off `.before`.
+    func testExplorerSnapshotUnavailableForInspectInventory() throws {
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inspect)
+
+        XCTAssertFalse(viewModel.supportsSnapshots)
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.snapshot, .before)
+
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        viewModel.apply(scrub)
+        XCTAssertTrue(viewModel.supportsSnapshots)
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.snapshot, .after)
+        XCTAssertFalse(
+            viewModel.filteredObservations.contains { $0.action == .removed },
+            "the after side must not list what the scrub removed"
+        )
+    }
+
+    /// The Overview derives its severity histogram, its category cards and its
+    /// "what remains" list from the same filtered set.
+    func testExplorerOverviewDerivation() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let overview = try XCTUnwrap(viewModel.overview)
+
+        for (severity, count) in overview.orderedSeverityCounts {
+            XCTAssertEqual(count, inventory.observations.filter { $0.severity == severity }.count)
+        }
+        XCTAssertEqual(
+            overview.orderedSeverityCounts.map(\.severity),
+            InventorySeverity.displayOrder,
+            "the stacked bar's segment order is fixed, not data-dependent"
+        )
+        XCTAssertEqual(overview.preset, "maximum")
+        XCTAssertEqual(overview.integrityOK, true)
+
+        let cards = overview.categoryCards
+        XCTAssertFalse(cards.isEmpty)
+        XCTAssertEqual(cards.map(\.category), InventoryCategory.displayOrder.filter { category in
+            inventory.observations.contains { $0.category == category }
+        })
+        for card in cards {
+            XCTAssertEqual(card.count, inventory.observations.filter { $0.category == card.category }.count)
+            XCTAssertNotNil(card.topSeverity)
+        }
+
+        XCTAssertTrue(
+            overview.remaining.allSatisfy { $0.action.leavesDataInPlace && $0.severity >= .medium },
+            "what-remains is preserved/report_only/unsupported at medium or above"
+        )
+        XCTAssertEqual(overview.residualCount, inventory.residuals.count)
+        XCTAssertTrue(
+            overview.orderedActionCounts.contains { $0.action == .removed && $0.count > 0 },
+            "a maximum-preset scrub records removals in the action ring"
+        )
+    }
+
+    /// A category card jumps to Observations filtered to that category.
+    func testExplorerCategoryCardRevealFiltersToCategory() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let card = try XCTUnwrap(viewModel.overview?.categoryCards.first)
+
+        viewModel.reveal(category: card.category)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.filteredObservations.count, card.count)
+    }
+
+    /// Every sidebar section is reachable, and the unimplemented ones name the phase
+    /// that lands them rather than looking broken.
+    func testExplorerSidebarCoversEverySection() {
+        for group in ExplorerSectionGroup.allCases {
+            XCTAssertFalse(ExplorerSection.sections(in: group).isEmpty, "\(group.title) has no sections")
+        }
+        XCTAssertEqual(
+            Set(ExplorerSection.allCases.flatMap { [$0] }),
+            Set(ExplorerSectionGroup.allCases.flatMap(ExplorerSection.sections(in:)))
+        )
+        for section in ExplorerSection.allCases where !section.isImplemented {
+            XCTAssertNotNil(section.plannedPhase, "\(section.title) must name the phase that implements it")
+        }
+    }
 }
 
 // MARK: - Test Extensions

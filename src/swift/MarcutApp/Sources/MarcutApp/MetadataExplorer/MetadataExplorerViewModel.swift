@@ -1,0 +1,380 @@
+import Foundation
+import SwiftUI
+
+/// Everything the explorer can do that reaches outside itself, injected as plain
+/// closures.
+///
+/// The explorer window is opened from a document row, a toolbar button and a menu
+/// command, and each of those has a different owner; more importantly, the explorer
+/// must not hold `DocumentRedactionViewModel` (or `BatchCoordinator`) directly, or
+/// every section view would transitively depend on the batch state machine and the
+/// whole thing would be untestable without one. Closures keep the dependency one-way.
+struct ExplorerActions {
+    /// Open the HTML report in the existing report viewer.
+    var openHTMLReport: () -> Void = {}
+    /// Save the HTML+JSON pair through the app's normal save flow.
+    var saveHTMLReport: () -> Void = {}
+    /// Share the HTML report, behind the same disclosure confirmation the report
+    /// viewer uses.
+    var shareHTMLReport: () -> Void = {}
+    /// Byte-copy the inventory JSON somewhere the user picks.
+    var exportJSON: () -> Void = {}
+    /// Burn the report, its siblings and any `forensic_explorer/` tree, then evict
+    /// the store record and clear the row's headers.
+    var burn: () -> Void = {}
+    /// Open Settings with the metadata sheet focused on the given Python setting key.
+    var jumpToSetting: (String) -> Void = { _ in }
+    /// Put a string on the pasteboard.
+    var copy: (String) -> Void = { _ in }
+    /// Re-run the scrub with the settings the inventory recommends. `nil` until S6,
+    /// which is why the menu item is present but disabled rather than absent.
+    var scrubWithRecommendedSettings: (() -> Void)?
+}
+
+/// One category tile on the Overview.
+struct ExplorerCategoryCard: Identifiable, Equatable {
+    let category: InventoryCategory
+    let count: Int
+    let topSeverity: InventorySeverity?
+    /// The most severe observation's before-value, trimmed -- a concrete example of
+    /// what this category means in *this* document rather than in the abstract.
+    let example: String?
+
+    var id: String { category.rawValue }
+}
+
+/// The Overview's whole model, derived once per (inventory, filter, snapshot).
+///
+/// Not `Equatable`: `remaining` holds `InventoryObservation`s, and the decode mirror
+/// deliberately does not conform (a contract type with `JSONValue` payloads has no
+/// obvious equality). Recomputation is driven by the view model's generation counter,
+/// not by comparing overviews.
+struct ExplorerOverview {
+    let mode: InventoryMode
+    let preset: String?
+    let marcutVersion: String?
+    let fileName: String?
+    let sha256: String?
+    /// Total bytes of the package's parts. The contract's `FileRef` carries only
+    /// `file_name`/`sha256` (it deliberately never carries a path or a size), so the
+    /// size shown is the package side's `total_bytes`, which is what the inventory
+    /// actually measures.
+    let packageBytes: Int?
+    let partCount: Int?
+
+    let topSeverity: InventorySeverity?
+    let severityCounts: [InventorySeverity: Int]
+    let actionCounts: [InventoryAction: Int]
+    let categoryCards: [ExplorerCategoryCard]
+
+    let integrityOK: Bool?
+    let integrityIssueCount: Int
+    let preexistingIssueCount: Int
+
+    /// Observations that leave data in the output at `medium` severity or above,
+    /// most severe first -- the "what remains" list.
+    let remaining: [InventoryObservation]
+    let residualCount: Int
+
+    var criticalCount: Int { severityCounts[.critical] ?? 0 }
+    var highCount: Int { severityCounts[.high] ?? 0 }
+    var observationCount: Int { severityCounts.values.reduce(0, +) }
+
+    /// Ordered severity buckets for the stacked bar, always in the fixed contract
+    /// order with zeroes included so the bar's segment order never depends on data.
+    var orderedSeverityCounts: [(severity: InventorySeverity, count: Int)] {
+        InventorySeverity.displayOrder.map { ($0, severityCounts[$0] ?? 0) }
+    }
+
+    var orderedActionCounts: [(action: InventoryAction, count: Int)] {
+        InventoryAction.displayOrder.compactMap { action in
+            guard let count = actionCounts[action], count > 0 else { return nil }
+            return (action, count)
+        }
+    }
+}
+
+/// The explorer's whole UI state and every derivation the section views render.
+///
+/// Views stay thin by contract: they read published state and memoized derived
+/// values from here and call `reveal`/`ExplorerActions`, and every filtering,
+/// counting and aggregation rule lives in `Analysis/` reducers this class calls.
+@MainActor
+final class MetadataExplorerViewModel: ObservableObject {
+    enum LoadState: Equatable {
+        case loading
+        case loaded(MetadataInventory)
+        case failed(String)
+
+        static func == (lhs: LoadState, rhs: LoadState) -> Bool {
+            switch (lhs, rhs) {
+            case (.loading, .loading): true
+            case let (.failed(a), .failed(b)): a == b
+            // Two `.loaded` states are never compared for equality in the UI; the
+            // generation counter is what drives recomputation.
+            case (.loaded, .loaded): true
+            default: false
+            }
+        }
+    }
+
+    // MARK: Published state
+
+    @Published private(set) var state: LoadState = .loading
+    @Published var section: ExplorerSection = .overview
+    @Published var criteria = InventoryFilter.Criteria()
+    @Published var selectedObservationIDs: Set<String> = []
+    @Published var selectedResidualIDs: Set<String> = []
+
+    /// Which side of the scrub the observation list shows. Always `.before` for an
+    /// inspect inventory: nothing happened, so "after" would be the same list under
+    /// a misleading label. The picker is hidden in that case (`supportsSnapshots`).
+    @Published var snapshot: InventoryFilter.Snapshot = .before {
+        didSet {
+            if !supportsSnapshots, snapshot != .before { snapshot = .before }
+        }
+    }
+
+    let documentID: UUID
+    let recordKind: MetadataInventoryStore.Kind
+    let documentName: String
+    let actions: ExplorerActions
+
+    /// Bumped on every load, so the memoization key changes when the body does.
+    private var generation = 0
+
+    init(
+        documentID: UUID,
+        recordKind: MetadataInventoryStore.Kind,
+        documentName: String,
+        actions: ExplorerActions = ExplorerActions()
+    ) {
+        self.documentID = documentID
+        self.recordKind = recordKind
+        self.documentName = documentName
+        self.actions = actions
+    }
+
+    // MARK: Loading
+
+    var inventory: MetadataInventory? {
+        if case let .loaded(inventory) = state { return inventory }
+        return nil
+    }
+
+    /// True once a body is resident. The toolbar and every section gate on this.
+    var isLoaded: Bool { inventory != nil }
+
+    /// Only a scrub inventory has two sides to compare.
+    var supportsSnapshots: Bool { inventory?.mode == .scrub }
+
+    func load(from store: MetadataInventoryStore) async {
+        state = .loading
+        do {
+            let inventory = try await store.inventory(for: documentID, kind: recordKind)
+            apply(inventory)
+        } catch {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Installs a decoded inventory directly (the bridge already had one, or a test
+    /// supplies one) and resets every derivation.
+    func apply(_ inventory: MetadataInventory) {
+        generation += 1
+        derivedKey = nil
+        state = .loaded(inventory)
+        if inventory.mode != .scrub { snapshot = .before }
+        section = .overview
+        selectedObservationIDs = []
+    }
+
+    func fail(_ message: String) {
+        generation += 1
+        derivedKey = nil
+        state = .failed(message)
+    }
+
+    // MARK: Memoized derivations
+
+    private struct DerivedKey: Equatable {
+        let generation: Int
+        let criteria: InventoryFilter.Criteria
+        let snapshot: InventoryFilter.Snapshot
+    }
+
+    private var derivedKey: DerivedKey?
+    private var cachedFiltered: [InventoryObservation] = []
+    private var cachedOverview: ExplorerOverview?
+    private var cachedSectionCounts: [ExplorerSection: Int] = [:]
+
+    private func recomputeIfNeeded() {
+        let key = DerivedKey(generation: generation, criteria: criteria, snapshot: snapshot)
+        guard derivedKey != key else { return }
+        derivedKey = key
+        guard let inventory else {
+            cachedFiltered = []
+            cachedOverview = nil
+            cachedSectionCounts = [:]
+            return
+        }
+        cachedFiltered = InventoryFilter.observations(
+            inventory.observations, criteria: criteria, snapshot: snapshot
+        )
+        cachedOverview = Self.makeOverview(inventory: inventory, filtered: cachedFiltered)
+        cachedSectionCounts = Self.makeSectionCounts(inventory: inventory, filtered: cachedFiltered)
+    }
+
+    /// Observations after search, facets and snapshot. Every list, count and chart
+    /// in the explorer is built from this same list, so the sidebar badges and the
+    /// Overview always agree with the table.
+    var filteredObservations: [InventoryObservation] {
+        recomputeIfNeeded()
+        return cachedFiltered
+    }
+
+    var overview: ExplorerOverview? {
+        recomputeIfNeeded()
+        return cachedOverview
+    }
+
+    /// Sidebar badge counts. `Observations` follows the filter (the badge is what
+    /// the table will show); the sections a filter does not apply to carry their own
+    /// section's total.
+    var sectionCounts: [ExplorerSection: Int] {
+        recomputeIfNeeded()
+        return cachedSectionCounts
+    }
+
+    func count(for section: ExplorerSection) -> Int? {
+        sectionCounts[section]
+    }
+
+    // MARK: Facets
+
+    var availableParts: [String] { InventoryFilter.availableParts(inventory?.observations ?? []) }
+    var availableCategories: [InventoryCategory] {
+        InventoryFilter.availableCategories(inventory?.observations ?? [])
+    }
+
+    var availableActions: [InventoryAction] { InventoryFilter.availableActions(inventory?.observations ?? []) }
+
+    var availableSeverities: [InventorySeverity] {
+        let present = Set((inventory?.observations ?? []).map(\.severity))
+        return InventorySeverity.displayOrder.filter(present.contains)
+    }
+
+    // MARK: Navigation
+
+    /// Jumps to the Observations section with `observationID` selected, clearing
+    /// exactly the filter dimensions that would otherwise hide it (and switching
+    /// snapshot if the observation only exists on the other side). A reveal that
+    /// silently showed an empty table would be worse than no reveal at all.
+    func reveal(observationID: String) {
+        guard let observation = inventory?.observations.first(where: { $0.id == observationID }) else { return }
+        if !InventoryFilter.inSnapshot(observation, snapshot), supportsSnapshots {
+            snapshot = observation.action == .removed ? .before : .after
+        }
+        if !InventoryFilter.matches(observation, criteria) {
+            criteria.clear()
+        }
+        section = .observations
+        selectedObservationIDs = [observationID]
+    }
+
+    /// Narrows to one package part. The Package tree itself lands in S4, so this
+    /// scopes the Observations table to that part rather than selecting a node in a
+    /// view that does not exist yet.
+    func reveal(part: String) {
+        criteria.clear()
+        criteria.parts = [part]
+        section = .observations
+        selectedObservationIDs = []
+    }
+
+    /// Jumps to Observations filtered to one category -- what an Overview category
+    /// card does.
+    func reveal(category: InventoryCategory) {
+        criteria.clear()
+        criteria.categories = [category]
+        section = .observations
+        selectedObservationIDs = []
+    }
+
+    var selectedObservation: InventoryObservation? {
+        guard selectedObservationIDs.count == 1, let id = selectedObservationIDs.first else { return nil }
+        return inventory?.observations.first { $0.id == id }
+    }
+
+    // MARK: - Derivation (pure)
+
+    static func makeOverview(
+        inventory: MetadataInventory,
+        filtered: [InventoryObservation]
+    ) -> ExplorerOverview {
+        let severityCounts = InventoryFilter.severityCounts(filtered)
+        let categoryCounts = InventoryFilter.categoryCounts(filtered)
+
+        let cards: [ExplorerCategoryCard] = InventoryCategory.displayOrder.compactMap { category in
+            let members = filtered.filter { $0.category == category }
+            guard !members.isEmpty else { return nil }
+            let ranked = members.sorted { $0.severity > $1.severity }
+            let example = ranked.first.map { observation -> String in
+                let text = observation.beforeText.isEmpty ? observation.afterText : observation.beforeText
+                return text.isEmpty ? (observation.explanation ?? observation.surface) : text
+            }
+            return ExplorerCategoryCard(
+                category: category,
+                count: categoryCounts[category] ?? members.count,
+                topSeverity: ranked.first?.severity,
+                example: example?.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+
+        let remaining = filtered
+            .filter { $0.action.leavesDataInPlace && $0.severity >= .medium }
+            .sorted { lhs, rhs in
+                lhs.severity == rhs.severity ? lhs.id < rhs.id : lhs.severity > rhs.severity
+            }
+
+        let issues = inventory.integrity?.issues ?? []
+
+        return ExplorerOverview(
+            mode: inventory.mode,
+            preset: inventory.document?.preset,
+            marcutVersion: inventory.document?.marcutVersion,
+            fileName: inventory.document?.input?.displayName,
+            sha256: inventory.document?.input?.sha256,
+            packageBytes: inventory.package?.pre?.totalBytes,
+            partCount: inventory.package?.pre?.partCount,
+            topSeverity: InventorySeverity.displayOrder.first { (severityCounts[$0] ?? 0) > 0 },
+            severityCounts: severityCounts,
+            actionCounts: InventoryFilter.actionCounts(filtered),
+            categoryCards: cards,
+            integrityOK: inventory.integrity?.ok,
+            integrityIssueCount: issues.count,
+            preexistingIssueCount: issues.filter(\.preexisting).count,
+            remaining: remaining,
+            residualCount: inventory.residuals.count
+        )
+    }
+
+    static func makeSectionCounts(
+        inventory: MetadataInventory,
+        filtered: [InventoryObservation]
+    ) -> [ExplorerSection: Int] {
+        [
+            .observations: filtered.count,
+            .identities: inventory.identities.count,
+            .timeline: inventory.timeline.count,
+            .locations: inventory.locations.count,
+            .software: inventory.softwareFingerprint.evidence.count,
+            .sessions: inventory.sessions?.sessions.count ?? 0,
+            .contentLeakage: inventory.contentLeakage.count,
+            .correlation: inventory.correlationIDs.count,
+            .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),
+            .package: inventory.package?.pre?.partCount ?? 0,
+            .warnings: inventory.warnings.count,
+        ]
+    }
+}
