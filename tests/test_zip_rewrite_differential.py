@@ -1,0 +1,239 @@
+"""F4: a real byte-identity gate for the P1 ZIP-rewrite restructure.
+
+``zip_postprocess.rewrite_docx_zip()`` was restructured into a plan phase
+and a stream phase (docs/design/metadata_inventory_v2.md) with the intent
+that PR1 stays byte-identical to the pre-restructure implementation except
+for one deliberate fix, B1 (see ``opc/reltypes.py``): the old code matched
+the ink relationship type with ``"ink" in r_type``, which is also true for
+every *hyperlink* relationship (``".../relationships/hyperlink"`` contains
+"ink"), so turning on ``clean_ink_annotations`` used to also strip hyperlink
+relationships regardless of ``clean_hyperlink_urls`` -- that setting never
+governed relationship removal at this layer in either version. The new code
+matches the relationship type's exact last path segment, so hyperlink
+relationships now survive ink cleanup.
+
+This runs the frozen pre-P1 copy (``tests/legacy/zip_postprocess_pre_p1.py``)
+and the current implementation over the same input across every single
+setting toggled alone, all-on, all-off, and a batch of seeded random
+subsets, and diffs every resulting ZIP entry's identity-relevant metadata.
+Any difference other than the B1 hyperlink-survival case is a byte-identity
+regression.
+"""
+from __future__ import annotations
+
+import hashlib
+import random
+import shutil
+import zipfile
+from dataclasses import fields
+from pathlib import Path
+from typing import Dict, List, Tuple
+
+import pytest
+
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+from marcut.docx_pkg import zip_postprocess as NEW
+from tests.docx_io_golden import fixtures as fx
+from tests.legacy import zip_postprocess_pre_p1 as OLD
+
+FIELDS: Tuple[str, ...] = tuple(f.name for f in fields(MetadataCleaningSettings))
+
+_CT = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    b'<Default Extension="xml" ContentType="application/xml"/>'
+    b'<Override PartName="/word/document.xml" '
+    b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+    b'<Override PartName="/word/ink/ink1.xml" ContentType="application/inkml+xml"/>'
+    b'</Types>'
+)
+_ROOT_RELS = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    b'<Relationship Id="rId1" '
+    b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+    b'Target="word/document.xml"/></Relationships>'
+)
+_DOC_RELS = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    b'<Relationship Id="rId2" '
+    b'Type="http://schemas.microsoft.com/office/2010/relationships/ink" Target="ink/ink1.xml"/>'
+    b'<Relationship Id="rId3" '
+    b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+    b'Target="https://example.com/x" TargetMode="External"/>'
+    b'<Relationship Id="rId4" '
+    b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" '
+    b'Target="file:///Users/bob/x.xlsx" TargetMode="External"/>'
+    b'</Relationships>'
+)
+_DOC = (
+    b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+    b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+    b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+    b'<w:body><w:p><w:hyperlink r:id="rId3"><w:r><w:t>link</w:t></w:r></w:hyperlink></w:p></w:body>'
+    b'</w:document>'
+)
+_INK = b'<?xml version="1.0"?><inkml xmlns="http://www.w3.org/2003/InkML"><trace>1 2</trace></inkml>'
+_BAD_RELS = b'<?xml version="1.0"?><Relationships><oops'
+
+
+def _build_synthetic_docx(path: Path, *, duplicate_entry: bool, malformed_rels: bool) -> None:
+    """A minimal DOCX with a hyperlink rel (the B1 case), a duplicate ZIP
+    entry (two ``word/document.xml`` writes), and (optionally) a malformed
+    ``.rels`` part -- the awkward-package shapes the plan phase must
+    tolerate identically to the old single-pass implementation.
+    """
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", _CT)
+        z.writestr("_rels/.rels", _ROOT_RELS)
+        z.writestr("word/_rels/document.xml.rels", _DOC_RELS)
+        z.writestr("word/document.xml", _DOC)
+        if duplicate_entry:
+            z.writestr("word/document.xml", _DOC.replace(b"link", b"LINK2"))
+        z.writestr("word/ink/ink1.xml", _INK)
+        if malformed_rels:
+            z.writestr("word/_rels/header9.xml.rels", _BAD_RELS)
+        z.writestr(
+            "word/media/image1.png",
+            b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x04tEXtabcd\x00\x00\x00\x00",
+        )
+
+
+def _zip_identity(path: Path) -> List[Tuple[str, tuple, int, int, int, int, str]]:
+    """The identity-relevant metadata for every entry, order-independent."""
+    with zipfile.ZipFile(path) as z:
+        rows = [
+            (
+                info.filename,
+                info.date_time,
+                info.compress_type,
+                info.external_attr,
+                info.create_system,
+                info.flag_bits,
+                hashlib.sha256(z.read(info.filename)).hexdigest(),
+            )
+            for info in z.infolist()
+        ]
+    return sorted(rows)
+
+
+def _combos() -> List[Tuple[str, Dict[str, bool]]]:
+    """all-on, all-off, each field alone, and 25 seeded random subsets."""
+    combos: List[Tuple[str, Dict[str, bool]]] = [
+        ("ALL_ON", {f: True for f in FIELDS}),
+        ("ALL_OFF", {f: False for f in FIELDS}),
+    ]
+    combos.extend((f"only_{f}", {g: (g == f) for g in FIELDS}) for f in FIELDS)
+    rng = random.Random(1729)
+    for k in range(25):
+        combos.append((f"rand{k}", {f: rng.random() < 0.5 for f in FIELDS}))
+    return combos
+
+
+def _is_expected_b1_difference(kw: Dict[str, bool], old_rows, new_rows) -> bool:
+    """The one documented exception. ``clean_hyperlink_urls`` never governs
+    relationship removal inside ``zip_postprocess.py`` at all (in either
+    version -- verified: the string ``"clean_hyperlink_urls"`` does not
+    appear in the frozen pre-P1 module); the only setting that touches a
+    hyperlink relationship's *survival in the .rels part* there is
+    ``clean_ink_annotations``, because the old code's ``"ink" in r_type``
+    substring match is also true for ``.../relationships/hyperlink``. So
+    the old code drops the hyperlink relationship whenever ink cleanup is
+    on, regardless of the hyperlink setting; the new code's exact match
+    never does. ``word/_rels/document.xml.rels`` (and only that entry) is
+    allowed to differ whenever ``clean_ink_annotations`` is on.
+    """
+    if not kw.get("clean_ink_annotations"):
+        return False
+    old_by_name = {row[0]: row for row in old_rows}
+    new_by_name = {row[0]: row for row in new_rows}
+    if set(old_by_name) != set(new_by_name):
+        return False
+    differing = [name for name in old_by_name if old_by_name[name] != new_by_name[name]]
+    return differing == ["word/_rels/document.xml.rels"]
+
+
+def _run_both(src: Path, tmp_path: Path, kw: Dict[str, bool]):
+    a = tmp_path / "a.docx"
+    b = tmp_path / "b.docx"
+    shutil.copy(src, a)
+    shutil.copy(src, b)
+    old_error = new_error = None
+    try:
+        OLD.rewrite_docx_zip(str(a), MetadataCleaningSettings(**kw))
+    except Exception as exc:  # noqa: BLE001 - comparing exception occurrence, not type
+        old_error = repr(exc)
+    try:
+        NEW.rewrite_docx_zip(str(b), MetadataCleaningSettings(**kw))
+    except Exception as exc:  # noqa: BLE001
+        new_error = repr(exc)
+    return a, b, old_error, new_error
+
+
+def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_path: Path) -> None:
+    a, b, old_error, new_error = _run_both(src, tmp_path, kw)
+    assert (old_error is None) == (new_error is None), (
+        f"[{label}/{name}] exception mismatch: old={old_error!r} new={new_error!r}"
+    )
+    if old_error is not None:
+        return
+    old_rows, new_rows = _zip_identity(a), _zip_identity(b)
+    if old_rows == new_rows:
+        return
+    assert _is_expected_b1_difference(kw, old_rows, new_rows), (
+        f"[{label}/{name}] byte-identity regression with settings {kw}: "
+        f"old={old_rows} new={new_rows}"
+    )
+
+
+@pytest.fixture(scope="module")
+def kitchen_sink_docx(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("zipdiff") / "kitchen_sink.docx"
+    fx.build_kitchen_sink_docx(str(path))
+    return path
+
+
+@pytest.fixture(scope="module")
+def synthetic_docx(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("zipdiff") / "synthetic.docx"
+    _build_synthetic_docx(path, duplicate_entry=True, malformed_rels=True)
+    return path
+
+
+@pytest.mark.parametrize("name,kw", _combos(), ids=[c[0] for c in _combos()])
+def test_kitchen_sink_byte_identical_except_b1(name, kw, kitchen_sink_docx, tmp_path):
+    _assert_matches("kitchen_sink", name, kw, kitchen_sink_docx, tmp_path)
+
+
+@pytest.mark.parametrize("name,kw", _combos(), ids=[c[0] for c in _combos()])
+def test_synthetic_byte_identical_except_b1(name, kw, synthetic_docx, tmp_path):
+    _assert_matches("synthetic(dup+badrels+hyperlink)", name, kw, synthetic_docx, tmp_path)
+
+
+def test_b1_difference_is_real_and_only_there_when_expected(tmp_path):
+    """Sanity check on the exception helper itself: the documented B1 gap
+    actually reproduces (old code drops the hyperlink rel, new code keeps
+    it) when ink cleanup is on, and does NOT appear for any other
+    combination in this module's random sample. Uses a clean synthetic
+    package (no malformed ``.rels``, unlike the ``synthetic_docx`` fixture
+    used elsewhere in this module) so the only thing that can make either
+    side raise is this test's own settings.
+    """
+    clean_synthetic = tmp_path / "clean_synthetic.docx"
+    _build_synthetic_docx(clean_synthetic, duplicate_entry=False, malformed_rels=False)
+    kw = {f: False for f in FIELDS}
+    kw["clean_ink_annotations"] = True
+    a, b, old_error, new_error = _run_both(clean_synthetic, tmp_path, kw)
+    assert old_error is None and new_error is None
+    old_rows, new_rows = _zip_identity(a), _zip_identity(b)
+    assert old_rows != new_rows
+    assert _is_expected_b1_difference(kw, old_rows, new_rows)
+
+    with zipfile.ZipFile(b) as z:
+        new_doc_rels = z.read("word/_rels/document.xml.rels")
+    assert b"hyperlink" in new_doc_rels, "the new code must keep the hyperlink relationship"
+    with zipfile.ZipFile(a) as z:
+        old_doc_rels = z.read("word/_rels/document.xml.rels")
+    assert b"hyperlink" not in old_doc_rels, "reproduces the pre-fix bug: old code drops it"
