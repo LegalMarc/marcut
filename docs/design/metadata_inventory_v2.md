@@ -1,7 +1,7 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2 and S2 implemented; the S2 review (F1-F9, O1, O2, O4)
-is closed** -- every finding fixed with its own test, see the S2 sections below
+Status: **Phases P1, S1, P2, S2 and S3 implemented; the S2 review (F1-F9, O1,
+O2, O4) and its re-review (N1-N6) are closed** -- every finding fixed with its own test, see the S2 sections below
 for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 71
@@ -21,7 +21,11 @@ tracked-revision gaps in `docx_revisions.py`, and the
 Metadata Explorer shell -- window, sidebar, Overview, Observations table with
 filters and search, Warnings, Residuals & Integrity, the entry points, the
 `ReportPathContainment`/`ReportBurner` extraction, and the Burn/Export/Share
-actions. Phases P3-P9 and S3-S7 remain (see the plan,
+actions. S3: the six insight sections -- Identities (bipartite diagram plus
+table), Timeline (Swift Charts with the anomaly rules), Locations & Paths,
+Software & Device, Correlation IDs and Content Leakage -- with their two pure
+analyzers (`Analysis/IdentityLinker`, `Analysis/TimelineAnalyzer`). Phases P3-P9
+and S4-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -509,6 +513,92 @@ Every finding from the S2 code review fixed, each with its own test:
   the strings.
 - **O4** the `clearAll` race test asserts the specific `StoreError.unknownRecord`
   case instead of catching any error.
+
+## Swift explorer (S3)
+
+Six placeholder sections became real views. Every derivation is a pure type
+under `MetadataExplorer/Analysis/`, memoized on the view model's existing
+generation key; the views place marks and nothing else.
+
+| File | Owns |
+|---|---|
+| `Analysis/IdentityLinker.swift` | The bipartite graph: identity -> observation -> part joins (through the contract's `identity_refs`, the only authoritative join), per-kind grouping, and the one Swift-side inference -- a `username` identity and an `email` identity whose local parts match |
+| `Analysis/TimelineAnalyzer.swift` | Point building (severity from the most severe observation in `timeline_refs`, `count` for the ×N label), the unplaceable-timestamp list, the six anomaly rules, the 1980-01-01 normalization sentinel, the padded x domain and the five-year scroll threshold, and the merge with Python `forensic_findings` by `code` |
+| `Sections/IdentitiesSectionView.swift` + `Components/BipartiteLinkView.swift` | Two columns joined by Canvas-drawn cubic Beziers whose endpoints come from `Anchor<CGRect>` preferences; hover/selection lights both sides; a `Table` underneath carries Copy/Reveal and is the accessibility path (the diagram is `accessibilityHidden`) |
+| `Sections/TimelineSectionView.swift` | `PointMark` per event (symbol by kind, color by severity), `RuleMark`s for created/modified, `RectangleMark` bands with annotations for interval anomalies, a `chartOverlay` + `onContinuousHover` popover, the anomaly list and the "Could not place on axis" table |
+| `Sections/LocationsSectionView.swift` | Distinct hosts/usernames summary plus the sortable table (value, kind, derived username/host, source count, Copy, Reveal) |
+| `Sections/SoftwareSectionView.swift` | Producer facts grid, evidence, `zip_producer`, XML declarations, and `mc_ignorable` per part in a disclosure |
+| `Sections/CorrelationSectionView.swift` | The identifier table, with the deferred cross-document comparison stated in the header |
+| `Sections/ContentLeakageSectionView.swift` | The leak table with an `scanned_by_redaction == false` warning icon, and an inspector whose excerpt is plain `Text` and nothing else |
+
+## Deviations from the plan (S3)
+
+- **EXIF capture events are recognized by `source`, not by kind.** The frozen
+  contract's `TimelineKind` has no `capture` member, and P3 (the media probes
+  that will emit these) has not shipped, so `TimelineAnalyzer.isImageCapture`
+  matches a source containing `exif`/`datetimeoriginal`. One predicate, so the
+  rule and its test cannot disagree; a contract addition later replaces its
+  body, not its callers.
+- **The anomaly merge finds nothing to merge today.** The plan says to merge
+  Python `forensic_findings` by `code`, and the merge is implemented and tested
+  that way. But `pipeline._perform_forensic_analysis` writes findings with
+  `severity`/`title`/`detail`/`evidence` and **no `code`**, onto the report root
+  (`report["forensic_findings"] = {count, findings}`), while
+  `docx_pkg/inventory.py` currently passes `forensic_findings=[]` into the
+  inventory. So `inventory.forensic_findings` is empty in real output and every
+  timeline anomaly a user sees today is a Swift rule. Python giving those
+  findings stable codes and routing them into the inventory would make the merge
+  live with no Swift change.
+- **The timeline analyzer is not filtered by the search box.** Its rules compare
+  events against each other (created vs modified, a revision against the
+  document's lifetime), so running them over a search subset would invent
+  anomalies that do not exist. The section filters its *visible* points instead
+  (`filteredTimelinePoints`), and the anomaly list always reflects the whole
+  timeline.
+- **Search reaches the insight sections; the observation facets do not.**
+  Severity/Category/Action/Part are properties of an observation, and an
+  identity is not an observation -- a severity facet silently emptying the
+  Identities list would be a bug. Identities and locations match on value and
+  kind, the timeline on kind and actor.
+- **The Software section's sidebar count is a fact count, not a list length.**
+  The fingerprint is one object; S2 badged it with `evidence.count`, which is a
+  count of provenance strings rather than of anything the section shows.
+  `MetadataExplorerViewModel.softwareFactCount` counts the determined scalars
+  plus the `zip_producer` keys plus the two per-part dictionaries.
+- **`reveal(identityID:)` reveals the identity, not a filtered observation
+  list.** There is no identity facet on the Observations table, so the table's
+  Reveal action selects that identity's observations and lands there, while the
+  Overview/identity reveal lands on the Identities section with the identity
+  selected.
+- **Content Leakage ships empty.** Nothing in the current engine populates
+  `content_leakage` (P7 does), so the section renders an empty state that states
+  what will be checked rather than reading as "this document is clean".
+
+## S2 re-review closure (2026-09-19)
+
+Six leftovers from the second S2 review, each with its own test:
+
+- **N1** `SettingsView.consumePendingMetadataFocus()` reloaded
+  `MetadataCleaningSettings.load()` unconditionally, so a second "Jump to
+  setting" while the sheet was open replaced the binding it was editing and
+  discarded unsaved toggles. The decision moved into the pure
+  `MetadataFocusPresenter`, which reloads only when the sheet is closed.
+- **N2** a repeat jump to the *same* setting never re-focused, because
+  `.onChange(of: initialFocusKey)` does not fire on an unchanged value. The key
+  travels in a `MetadataFocusRequest` with a monotonically bumped `sequence`.
+- **N3** `ReportBurner.secureEraseFile` now `fstat`s the opened descriptor and,
+  when the link count is above one, unlinks without overwriting -- the shared
+  inode is reachable under a name this burn does not own. The doc comment states
+  both that hard-link residual and the check-then-open TOCTOU window.
+- **N4** the F7 marker regions were evadable: a new test asserts every
+  `openMetadataExplorer`/`MetadataExplorerLauncher` occurrence in
+  `ContentView.swift`, `MarcutApp.swift` and `DocumentRedactionViewModel.swift`
+  lies inside a marked region.
+- **N5** `load(from:)` entered `.loading` without bumping the generation, so a
+  reload kept serving the previous inventory's derived values; it now goes
+  through `beginLoading()`.
+- **N6** the residuals table sorted inline in its `body`; it now uses
+  `sortedResiduals(order:)`, the same memoized cache the observations table uses.
 
 ## Verification
 

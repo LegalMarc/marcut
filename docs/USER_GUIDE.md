@@ -129,12 +129,57 @@ the HTML report is still the shareable artifact), export the raw inventory JSON,
 and burn the report. Burning permanently erases the report files and removes the
 document's entry from the explorer.
 
-This is a preview: Identities, Timeline, Locations, Software, Content Leakage,
-Correlation IDs, Editing Sessions and the package tree are listed in the sidebar
-with their real counts but their dedicated views arrive in later releases -- the
-same data is already visible in the Observations table today. After a
-single-document Extract Metadata the explorer opens on its own; a batch never
-opens windows automatically.
+#### Insight views
+
+Six sections read the same inventory from a particular angle, and an Overview
+category card jumps straight to the one that owns it.
+
+- **Identities** -- everyone the document names (people, email addresses,
+  usernames, organizations, tenants, devices), grouped by kind on the left, with
+  the package parts each was found in on the right and curves between them.
+  Hovering or selecting either side lights the other. The table underneath is
+  the same data with Copy and Reveal, and is what VoiceOver reads. *Caveat:* a
+  dotted purple link is Marcut's own guess, not something the document says --
+  it is drawn when a username equals the local part of an email address
+  (`mjones` and `mjones@example.com`). Two people at different organizations can
+  share a username, so treat it as a lead, not an identification.
+- **Timeline** -- every timestamp plotted by kind, sized by how many identical
+  events were folded together, colored by the severity of the observation it
+  came from, with the created and modified dates drawn as reference lines.
+  Hovering a point shows its raw value, its source part, the actor and a link to
+  the underlying observation. Timestamps that do not parse are listed under
+  "Could not place on axis" exactly as written. *Caveat:* the anomalies (created
+  after modified, printed after modified, an embedded photo captured after the
+  document was created, a revision or comment dated outside the document's
+  lifetime, a future date, a date before 1995) are **indicators, not proof**. A
+  machine with a wrong clock, a file restored from backup or text pasted from
+  another document each produce them innocently. A 1980-01-01 date is labelled
+  "normalized by Marcut" rather than flagged: that is our own container
+  normalization, not the document's claim.
+- **Locations & Paths** -- filesystem paths, UNC shares, template paths and
+  URLs, with the usernames and hostnames derived from them summarized above the
+  table. A path like `C:\Users\jsmith\...` identifies a person and a machine
+  even when every author field is blank.
+- **Software & Device** -- the producing application and version, compatibility
+  mode, OS and producer guesses, theme family, style and font-table sizes, the
+  ZIP writer's own habits, the XML declaration each part carries and (in a
+  disclosure) the markup-compatibility prefixes per part. None of it is personal
+  data on its own; together it narrows which machine wrote the file.
+- **Correlation IDs** -- document GUIDs, revision-save ids and similar
+  identifiers that would tie this document to another one. *Caveat:* Marcut
+  lists them; comparing them across documents is a later release.
+- **Content Leakage** -- document text that lives where the redaction pass does
+  not reach (SmartArt and diagram text, chart caches, embedded `altChunk`
+  documents, nested packages), with a warning icon on every entry that was not
+  scanned for PII. *Caveat:* the engine phase that fills this section has not
+  shipped yet, so an empty list here does not yet mean a document is clear of
+  it; the section says so on screen.
+
+Editing Sessions (which rsid-tagged editing sessions the document went through)
+and the package tree are listed in the sidebar with their real counts, but their
+dedicated views arrive in later releases -- their data is already visible in the
+Observations table today. After a single-document Extract Metadata the explorer
+opens on its own; a batch never opens windows automatically.
 
 ### Redaction coverage by document part
 
