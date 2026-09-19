@@ -31,6 +31,19 @@ SWIFT_SETTINGS_FILE = (
     / "src/swift/MarcutApp/Sources/MarcutApp/MetadataCleaningSettings.swift"
 )
 
+#: Python fields whose Swift mirror has not landed yet, with the phase that
+#: lands it. Python is authoritative (plan decision D5) and its phases run
+#: ahead of Swift's, so a Python-only window is expected -- but it must be
+#: *declared*, not discovered by this test failing, and it must be a window
+#: rather than a permanent exemption: every entry names the phase that
+#: closes it, and the entry is deleted in that phase's PR.
+#:
+#: docs/plans/2026-09-10-metadata-inventory-v2.md, phase S6.
+PENDING_SWIFT_MIRROR = {
+    "normalize_container": "S6",
+    "anonymize_revision_authors": "S6",
+}
+
 #: Swift-only coding keys with no Python field, and why they exist.
 SWIFT_ONLY_KEYS = {
     # A legacy convenience key that sets both review-comment flags at once;
@@ -55,6 +68,11 @@ def _python_field_names() -> set:
     return {f.name for f in fields(MetadataCleaningSettings)}
 
 
+def _mirrored_python_field_names() -> set:
+    """Python fields Swift is expected to already mirror."""
+    return _python_field_names() - set(PENDING_SWIFT_MIRROR)
+
+
 @pytest.fixture(scope="module")
 def swift_keys() -> set:
     return _swift_coding_keys()
@@ -67,7 +85,7 @@ class TestSettingsParity:
     def test_every_python_field_has_a_swift_coding_key(self, swift_keys):
         swift_normalized = {_normalize_metadata_field_key(k) for k in swift_keys}
         missing = {
-            name for name in _python_field_names()
+            name for name in _mirrored_python_field_names()
             if _normalize_metadata_field_key(name) not in swift_normalized
         }
         assert not missing, f"Python fields with no Swift CodingKey: {sorted(missing)}"
@@ -85,7 +103,29 @@ class TestSettingsParity:
         assert not extra, f"Swift CodingKeys with no Python field: {sorted(extra)}"
 
     def test_counts_line_up(self, swift_keys):
-        assert len(swift_keys) == len(_python_field_names()) + len(SWIFT_ONLY_KEYS)
+        assert len(swift_keys) == (
+            len(_mirrored_python_field_names()) + len(SWIFT_ONLY_KEYS)
+        )
+
+    def test_pending_mirror_fields_are_real_and_still_pending(self, swift_keys):
+        """The allow-list is a window, not a hiding place.
+
+        Every entry must be a real Python field (so a renamed field cannot
+        leave a dead exemption behind) and must still be absent from Swift
+        (so the entry is deleted the moment its phase lands, instead of
+        silently suppressing the parity check forever).
+        """
+        swift_normalized = {_normalize_metadata_field_key(k) for k in swift_keys}
+        unknown = set(PENDING_SWIFT_MIRROR) - _python_field_names()
+        assert not unknown, f"PENDING_SWIFT_MIRROR names non-fields: {sorted(unknown)}"
+        landed = {
+            name for name in PENDING_SWIFT_MIRROR
+            if _normalize_metadata_field_key(name) in swift_normalized
+        }
+        assert not landed, (
+            f"these fields now have a Swift CodingKey -- remove them from "
+            f"PENDING_SWIFT_MIRROR: {sorted(landed)}"
+        )
 
     def test_normalization_maps_the_acronym_spellings(self):
         for python_name, swift_name in (

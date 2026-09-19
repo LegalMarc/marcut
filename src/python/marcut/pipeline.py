@@ -1834,6 +1834,12 @@ def _finalize_and_write(
     dm.scrub_metadata(metadata_settings)
     _sync_dm_warnings()
 
+    # Package-integrity baseline (D4/R5): what was already wrong with the
+    # *input*, so only a problem this run introduced can fail it. Computed
+    # before the first write so it can never observe our own output.
+    package_baseline = _package_validation_baseline(input_path)
+    output_integrity: Optional[Dict[str, Any]] = None
+
     output_temp_path = _sibling_temp_path(output_path)
     report_temp_path = _sibling_temp_path(report_path)
     report_html_temp_path = os.path.splitext(report_temp_path)[0] + ".html"
@@ -1863,6 +1869,22 @@ def _finalize_and_write(
                     "message": "Unable to remove track changes after redaction.",
                     "details": str(e)
                 })
+
+        # The output file is final from here on -- the accept-revisions
+        # rewrite above is the last thing that writes it -- so this is the
+        # only point where validation sees what the user will actually get.
+        output_integrity, new_error_codes = _validate_output_package(
+            output_temp_path, package_baseline, warnings
+        )
+        if new_error_codes:
+            raise RedactionError(
+                message=(
+                    "Metadata cleaning produced a document that is no longer a valid "
+                    "Word package, so it was discarded."
+                ),
+                error_code="OUTPUT_PACKAGE_INVALID",
+                technical_details="; ".join(sorted(set(new_error_codes))),
+            )
 
         if scrub_report_path and scrub_before_values is not None:
             scrub_report_temp_path = _sibling_temp_path(scrub_report_path)
@@ -1901,6 +1923,7 @@ def _finalize_and_write(
                 warnings=warnings,
                 actions=getattr(dm, "scrub_actions", None),
                 output_display_path=output_path,
+                integrity=output_integrity,
             )
             # Validate the in-memory shape before it ever reaches the T7
             # temp write -- a schema-invalid report must never be staged
@@ -2768,6 +2791,73 @@ def _final_output_file_info(temp_path: str, final_path: str) -> Dict[str, Any]:
     return info
 
 
+def _package_validation_baseline(path: str):
+    """Validate an input document, tolerating every failure.
+
+    The baseline exists to answer "was this already broken?", so it must
+    never be the thing that fails a run: a baseline that could not be
+    computed is ``None``, which makes every output error count as new --
+    the conservative direction.
+    """
+    try:
+        from .docx_pkg.opc.validate import validate_package
+        return validate_package(path)
+    except Exception:
+        return None
+
+
+def _validate_output_package(
+    output_path: str,
+    baseline,
+    warnings: List[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """Validate a written output package against its input's baseline.
+
+    Returns ``(integrity_dict_for_the_inventory, new_error_codes)``. A
+    non-empty second element means the scrub broke something the input did
+    not already have wrong; the caller decides what to do about it, because
+    that differs between ``run_redaction`` (raise, discard the temp files)
+    and ``scrub_metadata_only`` (return failure).
+
+    ``MARCUT_PACKAGE_VALIDATION=warn`` empties the second element, leaving
+    only the warning this function always appends -- the documented escape
+    hatch (R5) for a document the validator is wrong about.
+    """
+    try:
+        from .docx_pkg.opc.validate import validate_package, validation_mode
+        result = validate_package(output_path)
+    except Exception as exc:
+        warnings.append({
+            "code": "PACKAGE_VALIDATION_FAILED",
+            "message": "The output package could not be validated.",
+            "details": str(exc),
+        })
+        return None, []
+
+    integrity = result.as_inventory_dict(baseline)
+    new_errors = result.new_errors(baseline)
+    if new_errors:
+        detail = "; ".join(
+            f"{issue.code}@{issue.part or '(package)'}: {issue.detail}" for issue in new_errors[:10]
+        )
+        warnings.append({
+            "code": "OUTPUT_PACKAGE_INVALID",
+            "message": "Cleaning introduced a package-integrity error.",
+            "details": detail,
+        })
+        if validation_mode() == "warn":
+            return integrity, []
+        return integrity, [issue.code for issue in new_errors]
+    preexisting = [issue for issue in result.errors]
+    if preexisting:
+        warnings.append({
+            "code": "INPUT_PACKAGE_INVALID",
+            "message": "The input document already had package-integrity errors; they were preserved.",
+            "details": "; ".join(sorted({issue.code for issue in preexisting})),
+        })
+    return integrity, []
+
+
 def _attach_inventory(
     report: dict,
     *,
@@ -2778,6 +2868,7 @@ def _attach_inventory(
     warnings: Optional[List[Dict[str, Any]]] = None,
     actions: Optional[List[Any]] = None,
     output_display_path: Optional[str] = None,
+    integrity: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Attach the v2 metadata inventory to a scrub/metadata report.
 
@@ -2809,6 +2900,7 @@ def _attach_inventory(
             preset=_resolve_metadata_preset(settings),
             marcut_version=__version__,
             output_display_path=output_display_path or output_path,
+            integrity=integrity,
         )
         payload = inventory.model_dump(mode="json")
         # Re-validate the serialized form: the report writer only ever sees
@@ -4785,6 +4877,7 @@ def scrub_metadata_only(
         except Exception as e:
             return (False, f"Failed to read input document (it may be corrupt): {e}", {})
         input_file_info = _safe_report_file_info(input_path)
+        package_baseline = _package_validation_baseline(input_path)
 
         # 3. Decision Path
         output_dir = os.path.dirname(output_path)
@@ -4830,6 +4923,22 @@ def scrub_metadata_only(
         # Save processed document
         dm.save(output_path)
 
+        # ``dm.save`` is the last write here (there is no post-save
+        # accept-revisions pass on this path), so validate now (D4/R5).
+        scrub_warnings: List[Dict[str, Any]] = getattr(dm, "warnings", None) or []
+        output_integrity, new_error_codes = _validate_output_package(
+            output_path, package_baseline, scrub_warnings
+        )
+        if new_error_codes:
+            return (
+                False,
+                (
+                    "Metadata cleaning produced a document that is no longer a valid "
+                    "Word package: " + "; ".join(sorted(set(new_error_codes)))
+                ),
+                {},
+            )
+
         # Read After Values from saved document (captures zip-level cleanups)
         try:
             dm_after = DocxMap.load(output_path)
@@ -4857,6 +4966,7 @@ def scrub_metadata_only(
             mode="scrub",
             warnings=getattr(dm, "warnings", []),
             actions=getattr(dm, "scrub_actions", None),
+            integrity=output_integrity,
         )
 
         # Validate the tuple payload before it crosses the PythonKit bridge --
@@ -4895,6 +5005,15 @@ def metadata_report_only(
         dm = DocxMap.load(input_path)
         before_values = _read_metadata_values(dm)
         input_file_info = _safe_report_file_info(input_path)
+        # Inspect mode writes nothing, so there is no "new error" to fail on:
+        # every issue here belongs to the document as received, and is
+        # reported with ``preexisting=True`` by passing the result as its own
+        # baseline.
+        input_validation = _package_validation_baseline(input_path)
+        input_integrity = (
+            input_validation.as_inventory_dict(input_validation)
+            if input_validation is not None else None
+        )
 
         # Build report using before values only
         report_dir = os.path.dirname(report_path)
@@ -4922,6 +5041,7 @@ def metadata_report_only(
             settings=metadata_settings,
             mode="inspect",
             warnings=getattr(dm, "warnings", []),
+            integrity=input_integrity,
         )
 
         for grp in report.get("groups", {}).values():

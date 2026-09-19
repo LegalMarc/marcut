@@ -11,6 +11,13 @@ resolution).
 """
 
 from .diff import diff_packages
+from .finalize import (
+    NormalizeResult,
+    SourceEntryMeta,
+    normalize_container,
+    restore_entry_metadata,
+    snapshot_entry_metadata,
+)
 from .names import (
     normalize_part_name,
     part_key,
@@ -31,24 +38,33 @@ from .package import (
     classify_part,
 )
 from .refs import RReference, iter_r_references
+from .validate import IntegrityIssue, IntegrityResult, validate_package
 
 __all__ = [
     "ContentTypes",
+    "IntegrityIssue",
+    "IntegrityResult",
+    "NormalizeResult",
     "OpcPackage",
     "OpcPart",
     "PartKind",
     "RReference",
     "RelGraph",
     "Relationship",
+    "SourceEntryMeta",
     "ZipMeta",
     "classify_part",
     "diff_packages",
     "iter_r_references",
+    "normalize_container",
     "normalize_part_name",
     "part_key",
     "rels_path_for",
     "rels_source_dir",
     "rels_source_part",
     "resolve_target",
+    "restore_entry_metadata",
     "same_part",
+    "snapshot_entry_metadata",
+    "validate_package",
 ]

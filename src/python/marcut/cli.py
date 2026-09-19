@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 
 from .docx_pkg.inventory import INVENTORY_ENV_FLAG
-from .docx_pkg.settings import CLI_ARG_PAIRS
+from .docx_pkg.settings import CLI_ARG_PAIRS, positive_flag_for
 from .preflight import ensure_ollama_ready
 from .progress import create_progress_callback, ProgressEvent
 from .unified_redactor import run_unified_redaction
@@ -63,7 +63,7 @@ def _add_metadata_flags(parser: argparse.ArgumentParser) -> None:
         help=argparse.SUPPRESS
     )
     for no_clean_flag, _field in CLI_ARG_PAIRS:
-        clean_flag = no_clean_flag.replace("--no-clean-", "--clean-", 1)
+        clean_flag = positive_flag_for(no_clean_flag)
         parser.add_argument(
             no_clean_flag,
             dest="metadata_overrides",

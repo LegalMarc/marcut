@@ -732,6 +732,7 @@ def rewrite_docx_zip(
     *,
     actions: Optional[List["ScrubAction"]] = None,
     registry=None,
+    preserve_authors: Iterable[str] = (),
 ) -> None:
     """Rewrite the DOCX ZIP package at ``path`` in place per ``settings``.
 
@@ -747,6 +748,11 @@ def rewrite_docx_zip(
     per part changed or removed, for the inventory's before/after pairing.
     ``registry`` defaults to the shared ``REGISTRY``.
 
+    ``preserve_authors`` names revision authors that
+    ``anonymize_revision_authors`` must leave alone -- in practice Marcut's
+    own redaction author, whose ``w:ins``/``w:del`` marks *are* the audit
+    trail the reviewer reads (``probes/revisions.py``).
+
     The positional signature ``(path, settings)`` is part of the contract:
     tests call it unbound as ``DocxMap._rewrite_docx_zip(None, path, settings)``.
     """
@@ -754,6 +760,7 @@ def rewrite_docx_zip(
 
     registry = registry if registry is not None else _default_registry()
     ctx = ScrubContext(settings=settings, actions=actions if actions is not None else [])
+    ctx.state["revisions.preserve_authors"] = frozenset(preserve_authors)
     stream_probes = registry.stream_probes()
 
     temp_path = path + ".tmp_harden"

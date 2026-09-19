@@ -15,18 +15,39 @@ REVISION_STRIP_TAGS = {
     f"{{{WORD_NS}}}ins",
     f"{{{WORD_NS}}}moveTo",
 }
+#: Revision *markers*: elements that annotate a change without carrying the
+#: changed content. Accepting a revision deletes the marker and keeps
+#: everything around it.
+#:
+#: F9 (docs/plans/2026-09-10-metadata-inventory-v2.md): the pre-P2 set
+#: covered the move ranges and six formatting changes, and silently left
+#: behind the table-cell revisions (``w:cellIns``/``w:cellDel``/
+#: ``w:cellMerge``), ``w:numberingChange``, the ``w:customXml*Range*``
+#: markers and three more ``*Change`` elements -- every one of which carries
+#: ``w:author`` and ``w:date``, so a document whose changes had supposedly
+#: been accepted still named its editors and when they worked.
 REVISION_MARKER_TAGS = {
-    f"{{{WORD_NS}}}moveFromRangeStart",
-    f"{{{WORD_NS}}}moveFromRangeEnd",
-    f"{{{WORD_NS}}}moveToRangeStart",
-    f"{{{WORD_NS}}}moveToRangeEnd",
-    # Formatting revisions
-    f"{{{WORD_NS}}}rPrChange",
-    f"{{{WORD_NS}}}pPrChange",
-    f"{{{WORD_NS}}}sectPrChange",
-    f"{{{WORD_NS}}}tblPrChange",
-    f"{{{WORD_NS}}}tblGridChange",
-    f"{{{WORD_NS}}}tcPrChange",
+    f"{{{WORD_NS}}}{tag}"
+    for tag in (
+        # Move ranges (both ends, and the ids that join them)
+        "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd",
+        # Custom-XML ranges, all four revision kinds
+        "customXmlInsRangeStart", "customXmlInsRangeEnd",
+        "customXmlDelRangeStart", "customXmlDelRangeEnd",
+        "customXmlMoveFromRangeStart", "customXmlMoveFromRangeEnd",
+        "customXmlMoveToRangeStart", "customXmlMoveToRangeEnd",
+        # Formatting revisions
+        "rPrChange", "pPrChange", "sectPrChange", "tblPrChange", "tblGridChange",
+        "tcPrChange", "trPrChange", "tblPrExChange",
+        # Table-cell and numbering revisions. ``w:cellDel`` marks a cell the
+        # author deleted; Word's own "accept all" also removes the cell and
+        # rebuilds the row's grid, which this does not attempt -- rewriting a
+        # table grid from the outside risks a document Word refuses to open,
+        # and the privacy goal (no surviving author/date) is met by dropping
+        # the marker. Recorded as a deviation in
+        # docs/design/metadata_inventory_v2.md.
+        "cellIns", "cellDel", "cellMerge", "numberingChange",
+    )
 }
 
 REVISION_PART_NAMES = {
@@ -35,9 +56,14 @@ REVISION_PART_NAMES = {
     "word/endnotes.xml",
     "word/comments.xml",
 }
+#: F9: headers and footers are conventionally ``header1.xml``, but the part
+#: name is whatever the relationship points at -- Word itself writes
+#: ``header.xml`` in some templates, and other producers write
+#: ``headerFirst.xml``. A digits-only pattern skipped those parts entirely,
+#: leaving their tracked changes (and authors) in the "accepted" output.
 REVISION_PART_PATTERNS = (
-    re.compile(r"^word/header\d+\.xml$"),
-    re.compile(r"^word/footer\d+\.xml$"),
+    re.compile(r"^word/header[^/]*\.xml$"),
+    re.compile(r"^word/footer[^/]*\.xml$"),
 )
 
 

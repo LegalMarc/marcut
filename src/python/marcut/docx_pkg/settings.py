@@ -137,11 +137,33 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-unknown-rels", "clean_unknown_relationships"),
     ("--no-clean-orphaned-parts", "clean_orphaned_parts"),
     ("--no-clean-alternate-content", "clean_alternate_content"),
+    # Container & Revisions (metadata inventory v2, phase P2). These two do
+    # not clean a *field*, so they break the "--no-clean-<thing>" naming the
+    # rest of the table uses; `positive_flag_for` derives the enabling flag
+    # from the disabling one rather than assuming that prefix.
+    ("--no-normalize-container", "normalize_container"),
+    ("--no-anonymize-revision-authors", "anonymize_revision_authors"),
 ]
+
+
+def positive_flag_for(disabling_flag: str) -> str:
+    """The enabling counterpart of a ``--no-...`` metadata flag.
+
+    ``--no-clean-company`` -> ``--clean-company``,
+    ``--no-normalize-container`` -> ``--normalize-container``. One
+    definition, used by ``CLI_CLEAN_ARG_PAIRS`` below and by
+    ``cli._add_metadata_flags``, so a flag that does not start with
+    ``--no-clean-`` cannot silently register its positive form as a
+    duplicate of its negative one.
+    """
+    if disabling_flag.startswith("--no-"):
+        return "--" + disabling_flag[len("--no-"):]
+    return disabling_flag
+
 
 CLI_ARG_MAP = dict(CLI_ARG_PAIRS)
 CLI_CLEAN_ARG_PAIRS: List[Tuple[str, str]] = [
-    (flag.replace("--no-clean-", "--clean-", 1), field) for flag, field in CLI_ARG_PAIRS
+    (positive_flag_for(flag), field) for flag, field in CLI_ARG_PAIRS
 ]
 CLI_CLEAN_ARG_MAP = dict(CLI_CLEAN_ARG_PAIRS)
 FIELD_TO_CLI = {field: flag for flag, field in CLI_ARG_PAIRS}
@@ -339,6 +361,18 @@ class MetadataCleaningSettings:
     clean_unknown_relationships: bool = True
     clean_orphaned_parts: bool = True
     clean_alternate_content: bool = True
+
+    # Container & Revisions (metadata inventory v2, phase P2)
+    #: Rewrite the output package into Marcut's canonical shape (fixed entry
+    #: order, 1980 timestamps, sorted/pruned content types, re-serialized
+    #: XML). Off leaves the input's per-entry ZIP metadata restored instead
+    #: -- either way the redaction wall clock never reaches the file.
+    #: See docs/adr/0002-deterministic-container-normalization.md.
+    normalize_container: bool = True
+    #: Anonymize the author/initials/date of every tracked change and
+    #: comment that survives a scrub (``clean_track_changes`` off, or
+    #: comments retained).
+    anonymize_revision_authors: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":

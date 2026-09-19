@@ -166,7 +166,9 @@ class TestMetadataCleaningSettings(unittest.TestCase):
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.docx_io not available")
     def test_all_cli_clean_flags_enable_fields(self):
-        args = [flag.replace("--no-clean-", "--clean-", 1) for flag, _ in CLI_ARG_PAIRS]
+        from marcut.docx_pkg.settings import positive_flag_for
+
+        args = [positive_flag_for(flag) for flag, _ in CLI_ARG_PAIRS]
         settings = MetadataCleaningSettings.from_cli_args(args, base=MetadataCleaningSettings.from_preset("none"))
         for f in fields(settings):
             self.assertTrue(getattr(settings, f.name), msg=f"expected cleaned field to be enabled: {f.name}")

@@ -40,7 +40,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from docx import Document
 
 from .hardening import MetadataHardener
-from .probes.base import ScrubAction
+from .opc.finalize import (
+    SourceEntryMeta,
+    normalize_container,
+    restore_entry_metadata,
+    snapshot_entry_metadata,
+)
+from .probes.base import Action, ScrubAction
 from .revision_writer import RevisionWriter
 from .scan import DocumentIndex
 from .settings import MetadataCleaningSettings
@@ -63,6 +69,12 @@ class DocxMap:
         # the hardener's own trail by ``scrub_actions`` below and consumed by
         # the inventory builder to decide each observation's action.
         self._zip_actions: List[ScrubAction] = []
+        # Per-entry ZIP metadata of the file this document was loaded from,
+        # central directory only (``DocxMap.load``/``load_accepting_revisions``
+        # fill it; a ``DocxMap`` built from an in-memory ``Document`` has
+        # none). ``_finalize_container`` restores it when normalization is
+        # off, so the redaction wall clock never reaches the output (F1).
+        self._source_zip_infos: Dict[str, SourceEntryMeta] = {}
         self._revisions = RevisionWriter(
             self.doc,
             self.index,
@@ -96,7 +108,9 @@ class DocxMap:
 
     @staticmethod
     def load(path: str) -> "DocxMap":
-        return DocxMap(Document(path))
+        dm = DocxMap(Document(path))
+        dm._source_zip_infos = snapshot_entry_metadata(path)
+        return dm
 
     @staticmethod
     def load_accepting_revisions(path: str, debug: bool = False) -> "DocxMap":
@@ -105,7 +119,12 @@ class DocxMap:
         docx_bytes, changed = accept_revisions_in_docx_bytes(path, debug=debug)
         if not changed or docx_bytes is None:
             return DocxMap.load(path)
-        return DocxMap(Document(BytesIO(docx_bytes)))
+        dm = DocxMap(Document(BytesIO(docx_bytes)))
+        # The revision-accepted bytes are an in-memory derivative, but the
+        # entries still came from ``path``, so its central directory is the
+        # right source for restore mode.
+        dm._source_zip_infos = snapshot_entry_metadata(path)
+        return dm
 
     def save(self, path: str):
         # Flush detached parts back to blob before saving
@@ -126,6 +145,7 @@ class DocxMap:
 
         self.doc.save(path)
         self._postprocess_zip(path)
+        self._finalize_container(path)
 
     @property
     def scrub_actions(self) -> List[ScrubAction]:
@@ -148,6 +168,52 @@ class DocxMap:
                 str(exc),
             )
 
+    def _finalize_container(self, path: str) -> None:
+        """Restore or normalize the output container. Always runs.
+
+        Unlike ``_postprocess_zip`` (gated on ``scrub_metadata()`` having set
+        ``_metadata_settings``), this runs after *every* save, including a
+        bare ``save()`` and the ``none`` preset: ``python-docx`` stamps
+        ``datetime.now()`` on every entry it writes, so without this the
+        redaction wall clock and the producer OS ship with the document (F1,
+        docs/adr/0002-deterministic-container-normalization.md).
+
+        Best-effort in the same sense as ``_postprocess_zip``: a finalizer
+        failure is a warning, never a lost save -- both helpers write to a
+        sibling temp file and ``os.replace`` only on success, so a failure
+        leaves the saved document exactly as it was.
+        """
+        settings = getattr(self, "_metadata_settings", None)
+        try:
+            if settings is not None and getattr(settings, "normalize_container", False):
+                result = normalize_container(path)
+                self._zip_actions.append(ScrubAction(
+                    probe_id="container.zip_entry_metadata",
+                    action=Action.REPLACED,
+                    part=None,
+                    detail=(
+                        f"normalized {len(result.entries)} entries, "
+                        f"dropped {len(result.dropped)}, renamed {len(result.renamed)}"
+                    ),
+                    locator_value="(zip central directory)",
+                ))
+            elif restore_entry_metadata(path, self._source_zip_infos):
+                self._zip_actions.append(ScrubAction(
+                    probe_id="container.zip_entry_metadata",
+                    action=Action.REPLACED,
+                    part=None,
+                    detail="restored the input package's per-entry ZIP metadata",
+                    locator_value="(zip central directory)",
+                ))
+        except (OSError, MemoryError):
+            raise
+        except Exception as exc:
+            self._append_warning(
+                "FINALIZE_CONTAINER_FAILED",
+                "Post-save container finalization encountered an error.",
+                str(exc),
+            )
+
     def _rewrite_docx_zip(self, path: str, settings: MetadataCleaningSettings):
         """Raw ZIP/XML post-processing pass, extracted to
         marcut/docx_pkg/zip_postprocess.py (docx_io package split, Slice 3
@@ -160,7 +226,16 @@ class DocxMap:
         # ``self`` is None when called unbound (see the docstring above), so
         # the action list is fetched defensively rather than attribute-accessed.
         actions = getattr(self, "_zip_actions", None)
-        _rewrite_docx_zip_impl(path, settings, actions=actions)
+        _rewrite_docx_zip_impl(
+            path,
+            settings,
+            actions=actions,
+            # Marcut's own redaction revisions must survive
+            # ``anonymize_revision_authors`` with their author intact: they
+            # are what distinguishes a redaction from the document author's
+            # own edits in Word's review pane.
+            preserve_authors=(getattr(self, "author_name", None) or "Marcut",),
+        )
 
     def _iter_part_elements(self) -> Iterable[Any]:
         """Extracted to marcut/docx_pkg/scan.py (docx_io package split,

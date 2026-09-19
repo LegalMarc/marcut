@@ -7,9 +7,12 @@ the before/after comparison and the ``ScrubAction`` trail, and aggregates
 the cross-cutting views the explorer shows: identities, timeline, locations,
 the software fingerprint, the package part list and the package diff.
 
-Sessions, residuals, integrity, content leakage and correlation ids are
-later phases; their fields are present and empty here so the contract is
-frozen from the start (docs/design/metadata_inventory_v2.md).
+Sessions, residuals, content leakage and correlation ids are later phases;
+their fields are present and empty here so the contract is frozen from the
+start (docs/design/metadata_inventory_v2.md). ``integrity`` is filled from
+the ``integrity=`` argument the pipeline passes after running
+``opc.validate.validate_package`` against the input (baseline) and the
+output (P2).
 
 Budgets are enforced on the way out, not on the way in: every cap emits a
 warning when it bites, so a truncated inventory is never silently short.
@@ -580,6 +583,7 @@ def build_inventory(
     preset: Optional[str] = None,
     marcut_version: Optional[str] = None,
     output_display_path: Optional[str] = None,
+    integrity: Optional[Dict[str, Any]] = None,
 ) -> MetadataInventory:
     """Build the inventory for one document.
 
@@ -587,6 +591,12 @@ def build_inventory(
     with before/after pairing). ``actions`` is the ``ScrubAction`` trail from
     ``MetadataHardener``/``rewrite_docx_zip``; it refines an observation's
     action but never invents one.
+
+    ``integrity`` is the already-computed
+    ``opc.validate.IntegrityResult.as_inventory_dict()`` for this run; the
+    pipeline owns validation because it alone knows the baseline (the input's
+    pre-existing issues) and what to do about a new error, so the builder
+    only carries the result it is handed.
 
     ``output_path`` names where the output's bytes live right now, which a
     caller mid-transactional-write may point at a temp file; the inventory
@@ -721,7 +731,7 @@ def build_inventory(
         correlation_ids=[],
         package=PackageInventory(pre=package_pre, post=package_post),
         diff=diff,
-        integrity=None,
+        integrity=integrity,
         residuals=[],
         residual_scan={"performed": False, "phase": "P7"},
         warnings=inventory_warnings,

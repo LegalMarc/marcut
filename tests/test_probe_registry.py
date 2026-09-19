@@ -63,8 +63,14 @@ class TestParity:
         ids = {probe.spec.id for probe in REGISTRY}
         assert (set(OBJECT_GRAPH_DELEGATES) | set(EXTERNAL_DELEGATES)) <= ids
 
-    def test_settings_count_matches_the_71_shipped_fields(self):
-        assert len(SETTING_FIELDS) == 71
+    def test_settings_count_matches_the_shipped_fields(self):
+        """71 settings shipped before the metadata-inventory-v2 work, plus
+        the two P2 added (``normalize_container``,
+        ``anonymize_revision_authors``). A bare count is a weak test, but it
+        is the one that catches a field added to the dataclass and nowhere
+        else, so it is updated deliberately per phase rather than derived.
+        """
+        assert len(SETTING_FIELDS) == 73
 
 
 class TestParityFailsLoudly:

@@ -208,9 +208,21 @@ class TestCliArgMappings:
         assert not unmapped, f"Settings bool fields missing a CLI_ARG_MAP entry: {sorted(unmapped)}"
 
     def test_cli_arg_format(self):
-        """Test that all CLI args follow --no-clean-* format."""
+        """Every disabling flag is ``--no-<verb>-...``, and its enabling
+        counterpart is that flag without the ``no-``.
+
+        Most settings clean a field, so most flags are ``--no-clean-*``. The
+        P2 container/revision settings do not clean a field
+        (``--no-normalize-container``, ``--no-anonymize-revision-authors``),
+        which is why ``positive_flag_for`` derives the enabling form by
+        dropping ``no-`` rather than by rewriting a ``--no-clean-`` prefix.
+        """
+        from marcut.docx_pkg.settings import positive_flag_for
+
         for cli_arg in CLI_ARG_MAP.keys():
-            assert cli_arg.startswith("--no-clean-"), f"Bad format: {cli_arg}"
+            assert cli_arg.startswith("--no-"), f"Bad format: {cli_arg}"
+            positive = positive_flag_for(cli_arg)
+            assert positive != cli_arg and positive == "--" + cli_arg[len("--no-"):]
 
 
 class TestPresetNone:

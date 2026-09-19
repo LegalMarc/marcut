@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, List, Optional, Tuple
 
+from ..opc.finalize import CANONICAL_CREATE_SYSTEM, CANONICAL_DATE_TIME
 from ..opc.package import PartKind
 from ..opc.reltypes import is_ink_relationship_type
 from ..opc.targets import (
@@ -271,6 +272,58 @@ def _comments_extended_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     return findings
 
 
+def _zip_entry_metadata_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    """The ZIP producer fingerprint: timestamps, creator OS, extras, order.
+
+    Every entry of a package ``python-docx`` wrote carries the wall-clock
+    second of the save and a Unix ``create_system``, which together date the
+    redaction and name the operator's OS family (F1). Normalization replaces
+    both, so this is the observation whose before/after proves it.
+    """
+    parts = list(pkg.parts.values())
+    if not parts:
+        return []
+    timestamps = sorted({tuple(part.zip_meta.date_time) for part in parts})
+    create_systems = sorted({part.zip_meta.create_system for part in parts})
+    with_extra = [p.name for p in parts if p.zip_meta.extra_bytes]
+    with_comment = [p.name for p in parts if p.zip_meta.comment_bytes]
+    order = [p.name for p in parts]
+    normalized = (
+        timestamps == [CANONICAL_DATE_TIME]
+        and create_systems == [CANONICAL_CREATE_SYSTEM]
+        and not with_extra
+        and not with_comment
+    )
+    before = {
+        "entry_count": len(parts),
+        "distinct_timestamps": ["-".join(str(v) for v in ts) for ts in timestamps[: ctx.max_samples]],
+        "create_systems": create_systems,
+        "entries_with_extra_field": len(with_extra),
+        "entries_with_comment": len(with_comment),
+        "first_entries": order[:5],
+        "canonical": normalized,
+    }
+    return [ProbeFinding(
+        locator_kind=LocatorKind.ZIP_ENTRY,
+        locator_value="(zip central directory)",
+        before=before,
+        count=len(parts),
+        samples=ctx.sample(before["distinct_timestamps"]),
+        severity=Severity.LOW if normalized else Severity.MEDIUM,
+        evidence=[
+            f"{len(timestamps)} distinct entry timestamp(s)",
+            f"create_system {create_systems}",
+        ],
+        # A wall-clock entry timestamp is a real timeline event: it dates
+        # the save that produced the package.
+        timeline_values=[
+            ("zip_entry", f"{ts[0]:04d}-{ts[1]:02d}-{ts[2]:02d}T{ts[3]:02d}:{ts[4]:02d}:{ts[5]:02d}")
+            for ts in timestamps[: ctx.max_samples]
+            if ts != CANONICAL_DATE_TIME
+        ],
+    )]
+
+
 def build_probes() -> List[FunctionProbe]:
     probes: List[FunctionProbe] = []
     for setting, probe_id, surface, prefixes, kinds, glossary, category, severity in PART_PRESENCE:
@@ -392,6 +445,19 @@ def build_probes() -> List[FunctionProbe]:
                 scanned_by_redaction=False,
             ),
             _comments_extended_inspect,
+        ),
+        FunctionProbe(
+            ProbeSpec(
+                id="container.zip_entry_metadata",
+                surface="ZIP entry metadata (timestamps, creator OS, order)",
+                category=Category.CONTAINER,
+                default_severity=Severity.MEDIUM,
+                settings=("normalize_container",),
+                scope=Scope.PACKAGE_PLAN,
+                glossary_key="Container Normalization",
+                parts=("(zip central directory)",),
+            ),
+            _zip_entry_metadata_inspect,
         ),
     ])
     return probes

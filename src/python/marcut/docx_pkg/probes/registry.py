@@ -26,7 +26,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ..settings import MetadataCleaningSettings
 from ..zip_postprocess import LegacyZipProbe
-from . import container, docprops, media, settings_part, story, styles
+from . import container, docprops, media, revisions, settings_part, story, styles
 from .base import Probe, ProbeSpec, Scope
 
 __all__ = [
@@ -88,6 +88,12 @@ OBJECT_GRAPH_DELEGATES: Dict[str, str] = {
 #: performs the scrub (validated by import in :func:`assert_parity`).
 EXTERNAL_DELEGATES: Dict[str, str] = {
     "story.track_changes": "marcut.docx_revisions.accept_revisions_in_docx_bytes",
+    # P2: container normalization runs in ``DocxMap._finalize_container``,
+    # after ``rewrite_docx_zip`` and outside the per-entry stream, because it
+    # must run on *every* save -- including a bare ``save()`` and the ``none``
+    # preset, neither of which enters the rewrite at all
+    # (docs/adr/0002-deterministic-container-normalization.md).
+    "container.zip_entry_metadata": "marcut.docx_pkg.opc.finalize.normalize_container",
 }
 
 
@@ -150,7 +156,7 @@ class ProbeRegistry:
 
 def _build_registry() -> ProbeRegistry:
     registry = ProbeRegistry()
-    for module in (docprops, settings_part, story, container, styles, media):
+    for module in (docprops, settings_part, story, container, styles, media, revisions):
         for probe in module.build_probes():
             registry.register(probe)
     registry.register(LegacyZipProbe())

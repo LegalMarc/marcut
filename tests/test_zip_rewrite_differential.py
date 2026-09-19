@@ -36,7 +36,20 @@ from marcut.docx_pkg import zip_postprocess as NEW
 from tests.docx_io_golden import fixtures as fx
 from tests.legacy import zip_postprocess_pre_p1 as OLD
 
-FIELDS: Tuple[str, ...] = tuple(f.name for f in fields(MetadataCleaningSettings))
+#: Settings introduced after the frozen pre-P1 module was taken. The gate
+#: below proves the P1 *restructure* changed no output; it cannot compare a
+#: setting whose behavior the frozen copy predates and will never implement,
+#: so those are pinned off in every combination. Their own behavior is
+#: tested by the suites that own them
+#: (``tests/test_container_normalization.py``,
+#: ``tests/test_docx_revisions_gaps.py``). Note also that
+#: ``normalize_container`` never reaches ``rewrite_docx_zip`` at all -- it
+#: runs in ``DocxMap._finalize_container``, outside this gate by design.
+POST_P1_SETTINGS = frozenset({"normalize_container", "anonymize_revision_authors"})
+
+FIELDS: Tuple[str, ...] = tuple(
+    f.name for f in fields(MetadataCleaningSettings) if f.name not in POST_P1_SETTINGS
+)
 
 _CT = (
     b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -120,15 +133,23 @@ def _zip_identity(path: Path) -> List[Tuple[str, tuple, int, int, int, int, str]
 
 
 def _combos() -> List[Tuple[str, Dict[str, bool]]]:
-    """all-on, all-off, each field alone, and 25 seeded random subsets."""
+    """all-on, all-off, each field alone, and 25 seeded random subsets.
+
+    Every combination leaves ``POST_P1_SETTINGS`` at ``False`` by omitting
+    them: ``MetadataCleaningSettings(**kw)`` then takes their dataclass
+    defaults, so they are set explicitly below instead.
+    """
+    off = {name: False for name in POST_P1_SETTINGS}
     combos: List[Tuple[str, Dict[str, bool]]] = [
-        ("ALL_ON", {f: True for f in FIELDS}),
-        ("ALL_OFF", {f: False for f in FIELDS}),
+        ("ALL_ON", {**{f: True for f in FIELDS}, **off}),
+        ("ALL_OFF", {**{f: False for f in FIELDS}, **off}),
     ]
-    combos.extend((f"only_{f}", {g: (g == f) for g in FIELDS}) for f in FIELDS)
+    combos.extend(
+        (f"only_{f}", {**{g: (g == f) for g in FIELDS}, **off}) for f in FIELDS
+    )
     rng = random.Random(1729)
     for k in range(25):
-        combos.append((f"rand{k}", {f: rng.random() < 0.5 for f in FIELDS}))
+        combos.append((f"rand{k}", {**{f: rng.random() < 0.5 for f in FIELDS}, **off}))
     return combos
 
 

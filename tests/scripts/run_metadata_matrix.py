@@ -3,11 +3,9 @@ import argparse
 import csv
 import json
 import os
-import zipfile
 from dataclasses import fields
 from pathlib import Path
 from typing import Dict, List, Tuple
-from xml.etree import ElementTree as ET
 
 import sys
 
@@ -17,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 from marcut.docx_io import MetadataCleaningSettings  # noqa: E402 -- must follow the sys.path fixup above
 from marcut import pipeline  # noqa: E402 -- must follow the sys.path fixup above
+from marcut.docx_pkg.opc.validate import validate_package  # noqa: E402 -- same
 
 
 def read_baseline_args(log_path: Path) -> List[str]:
@@ -30,84 +29,20 @@ def read_baseline_args(log_path: Path) -> List[str]:
     return []
 
 
-def resolve_rels_target(rels_path: str, target: str) -> str:
-    if rels_path == "_rels/.rels":
-        base_dir = ""
-    else:
-        source_path = rels_path.replace("/_rels/", "/")
-        if source_path.endswith(".rels"):
-            source_path = source_path[:-5]
-        base_dir = os.path.dirname(source_path)
-    return os.path.normpath(os.path.join(base_dir, target)).replace("\\", "/")
-
-
 def validate_docx(path: Path) -> List[str]:
-    issues: List[str] = []
-    try:
-        with zipfile.ZipFile(path) as z:
-            names = set(z.namelist())
+    """Package-integrity issues for one matrix output.
 
-            # Parse XML parts
-            for name in names:
-                if name.startswith("word/") and name.endswith(".xml"):
-                    try:
-                        ET.fromstring(z.read(name))
-                    except ET.ParseError as exc:
-                        issues.append(f"XML parse error: {name} ({exc})")
-
-            # Validate relationships and targets
-            for rels_name in names:
-                if not rels_name.endswith(".rels"):
-                    continue
-                try:
-                    root = ET.fromstring(z.read(rels_name))
-                except ET.ParseError as exc:
-                    issues.append(f"rels parse error: {rels_name} ({exc})")
-                    continue
-                for rel in root:
-                    target = rel.attrib.get("Target", "")
-                    target_mode = rel.attrib.get("TargetMode", "")
-                    if target_mode == "External":
-                        continue
-                    resolved = resolve_rels_target(rels_name, target)
-                    if resolved not in names:
-                        issues.append(f"missing rel target: {rels_name} -> {target} ({resolved})")
-
-            # Validate r:id references against rels
-            for name in names:
-                if not (name.startswith("word/") and name.endswith(".xml")):
-                    continue
-                rels_path = f"{os.path.dirname(name)}/_rels/{os.path.basename(name)}.rels"
-                rel_ids = set()
-                if rels_path in names:
-                    rel_root = ET.fromstring(z.read(rels_path))
-                    rel_ids = {rel.attrib.get("Id") for rel in rel_root}
-                try:
-                    root = ET.fromstring(z.read(name))
-                except ET.ParseError:
-                    continue
-                for el in root.iter():
-                    for attr, val in el.attrib.items():
-                        if attr.endswith("}id") and "officeDocument/2006/relationships" in attr:
-                            if val not in rel_ids:
-                                issues.append(f"missing r:id {val} in {name}")
-
-            # ProofState validation
-            if "word/settings.xml" in names:
-                root = ET.fromstring(z.read("word/settings.xml"))
-                proof_states = [el for el in root.iter() if el.tag.endswith("}proofState")]
-                if len(proof_states) > 1:
-                    issues.append("multiple w:proofState elements in settings.xml")
-                for el in proof_states:
-                    if any(attr.endswith("}clean") for attr in el.attrib.keys()):
-                        issues.append("invalid w:proofState @w:clean attribute")
-                    if not any(attr.endswith("}spelling") for attr in el.attrib.keys()) and not any(
-                        attr.endswith("}grammar") for attr in el.attrib.keys()
-                    ):
-                        issues.append("w:proofState missing spelling/grammar attributes")
-    except zipfile.BadZipFile as exc:
-        issues.append(f"bad zip: {exc}")
-    return issues
+    P2: this used to be a hand-rolled re-implementation of relationship,
+    r:id and proofState checking that had drifted from what the pipeline
+    itself enforces. It now calls the same validator the pipeline fails
+    closed on (``opc/validate.py``), so the matrix can never report a
+    package clean that a real run would reject, or vice versa.
+    """
+    result = validate_package(path)
+    return [
+        f"{issue.code}: {issue.part or '(package)'} ({issue.detail})"
+        for issue in result.issues
+    ]
 
 
 def run_scrub(
