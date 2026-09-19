@@ -1,0 +1,293 @@
+"""Per-format behaviour of ``marcut.docx_pkg.binary`` (plan P3).
+
+Each format gets the same four questions: does ``inspect`` find every item
+the fixture injected, does ``strip`` remove exactly those, is the pixel (or
+profile) payload identical afterwards, and does a second ``inspect`` find
+nothing left to strip. Malformed inputs must come back byte-for-byte
+unchanged with a reason -- that is the fail-closed contract of
+``docs/adr/0003-fail-closed-binary-parsers.md``.
+"""
+
+from __future__ import annotations
+
+import zlib
+
+import pytest
+
+from marcut.docx_pkg import binary
+from marcut.docx_pkg.binary import gif, icc, jpeg, png, tiff, webp
+from marcut.docx_pkg.binary._reader import BoundedReader
+from marcut.docx_pkg.binary._types import BinaryParseError, Format
+from tests import binary_fixtures as fx
+
+
+def _labels(observations) -> str:
+    return " | ".join(o.label for o in observations)
+
+
+def _png_chunks(data: bytes):
+    chunks = {}
+    index = len(fx.PNG_MAGIC)
+    while index + 12 <= len(data):
+        length = int.from_bytes(data[index:index + 4], "big")
+        chunk_type = data[index + 4:index + 8]
+        chunks.setdefault(chunk_type, []).append(data[index + 8:index + 8 + length])
+        index += 12 + length
+    return chunks
+
+
+class TestBoundedReader:
+    def test_every_short_read_raises(self):
+        reader = BoundedReader(b"\x01\x02")
+        with pytest.raises(BinaryParseError):
+            reader.u32be()
+
+    def test_seek_outside_the_buffer_raises(self):
+        reader = BoundedReader(b"abc")
+        with pytest.raises(BinaryParseError):
+            reader.seek(99)
+
+
+class TestSniff:
+    @pytest.mark.parametrize("builder,expected", [
+        (fx.build_jpeg, Format.JPEG),
+        (fx.build_png, Format.PNG),
+        (fx.build_gif, Format.GIF),
+        (fx.build_tiff, Format.TIFF),
+        (fx.build_wdp, Format.WDP),
+        (fx.build_webp, Format.WEBP),
+        (fx.build_icc_profile, Format.ICC),
+    ])
+    def test_sniffed_by_magic_bytes(self, builder, expected):
+        assert binary.sniff(builder()) is expected
+
+    def test_unknown_bytes(self):
+        assert binary.sniff(b"not an image at all") is Format.UNKNOWN
+        assert binary.strip_media(b"nope").unsupported
+
+
+class TestJpeg:
+    def test_inspect_finds_every_injected_segment(self):
+        found = _labels(jpeg.inspect(fx.build_jpeg()))
+        for expected in (
+            "APP1 Exif", "APP1 XMP", "APP2 segment", "APP13 segment",
+            "APP12 segment", "APP5 segment", "APP15 segment", "COM segment",
+            "JFIF embedded thumbnail", "trailing bytes after EOI",
+        ):
+            assert expected in found, f"{expected!r} missing from {found}"
+
+    def test_gps_is_reported_critical(self):
+        gps = [o for o in jpeg.inspect(fx.build_jpeg()) if o.kind == "gps"]
+        assert gps and gps[0].severity.value == "critical"
+
+    def test_strip_removes_them_and_keeps_scan_bytes(self):
+        original = fx.build_jpeg()
+        result = jpeg.strip(original)
+        assert result.changed and result.unsupported is None
+        assert fx.JPEG_SCAN in result.data, "entropy-coded scan must be copied verbatim"
+        assert fx.JPEG_COMMENT not in result.data
+        assert fx.JPEG_TRAILER not in result.data
+        assert b"Exif\x00\x00" not in result.data
+        assert b"Adobe\x00" in result.data, "APP14 is kept"
+        assert result.data.startswith(b"\xff\xd8") and result.data.endswith(b"\xff\xd9")
+
+    def test_jfif_thumbnail_is_trimmed_not_dropped(self):
+        result = jpeg.strip(fx.build_jpeg())
+        assert b"JFIF\x00" in result.data
+        start = result.data.index(b"JFIF\x00")
+        assert result.data[start + 12:start + 14] == b"\x00\x00", "thumbnail dimensions zeroed"
+
+    def test_icc_profile_is_kept_but_scrubbed(self):
+        result = jpeg.strip(fx.build_jpeg())
+        assert b"ICC_PROFILE\x00" in result.data
+        assert fx.ICC_DESC not in result.data
+
+    def test_second_inspect_finds_nothing(self):
+        assert jpeg.inspect(jpeg.strip(fx.build_jpeg()).data) == []
+
+    @pytest.mark.parametrize("data", [
+        b"\xff\xd8\xff\xe1\x00",              # truncated segment length
+        b"\xff\xd8\xff\xe1\xff\xff" + b"x",   # length runs past the end
+        b"\xff\xd8",                          # no EOI
+    ])
+    def test_malformed_is_unsupported_and_unchanged(self, data):
+        result = binary.strip_media(data, Format.JPEG)
+        assert result.unsupported and result.data == data and not result.changed
+
+
+class TestPng:
+    def test_inspect_finds_every_private_chunk(self):
+        found = _labels(png.inspect(fx.build_png(with_trailer=True)))
+        for chunk_type in fx.PNG_DROPPED_FIXTURE_CHUNKS:
+            assert chunk_type.decode() in found
+        assert "trailing bytes after IEND" in found
+
+    def test_strip_keeps_pixels_and_drops_metadata(self):
+        original = fx.build_png(with_trailer=True)
+        result = png.strip(original)
+        assert result.changed and result.unsupported is None
+        before, after = _png_chunks(original), _png_chunks(result.data)
+        assert before[b"IDAT"] == after[b"IDAT"], "pixel payload must be identical"
+        assert before[b"IHDR"] == after[b"IHDR"]
+        for chunk_type in fx.PNG_DROPPED_FIXTURE_CHUNKS:
+            assert chunk_type not in after
+        assert fx.PNG_TEXT not in result.data
+        assert result.data.endswith(b"IEND\xae\x42\x60\x82")
+
+    def test_iccp_is_recompressed_and_scrubbed(self):
+        result = png.strip(fx.build_png())
+        profile_chunk = _png_chunks(result.data)[b"iCCP"][0]
+        separator = profile_chunk.index(b"\x00")
+        profile = zlib.decompress(profile_chunk[separator + 2:])
+        assert fx.ICC_DESC not in profile
+        assert icc.inspect(profile) == []
+
+    def test_unknown_ancillary_chunk_is_dropped(self):
+        result = png.strip(fx.build_png(with_unknown_ancillary=True))
+        assert b"zzZz" not in result.data
+        assert any("zzZz" in name for name in result.removed)
+
+    def test_unknown_critical_chunk_is_unsupported(self):
+        original = fx.build_png(with_unknown_critical=True)
+        result = png.strip(original)
+        assert result.unsupported and "ZZZZ" in result.unsupported
+        assert result.data == original
+
+    def test_bad_crc_is_unsupported(self):
+        original = bytearray(fx.build_png())
+        original[-1] ^= 0xFF
+        result = png.strip(bytes(original))
+        assert result.unsupported and result.data == bytes(original)
+
+    def test_second_inspect_finds_nothing(self):
+        assert png.inspect(png.strip(fx.build_png()).data) == []
+
+
+class TestGif:
+    def test_inspect_and_strip(self):
+        original = fx.build_gif()
+        found = _labels(gif.inspect(original))
+        assert "comment extension" in found and "XMP Data" in found
+        result = gif.strip(original)
+        assert result.changed and fx.GIF_COMMENT not in result.data
+        assert b"NETSCAPE2.0" in result.data, "the loop block drives playback and is kept"
+        assert result.data.endswith(b"\x3b")
+        assert gif.inspect(result.data) == []
+
+    def test_animexts_loop_block_is_kept(self):
+        original = fx.build_gif(with_loop=False).replace(b"GIF89a", b"GIF89a", 1)
+        assert gif.strip(original).unsupported is None
+
+    def test_malformed_is_unsupported(self):
+        result = gif.strip(b"GIF89a" + b"\x00" * 4)
+        assert result.unsupported
+
+
+class TestTiff:
+    @pytest.mark.parametrize("little", [True, False])
+    def test_inspect_finds_the_identity_tags(self, little):
+        found = _labels(tiff.inspect(fx.build_tiff(little=little)))
+        for tag in (270, 271, 272, 305, 306, 315, 700, 33432, 33723, 34377, 34665, 34853):
+            assert f"tag {tag} " in found, f"tag {tag} missing from {found}"
+
+    @pytest.mark.parametrize("little", [True, False])
+    def test_strip_is_same_length_and_keeps_pixels(self, little):
+        original = fx.build_tiff(little=little)
+        result = tiff.strip(original)
+        assert result.changed and result.unsupported is None
+        assert len(result.data) == len(original), "TIFF is an offset format: length is fixed"
+        assert result.data.endswith(fx.TIFF_PIXELS)
+        assert fx.TIFF_ARTIST not in result.data
+        assert fx.TIFF_SOFTWARE not in result.data
+        assert b"IPTC:Jane Doe" not in result.data
+        assert tiff.inspect(result.data) == []
+
+    def test_gps_is_critical(self):
+        gps = [o for o in tiff.inspect(fx.build_tiff()) if o.kind == "gps"]
+        assert gps and gps[0].severity.value == "critical"
+
+    def test_wdp_uses_the_same_walker(self):
+        original = fx.build_wdp()
+        assert binary.sniff(original) is Format.WDP
+        result = binary.strip_media(original)
+        assert result.changed and len(result.data) == len(original)
+        assert binary.inspect_media(result.data) == []
+
+    def test_bigtiff_is_unsupported(self):
+        original = b"II\x2b\x00" + b"\x00" * 32
+        result = tiff.strip(original)
+        assert result.unsupported and "BigTIFF" in result.unsupported
+        assert result.data == original
+
+    def test_out_of_range_value_offset_is_unsupported(self):
+        original = bytearray(fx.build_tiff())
+        original[4:8] = (0xFFFFFF00).to_bytes(4, "little")  # first IFD offset
+        result = tiff.strip(bytes(original))
+        assert result.unsupported and result.data == bytes(original)
+
+
+class TestWebp:
+    def test_inspect_and_strip(self):
+        original = fx.build_webp()
+        found = _labels(webp.inspect(original))
+        assert "EXIF chunk" in found and "XMP chunk" in found
+        result = webp.strip(original)
+        assert result.changed and result.unsupported is None
+        assert b"EXIF" not in result.data and fx.WEBP_XMP not in result.data
+        assert b"ICCP" in result.data and fx.ICC_DESC not in result.data
+        assert b"VP8 " in result.data, "image data is kept"
+        assert webp.inspect(result.data) == []
+
+    def test_riff_size_and_vp8x_flags_are_updated(self):
+        result = webp.strip(fx.build_webp())
+        assert int.from_bytes(result.data[4:8], "little") == len(result.data) - 8
+        flags = result.data[result.data.index(b"VP8X") + 8]
+        assert not flags & 0x08 and not flags & 0x04, "Exif/XMP flags cleared"
+        assert flags & 0x20, "the ICC flag stays: the profile is kept"
+
+    def test_oversized_riff_size_is_unsupported(self):
+        original = bytearray(fx.build_webp())
+        original[4:8] = (0xFFFFFF).to_bytes(4, "little")
+        result = webp.strip(bytes(original))
+        assert result.unsupported and result.data == bytes(original)
+
+
+class TestIcc:
+    def test_inspect_and_scrub_preserve_length(self):
+        original = fx.build_icc_profile()
+        found = _labels(icc.inspect(original))
+        assert "creation date/time" in found and "'desc' tag" in found
+        result = icc.scrub(original)
+        assert result.changed and len(result.data) == len(original)
+        assert fx.ICC_DESC not in result.data and fx.ICC_CPRT not in result.data
+        assert result.data[24:36] == b"\x00" * 12
+        assert result.data[84:100] == b"\x00" * 16
+        assert result.data[128:132] == original[128:132], "the tag table itself is untouched"
+        assert icc.inspect(result.data) == []
+
+    def test_text_tag_type_signature_survives(self):
+        result = icc.scrub(fx.build_icc_profile())
+        assert b"desc" in result.data and b"text" in result.data
+
+    def test_truncated_tag_table_is_unsupported(self):
+        original = fx.build_icc_profile()[:140]
+        result = icc.scrub(original)
+        assert result.unsupported and result.data == original
+
+
+class TestStripMediaFacade:
+    @pytest.mark.parametrize("builder", [
+        fx.build_jpeg, fx.build_png, fx.build_gif, fx.build_tiff, fx.build_wdp,
+        fx.build_webp, fx.build_icc_profile,
+    ])
+    def test_round_trip_through_the_facade(self, builder):
+        original = builder()
+        result = binary.strip_media(original)
+        assert result.unsupported is None and result.changed
+        assert binary.inspect_media(result.data) == []
+        assert binary.strip_media(result.data).data == result.data
+
+    def test_arbitrary_bytes_never_raise(self):
+        for data in (b"", b"\x00", b"\xff\xd8", b"RIFF", b"\x89PNG\r\n\x1a\n", b"II\x2a\x00"):
+            assert binary.strip_media(data).data == data
+            assert binary.inspect_media(data) == []

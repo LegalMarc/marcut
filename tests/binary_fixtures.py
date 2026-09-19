@@ -1,0 +1,372 @@
+"""Builders for the binary fixtures ``tests/test_binary_parsers*.py`` use.
+
+Every builder produces a structurally valid file of its format carrying a
+known set of metadata items, so a test can assert "inspect found exactly the
+things I injected" and "strip removed exactly those and left the pixels
+alone". Nothing here reads a real document: ``sample-files/`` holds
+confidential material and is never copied into the test tree.
+"""
+
+from __future__ import annotations
+
+import struct
+import zlib
+from typing import List, Sequence, Tuple
+
+# -- ICC ------------------------------------------------------------------
+
+ICC_DESC = b"Marcut Test Scanner Profile"
+ICC_CPRT = b"Copyright 2026 Jane Example"
+
+
+def build_icc_profile(*, with_text_tags: bool = True) -> bytes:
+    """A minimal but well-formed ICC profile with identity fields filled in."""
+    tags: List[Tuple[bytes, bytes]] = []
+    if with_text_tags:
+        tags.append((b"desc", b"desc" + b"\x00" * 8 + ICC_DESC + b"\x00"))
+        tags.append((b"cprt", b"text" + b"\x00" * 4 + ICC_CPRT + b"\x00"))
+        tags.append((b"dmnd", b"desc" + b"\x00" * 8 + b"Example Devices Inc\x00"))
+
+    table_size = 4 + 12 * len(tags)
+    payload = bytearray()
+    entries: List[Tuple[bytes, int, int]] = []
+    for signature, body in tags:
+        offset = 128 + table_size + len(payload)
+        entries.append((signature, offset, len(body)))
+        payload.extend(body)
+        while len(payload) % 4:
+            payload.append(0)
+
+    total = 128 + table_size + len(payload)
+    header = bytearray(b"\x00" * 128)
+    header[0:4] = total.to_bytes(4, "big")
+    header[4:8] = b"MRCT"
+    header[8:12] = (0x04300000).to_bytes(4, "big")
+    header[12:16] = b"mntr"
+    header[16:20] = b"RGB "
+    header[20:24] = b"XYZ "
+    header[24:36] = struct.pack(">6H", 2026, 9, 19, 10, 30, 0)
+    header[36:40] = b"acsp"
+    header[40:44] = b"APPL"
+    header[48:52] = b"EXMP"
+    header[52:56] = b"SCN1"
+    header[80:84] = b"EXMP"
+    header[84:100] = bytes(range(16))
+
+    table = bytearray(len(tags).to_bytes(4, "big"))
+    for signature, offset, size in entries:
+        table.extend(signature + offset.to_bytes(4, "big") + size.to_bytes(4, "big"))
+    return bytes(header) + bytes(table) + bytes(payload)
+
+
+# -- TIFF / WDP -----------------------------------------------------------
+
+TIFF_ARTIST = b"Jane Example\x00"
+TIFF_SOFTWARE = b"Marcut Fixture Writer 1.0\x00"
+TIFF_PIXELS = bytes(range(64)) * 4
+
+_ASCII, _SHORT, _LONG, _UNDEFINED, _RATIONAL = 2, 3, 4, 7, 5
+
+
+def _pack_ifd(
+    entries: Sequence[Tuple[int, int, int, bytes]],
+    ifd_offset: int,
+    little: bool,
+    next_ifd: int = 0,
+) -> Tuple[bytes, int]:
+    """``(ifd + out-of-line values, total length)`` for one directory."""
+    order = "little" if little else "big"
+    count = len(entries)
+    ifd_size = 2 + 12 * count + 4
+    data_offset = ifd_offset + ifd_size
+    body = bytearray(count.to_bytes(2, order))
+    extra = bytearray()
+    for tag, field_type, value_count, value in sorted(entries):
+        if len(value) <= 4:
+            field = value + b"\x00" * (4 - len(value))
+        else:
+            field = (data_offset + len(extra)).to_bytes(4, order)
+            extra.extend(value)
+            while len(extra) % 2:
+                extra.append(0)
+        body.extend(tag.to_bytes(2, order))
+        body.extend(field_type.to_bytes(2, order))
+        body.extend(value_count.to_bytes(4, order))
+        body.extend(field)
+    body.extend(next_ifd.to_bytes(4, order))
+    return bytes(body) + bytes(extra), ifd_size + len(extra)
+
+
+def build_tiff(
+    *,
+    little: bool = True,
+    wdp: bool = False,
+    with_exif: bool = True,
+    with_gps: bool = True,
+    with_icc: bool = True,
+) -> bytes:
+    """A TIFF (or HD Photo) with out-of-line values and Exif/GPS sub-IFDs."""
+    order = "little" if little else "big"
+    if wdp:
+        header = b"II\xbc\x01"
+    else:
+        header = b"II\x2a\x00" if little else b"MM\x00\x2a"
+    icc_profile = build_icc_profile() if with_icc else b""
+
+    def _long(value: int) -> bytes:
+        return value.to_bytes(4, order)
+
+    base = [
+        (256, _SHORT, 1, (8).to_bytes(2, order)),          # ImageWidth
+        (257, _SHORT, 1, (8).to_bytes(2, order)),          # ImageLength
+        (258, _SHORT, 1, (8).to_bytes(2, order)),          # BitsPerSample
+        (259, _SHORT, 1, (1).to_bytes(2, order)),          # Compression
+        (270, _ASCII, 18, b"A scanned letter\x00\x00"),    # ImageDescription
+        (271, _ASCII, 8, b"Example\x00"),                  # Make
+        (272, _ASCII, 9, b"Scanner1\x00"),                 # Model
+        (273, _LONG, 1, _long(0)),                         # StripOffsets (patched)
+        (305, _ASCII, len(TIFF_SOFTWARE), TIFF_SOFTWARE),  # Software
+        (306, _ASCII, 20, b"2026:09:19 10:30:00\x00"),     # DateTime
+        (315, _ASCII, len(TIFF_ARTIST), TIFF_ARTIST),      # Artist
+        (700, _UNDEFINED, 32, b"<x:xmpmeta>jane@example.com</x>\x00"),
+        (33432, _ASCII, 12, b"(c) Example\x00"),           # Copyright
+        (33723, _UNDEFINED, 16, b"IPTC:Jane Doe\x00\x00\x00"),
+        (34377, _UNDEFINED, 16, b"8BIM-photoshop\x00\x00"),
+    ]
+    if with_icc:
+        base.append((34675, _UNDEFINED, len(icc_profile), icc_profile))
+    if with_exif:
+        base.append((34665, _LONG, 1, _long(0)))
+    if with_gps:
+        base.append((34853, _LONG, 1, _long(0)))
+
+    def _sized(entries) -> int:
+        return _pack_ifd(entries, 8, little)[1]
+
+    ifd0_length = _sized(base)
+    gps_offset = 8 + ifd0_length
+    gps_entries = [
+        (0, _UNDEFINED, 4, b"\x02\x03\x00\x00"),
+        (1, _ASCII, 2, b"N\x00"),
+        (2, _RATIONAL, 1, struct.pack("<II" if little else ">II", 42, 1)),
+    ]
+    gps_block, gps_length = _pack_ifd(gps_entries, gps_offset, little) if with_gps else (b"", 0)
+
+    exif_offset = gps_offset + gps_length
+    exif_entries = [
+        (36867, _ASCII, 20, b"2026:09:19 10:30:00\x00"),   # DateTimeOriginal
+        (42032, _ASCII, 13, b"Jane Example\x00"),          # CameraOwnerName
+        (42033, _ASCII, 9, b"SN-12345\x00"),               # BodySerialNumber
+    ]
+    exif_block, exif_length = _pack_ifd(exif_entries, exif_offset, little) if with_exif else (b"", 0)
+
+    pixel_offset = exif_offset + exif_length
+    patched = []
+    for tag, field_type, count, value in base:
+        if tag == 273:
+            value = _long(pixel_offset)
+        elif tag == 34665:
+            value = _long(exif_offset)
+        elif tag == 34853:
+            value = _long(gps_offset)
+        patched.append((tag, field_type, count, value))
+    ifd0_block, _length = _pack_ifd(patched, 8, little)
+
+    return header + (8).to_bytes(4, order) + ifd0_block + gps_block + exif_block + TIFF_PIXELS
+
+
+def build_wdp() -> bytes:
+    return build_tiff(wdp=True, with_exif=True, with_gps=True, with_icc=False)
+
+
+# -- JPEG -----------------------------------------------------------------
+
+JPEG_COMMENT = b"Created by Jane Example on WORKSTATION-7"
+JPEG_SCAN = b"\x01\x02\x03\xff\x00\x04" + b"\xff\xd0" + b"\x05\x06\xff\x00\x07"
+JPEG_TRAILER = b"TRAILERBYTES-jane@example.com"
+
+
+def _segment(marker: int, payload: bytes) -> bytes:
+    return b"\xff" + bytes([marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+
+def build_jpeg(
+    *,
+    with_exif: bool = True,
+    with_xmp: bool = True,
+    with_icc: bool = True,
+    with_mpf: bool = True,
+    with_iptc: bool = True,
+    with_comment: bool = True,
+    with_trailer: bool = True,
+    jfif_thumbnail: bool = True,
+) -> bytes:
+    """A JPEG carrying every application segment the parser knows about."""
+    thumbnail = b"\x02\x02" + b"\xaa" * 12 if jfif_thumbnail else b"\x00\x00"
+    jfif = b"JFIF\x00\x01\x02\x00\x00\x01\x00\x01" + thumbnail
+    out = bytearray(b"\xff\xd8")
+    out.extend(_segment(0xE0, jfif))
+    if with_exif:
+        out.extend(_segment(0xE1, b"Exif\x00\x00" + build_tiff(with_icc=False)))
+    if with_xmp:
+        out.extend(_segment(
+            0xE1,
+            b"http://ns.adobe.com/xap/1.0/\x00<x:xmpmeta>jane@example.com</x:xmpmeta>",
+        ))
+    if with_icc:
+        out.extend(_segment(0xE2, b"ICC_PROFILE\x00\x01\x01" + build_icc_profile()))
+    if with_mpf:
+        out.extend(_segment(0xE2, b"MPF\x00" + b"\x00" * 16))
+    if with_iptc:
+        out.extend(_segment(0xED, b"Photoshop 3.0\x008BIM\x04\x04Jane Doe"))
+    out.extend(_segment(0xEC, b"Ducky\x00" + b"\x01" * 8))       # APP12
+    out.extend(_segment(0xE5, b"APP5 private" + b"\x00" * 4))    # APP3-11 band
+    out.extend(_segment(0xEF, b"APP15 private"))
+    if with_comment:
+        out.extend(_segment(0xFE, JPEG_COMMENT))
+    out.extend(_segment(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x00"))  # APP14, kept
+    out.extend(_segment(0xDB, b"\x00" + b"\x10" * 64))                 # DQT, kept
+    out.extend(_segment(0xC0, b"\x08\x00\x08\x00\x08\x01\x01\x11\x00"))  # SOF0
+    out.extend(_segment(0xDA, b"\x01\x01\x00\x00\x3f\x00"))            # SOS
+    out.extend(JPEG_SCAN)
+    out.extend(b"\xff\xd9")
+    if with_trailer:
+        out.extend(JPEG_TRAILER)
+    return bytes(out)
+
+
+# -- PNG ------------------------------------------------------------------
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+PNG_TEXT = b"Author\x00Jane Example"
+#: Every private/metadata chunk the parser drops, in the order it writes them.
+PNG_DROPPED_FIXTURE_CHUNKS = (
+    b"tEXt", b"zTXt", b"iTXt", b"eXIf", b"tIME", b"dSIG",
+    b"iDOT", b"caNv", b"mkBF", b"mkBS", b"mkBT", b"mkTS", b"orNT",
+)
+
+
+def png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
+    return (
+        len(payload).to_bytes(4, "big")
+        + chunk_type
+        + payload
+        + (zlib.crc32(chunk_type + payload) & 0xFFFFFFFF).to_bytes(4, "big")
+    )
+
+
+def png_idat_payload(width: int = 4, height: int = 4) -> bytes:
+    raw = b"".join(b"\x00" + bytes([i * 7 % 256] * (width * 3)) for i in range(height))
+    return zlib.compress(raw, 9)
+
+
+def build_png(
+    *,
+    with_metadata: bool = True,
+    with_iccp: bool = True,
+    with_unknown_ancillary: bool = False,
+    with_unknown_critical: bool = False,
+    with_trailer: bool = False,
+) -> bytes:
+    """A decodable 4x4 PNG plus every private chunk the parser drops."""
+    width = height = 4
+    out = bytearray(PNG_MAGIC)
+    out.extend(png_chunk(
+        b"IHDR",
+        struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0),
+    ))
+    if with_iccp:
+        profile = zlib.compress(build_icc_profile(), 9)
+        out.extend(png_chunk(b"iCCP", b"Marcut Fixture\x00\x00" + profile))
+    if with_metadata:
+        payloads = {
+            b"tEXt": PNG_TEXT,
+            b"zTXt": b"Comment\x00\x00" + zlib.compress(b"jane@example.com", 9),
+            b"iTXt": b"XML:com.adobe.xmp\x00\x00\x00\x00\x00<x:xmpmeta/>",
+            b"eXIf": build_tiff(with_icc=False),
+            b"tIME": struct.pack(">HBBBBB", 2026, 9, 19, 10, 30, 0),
+            b"dSIG": b"signature-bytes",
+            b"iDOT": b"\x00" * 28,
+            b"caNv": b"\x00" * 16,
+            b"mkBF": b"apple", b"mkBS": b"apple", b"mkBT": b"apple", b"mkTS": b"apple",
+            b"orNT": b"\x01",
+        }
+        for chunk_type in PNG_DROPPED_FIXTURE_CHUNKS:
+            out.extend(png_chunk(chunk_type, payloads[chunk_type]))
+    if with_unknown_ancillary:
+        out.extend(png_chunk(b"zzZz", b"private ancillary"))
+    if with_unknown_critical:
+        out.extend(png_chunk(b"ZZZZ", b"private critical"))
+    out.extend(png_chunk(b"IDAT", png_idat_payload(width, height)))
+    out.extend(png_chunk(b"IEND", b""))
+    if with_trailer:
+        out.extend(b"trailing-jane@example.com")
+    return bytes(out)
+
+
+# -- GIF ------------------------------------------------------------------
+
+GIF_COMMENT = b"Made by Jane Example"
+
+
+def build_gif(*, with_comment: bool = True, with_xmp: bool = True, with_loop: bool = True) -> bytes:
+    """An animated-style GIF with a comment, an XMP app block and a loop block."""
+    out = bytearray(b"GIF89a")
+    out.extend(struct.pack("<HH", 4, 4))
+    out.extend(bytes([0x80, 0x00, 0x00]))          # global colour table, 2 entries
+    out.extend(b"\x00\x00\x00\xff\xff\xff")
+    if with_loop:
+        out.extend(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+    if with_xmp:
+        out.extend(b"\x21\xff\x0bXMP DataXMP" + _sub_blocks(b"<x:xmpmeta>jane@example.com</x>"))
+    if with_comment:
+        out.extend(b"\x21\xfe" + _sub_blocks(GIF_COMMENT))
+    out.extend(b"\x21\xf9\x04\x00\x00\x00\x00\x00")  # graphic control extension
+    out.extend(b"\x2c" + struct.pack("<HHHH", 0, 0, 4, 4) + b"\x00")
+    out.extend(b"\x02" + _sub_blocks(b"\x44\x01\x00"))
+    out.extend(b"\x3b")
+    return bytes(out)
+
+
+def _sub_blocks(payload: bytes) -> bytes:
+    out = bytearray()
+    for start in range(0, len(payload), 255):
+        block = payload[start:start + 255]
+        out.append(len(block))
+        out.extend(block)
+    out.append(0)
+    return bytes(out)
+
+
+# -- WebP -----------------------------------------------------------------
+
+WEBP_XMP = b"<x:xmpmeta>jane@example.com</x:xmpmeta>"
+
+
+def _riff_chunk(chunk_id: bytes, payload: bytes) -> bytes:
+    body = chunk_id + len(payload).to_bytes(4, "little") + payload
+    return body + (b"\x00" if len(payload) % 2 else b"")
+
+
+def build_webp(*, with_exif: bool = True, with_xmp: bool = True, with_icc: bool = True) -> bytes:
+    """An extended (``VP8X``) WebP with the optional metadata chunks set."""
+    flags = 0
+    body = bytearray()
+    if with_icc:
+        flags |= 0x20
+    if with_exif:
+        flags |= 0x08
+    if with_xmp:
+        flags |= 0x04
+    body.extend(_riff_chunk(_VP8X_ID, bytes([flags]) + b"\x00" * 3 + b"\x03\x00\x00\x03\x00\x00"))
+    if with_icc:
+        body.extend(_riff_chunk(b"ICCP", build_icc_profile()))
+    body.extend(_riff_chunk(b"VP8 ", b"\x00" * 16))
+    if with_exif:
+        body.extend(_riff_chunk(b"EXIF", build_tiff(with_icc=False)))
+    if with_xmp:
+        body.extend(_riff_chunk(b"XMP ", WEBP_XMP))
+    return b"RIFF" + (4 + len(body)).to_bytes(4, "little") + b"WEBP" + bytes(body)
+
+
+_VP8X_ID = b"VP8X"

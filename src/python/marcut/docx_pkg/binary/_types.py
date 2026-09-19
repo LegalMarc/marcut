@@ -1,0 +1,89 @@
+"""The vocabulary every binary format parser speaks.
+
+One observation type and one strip result, shared by ``jpeg``/``png``/
+``gif``/``tiff``/``webp``/``icc`` so ``probes/media.py`` never has to know
+which format it is looking at (docs/adr/0003-fail-closed-binary-parsers.md).
+
+``Severity`` is re-exported from :mod:`marcut.inventory_schema` rather than
+redefined, for the same reason ``probes/base.py`` does it: a parser and the
+JSON contract cannot disagree about what a severity is.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import List, Optional
+
+from ...inventory_schema import Severity
+
+__all__ = [
+    "BinaryObservation",
+    "BinaryParseError",
+    "Format",
+    "Severity",
+    "StripResult",
+]
+
+
+class Format(str, Enum):
+    """Raster/profile formats the ``binary`` package can parse."""
+
+    JPEG = "jpeg"
+    PNG = "png"
+    GIF = "gif"
+    TIFF = "tiff"
+    #: HD Photo / JPEG XR. Same IFD structure as TIFF, different magic.
+    WDP = "wdp"
+    WEBP = "webp"
+    ICC = "icc"
+    UNKNOWN = "unknown"
+
+
+class BinaryParseError(ValueError):
+    """A bounds, magic, checksum or structure violation.
+
+    Every parser raises this rather than returning partial output; the
+    ``strip``/``inspect`` entry points catch it and fail closed.
+    """
+
+
+@dataclass(frozen=True)
+class BinaryObservation:
+    """One metadata item found inside a binary part.
+
+    ``offset``/``length`` locate it in the original bytes (the inventory's
+    ``byte_range`` locator). ``value`` is a short, already-bounded excerpt
+    where one is safe to show, never the raw payload.
+    """
+
+    kind: str
+    offset: int
+    length: int
+    label: str
+    value: Optional[str] = None
+    severity: Severity = Severity.MEDIUM
+
+    def describe(self) -> str:
+        """Single-line description used as an inventory sample."""
+        base = f"{self.label} ({self.length} bytes @ offset {self.offset})"
+        return f"{base}: {self.value}" if self.value else base
+
+
+@dataclass
+class StripResult:
+    """Outcome of one strip attempt.
+
+    ``unsupported`` set means nothing was written: ``data`` is the input
+    bytes unchanged and ``changed`` is ``False``. That is the only failure
+    mode -- a parser never returns partially rewritten bytes.
+    """
+
+    data: bytes
+    changed: bool = False
+    removed: List[str] = field(default_factory=list)
+    unsupported: Optional[str] = None
+
+    @classmethod
+    def untouched(cls, data: bytes, reason: Optional[str] = None) -> "StripResult":
+        return cls(data=data, changed=False, removed=[], unsupported=reason)

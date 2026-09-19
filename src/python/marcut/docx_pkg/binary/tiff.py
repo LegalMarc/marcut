@@ -1,0 +1,367 @@
+"""TIFF / HD Photo (WDP) IFD walker, shared with JPEG's APP1 Exif payload.
+
+TIFF is an *offset* format: every value larger than four bytes lives
+somewhere else in the file and is reached by a byte offset stored in its
+directory entry. Removing bytes would invalidate every offset after the
+hole, so this module never shortens a file. It removes a directory entry by
+shifting the surviving entries down within their own IFD, decrementing the
+entry count, relocating the next-IFD pointer that follows them, and
+zero-filling both the vacated slots and the removed entries' out-of-line
+value bytes. ``len(strip(data).data) == len(data)`` is a property test
+(``tests/test_binary_parsers_property.py``).
+
+The same walker parses the TIFF stream inside a JPEG APP1 Exif segment --
+JPEG drops that segment outright, so only :func:`inspect_exif_stream` is
+used there, but the parsing is the same code either way.
+
+BigTIFF (version 43) uses 8-byte offsets and a different directory layout;
+it is reported ``unsupported`` rather than half-parsed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set, Tuple
+
+from . import icc
+from ._reader import MAX_ENTRIES, BoundedReader
+from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
+
+__all__ = [
+    "GPS_IFD_TAG",
+    "REMOVED_TAGS",
+    "inspect",
+    "inspect_exif_stream",
+    "is_tiff",
+    "strip",
+]
+
+_LE_MAGIC = b"II\x2a\x00"
+_BE_MAGIC = b"MM\x00\x2a"
+_WDP_MAGIC = b"II\xbc\x01"
+_BIGTIFF_LE = b"II\x2b\x00"
+_BIGTIFF_BE = b"MM\x00\x2b"
+
+#: Bytes per TIFF field type (1..12). Unknown types are treated as 0-width,
+#: which keeps their value inline and therefore untouched.
+_TYPE_SIZES: Dict[int, int] = {
+    1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8,
+}
+
+EXIF_IFD_TAG = 34665
+GPS_IFD_TAG = 34853
+INTEROP_IFD_TAG = 40965
+ICC_PROFILE_TAG = 34675
+
+#: Sub-IFD pointers. Removing one orphans the whole directory it points at,
+#: so the walker zero-fills that directory (and its out-of-line values) too.
+SUB_IFD_TAGS: Tuple[int, ...] = (EXIF_IFD_TAG, GPS_IFD_TAG, INTEROP_IFD_TAG)
+
+#: ``tag -> (label, severity)``. Exactly the tags the plan's P3 row lists.
+_TAG_INFO: Dict[int, Tuple[str, Severity]] = {
+    270: ("ImageDescription", Severity.MEDIUM),
+    271: ("Make", Severity.MEDIUM),
+    272: ("Model", Severity.MEDIUM),
+    305: ("Software", Severity.MEDIUM),
+    306: ("DateTime", Severity.HIGH),
+    315: ("Artist", Severity.HIGH),
+    316: ("HostComputer", Severity.HIGH),
+    700: ("XMP packet", Severity.HIGH),
+    33432: ("Copyright", Severity.MEDIUM),
+    33723: ("IPTC/NAA record", Severity.HIGH),
+    34377: ("Photoshop image resources", Severity.HIGH),
+    EXIF_IFD_TAG: ("Exif IFD", Severity.HIGH),
+    GPS_IFD_TAG: ("GPS IFD", Severity.CRITICAL),
+    INTEROP_IFD_TAG: ("Interoperability IFD", Severity.LOW),
+}
+
+#: Every tag whose directory entry ``strip`` removes.
+REMOVED_TAGS: Tuple[int, ...] = tuple(sorted(_TAG_INFO))
+
+#: Largest number of directories one walk will follow (chain + sub-IFDs).
+_MAX_IFDS = 64
+
+
+def _byte_order(data: bytes) -> Tuple[bool, Format]:
+    """``(little_endian, format)``, or raise for anything not walkable."""
+    head = data[:4]
+    if head in (_BIGTIFF_LE, _BIGTIFF_BE):
+        raise BinaryParseError("BigTIFF (version 43) is not supported")
+    if head == _LE_MAGIC:
+        return True, Format.TIFF
+    if head == _BE_MAGIC:
+        return False, Format.TIFF
+    if head == _WDP_MAGIC:
+        return True, Format.WDP
+    raise BinaryParseError(f"not a TIFF/WDP header: {head!r}")
+
+
+def is_tiff(data: bytes) -> bool:
+    return data[:4] in (_LE_MAGIC, _BE_MAGIC, _WDP_MAGIC)
+
+
+@dataclass(frozen=True)
+class _Entry:
+    """One 12-byte IFD entry plus where its value really lives."""
+
+    tag: int
+    field_type: int
+    count: int
+    raw_value: int
+    slot_offset: int
+
+    @property
+    def value_bytes(self) -> int:
+        return _TYPE_SIZES.get(self.field_type, 0) * self.count
+
+    @property
+    def is_inline(self) -> bool:
+        return self.value_bytes <= 4
+
+    @property
+    def value_offset(self) -> Optional[int]:
+        return None if self.is_inline else self.raw_value
+
+
+@dataclass
+class _Directory:
+    """One IFD: where it starts, its entries, and where its tail pointer is."""
+
+    offset: int
+    entries: List[_Entry]
+    next_offset: int
+    #: Absolute offset of the 4-byte "next IFD" pointer.
+    next_pointer_offset: int
+
+    @property
+    def end(self) -> int:
+        return self.next_pointer_offset + 4
+
+
+def _read_directory(data: bytes, offset: int, little: bool) -> _Directory:
+    reader = BoundedReader(data, offset)
+    count = reader.u16(little)
+    if count > MAX_ENTRIES:
+        raise BinaryParseError(f"IFD at {offset} declares {count} entries")
+    entries: List[_Entry] = []
+    for _ in range(count):
+        slot = reader.pos
+        tag = reader.u16(little)
+        field_type = reader.u16(little)
+        value_count = reader.u32(little)
+        raw_value = reader.u32(little)
+        entry = _Entry(tag, field_type, value_count, raw_value, slot)
+        if not entry.is_inline:
+            end = entry.raw_value + entry.value_bytes
+            if entry.raw_value < 8 or end > len(data):
+                raise BinaryParseError(
+                    f"tag {tag} value at {entry.raw_value}+{entry.value_bytes} outside the file"
+                )
+        entries.append(entry)
+    pointer_offset = reader.pos
+    next_offset = reader.u32(little)
+    return _Directory(offset, entries, next_offset, pointer_offset)
+
+
+def _walk(data: bytes, little: bool) -> List[Tuple[_Directory, bool]]:
+    """Every directory reachable from the header, with ``is_sub_ifd``.
+
+    Cycle-safe: an offset already visited is never re-entered, and the total
+    number of directories is capped.
+    """
+    first = BoundedReader(data, 4).u32(little)
+    pending: List[Tuple[int, bool]] = [(first, False)]
+    seen: Set[int] = set()
+    directories: List[Tuple[_Directory, bool]] = []
+    while pending:
+        offset, is_sub = pending.pop(0)
+        if offset == 0 or offset in seen:
+            continue
+        if len(directories) >= _MAX_IFDS:
+            raise BinaryParseError(f"more than {_MAX_IFDS} IFDs")
+        seen.add(offset)
+        directory = _read_directory(data, offset, little)
+        directories.append((directory, is_sub))
+        if directory.next_offset:
+            pending.append((directory.next_offset, is_sub))
+        for entry in directory.entries:
+            if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+                pending.append((entry.raw_value, True))
+    return directories
+
+
+# -- inspect --------------------------------------------------------------
+
+
+def _observe(data: bytes, directory: _Directory) -> List[BinaryObservation]:
+    found: List[BinaryObservation] = []
+    for entry in directory.entries:
+        if entry.tag in _TAG_INFO:
+            label, severity = _TAG_INFO[entry.tag]
+            found.append(BinaryObservation(
+                kind="gps" if entry.tag == GPS_IFD_TAG else "exif",
+                offset=entry.slot_offset,
+                length=max(entry.value_bytes, 12),
+                label=f"TIFF tag {entry.tag} ({label})",
+                severity=severity,
+            ))
+    return found
+
+
+def inspect(data: bytes) -> List[BinaryObservation]:
+    """Identity-bearing tags across every directory, or ``[]`` when unparseable."""
+    try:
+        little, _ = _byte_order(data)
+        directories = _walk(data, little)
+    except BinaryParseError:
+        return []
+    found: List[BinaryObservation] = []
+    for directory, _is_sub in directories:
+        found.extend(_observe(data, directory))
+    found.extend(_inspect_icc_payloads(data, directories))
+    return found
+
+
+def _inspect_icc_payloads(data: bytes, directories) -> List[BinaryObservation]:
+    observations: List[BinaryObservation] = []
+    for directory, _is_sub in directories:
+        for entry in directory.entries:
+            if entry.tag != ICC_PROFILE_TAG or entry.is_inline:
+                continue
+            payload = data[entry.raw_value:entry.raw_value + entry.value_bytes]
+            for nested in icc.inspect(payload):
+                observations.append(BinaryObservation(
+                    kind=nested.kind,
+                    offset=entry.raw_value + nested.offset,
+                    length=nested.length,
+                    label=nested.label,
+                    value=nested.value,
+                    severity=nested.severity,
+                ))
+    return observations
+
+
+def inspect_exif_stream(data: bytes) -> List[BinaryObservation]:
+    """Inspect the TIFF stream carried by a JPEG APP1 ``Exif\\0\\0`` segment."""
+    return inspect(data)
+
+
+# -- strip ----------------------------------------------------------------
+
+
+def _zero(buffer: bytearray, start: int, length: int) -> None:
+    if length <= 0 or start < 8 or start + length > len(buffer):
+        return
+    buffer[start:start + length] = b"\x00" * length
+
+
+def _orphan_extent(data: bytes, offset: int, little: bool, seen: Set[int]) -> List[Tuple[int, int]]:
+    """Byte ranges of a sub-IFD that is about to lose its only pointer."""
+    if offset in seen or len(seen) > _MAX_IFDS:
+        return []
+    seen.add(offset)
+    try:
+        directory = _read_directory(data, offset, little)
+    except BinaryParseError:
+        return []
+    ranges: List[Tuple[int, int]] = [(directory.offset, directory.end - directory.offset)]
+    for entry in directory.entries:
+        if not entry.is_inline:
+            ranges.append((entry.raw_value, entry.value_bytes))
+        if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+            ranges.extend(_orphan_extent(data, entry.raw_value, little, seen))
+    return ranges
+
+
+def _rewrite_directory(
+    buffer: bytearray, data: bytes, directory: _Directory, little: bool
+) -> List[str]:
+    """Drop the removed tags from one IFD in place. Returns their labels."""
+    keep = [e for e in directory.entries if e.tag not in _TAG_INFO]
+    drop = [e for e in directory.entries if e.tag in _TAG_INFO]
+    if not drop:
+        return []
+
+    order = "little" if little else "big"
+    entries_start = directory.offset + 2
+    for index, entry in enumerate(keep):
+        slot = entries_start + index * 12
+        buffer[slot:slot + 12] = data[entry.slot_offset:entry.slot_offset + 12]
+    buffer[directory.offset:directory.offset + 2] = len(keep).to_bytes(2, order)
+
+    new_pointer = entries_start + len(keep) * 12
+    buffer[new_pointer:new_pointer + 4] = directory.next_offset.to_bytes(4, order)
+    _zero(buffer, new_pointer + 4, directory.end - (new_pointer + 4))
+
+    labels: List[str] = []
+    for entry in drop:
+        label = _TAG_INFO[entry.tag][0]
+        labels.append(f"TIFF tag {entry.tag} ({label})")
+        if not entry.is_inline:
+            _zero(buffer, entry.raw_value, entry.value_bytes)
+        if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+            for start, length in _orphan_extent(data, entry.raw_value, little, set()):
+                _zero(buffer, start, length)
+    return labels
+
+
+def _scrub_icc_tags(buffer: bytearray, data: bytes, directory: _Directory) -> List[str]:
+    removed: List[str] = []
+    for entry in directory.entries:
+        if entry.tag != ICC_PROFILE_TAG or entry.is_inline:
+            continue
+        start, length = entry.raw_value, entry.value_bytes
+        result = icc.scrub(bytes(data[start:start + length]))
+        if result.unsupported or not result.changed:
+            continue
+        buffer[start:start + length] = result.data
+        removed.extend(result.removed)
+    return removed
+
+
+def _orphaned_offsets(data: bytes, directories, little: bool) -> Set[int]:
+    """Offsets of directories that lose their only pointer when the sub-IFD
+    tags are removed. They are zero-filled wholesale, so they must not also
+    be rewritten -- a rewrite copies surviving entries back out of the
+    original bytes and would undo the zero-fill.
+    """
+    orphaned: Set[int] = set()
+    for directory, _is_sub in directories:
+        for entry in directory.entries:
+            if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+                for start, _length in _orphan_extent(data, entry.raw_value, little, set()):
+                    orphaned.add(start)
+    return orphaned
+
+
+def strip(data: bytes) -> StripResult:
+    """Remove the identity tags in place; the file length never changes."""
+    try:
+        little, _fmt = _byte_order(data)
+        directories = _walk(data, little)
+        orphaned = _orphaned_offsets(data, directories, little)
+    except BinaryParseError as exc:
+        return StripResult.untouched(data, f"tiff: {exc}")
+
+    buffer = bytearray(data)
+    removed: List[str] = []
+    try:
+        for directory, _is_sub in directories:
+            if directory.offset in orphaned:
+                continue
+            removed.extend(_scrub_icc_tags(buffer, data, directory))
+            removed.extend(_rewrite_directory(buffer, data, directory, little))
+        for directory, _is_sub in directories:
+            for entry in directory.entries:
+                if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+                    for start, length in _orphan_extent(data, entry.raw_value, little, set()):
+                        _zero(buffer, start, length)
+    except (BinaryParseError, IndexError, ValueError, OverflowError) as exc:
+        return StripResult.untouched(data, f"tiff: {exc}")
+
+    if len(buffer) != len(data):  # pragma: no cover - defensive
+        return StripResult.untouched(data, "tiff: in-place rewrite changed the length")
+    return StripResult(data=bytes(buffer), changed=bool(removed), removed=removed)
+
+
+FORMAT = Format.TIFF
