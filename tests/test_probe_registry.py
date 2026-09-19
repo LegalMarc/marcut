@@ -7,6 +7,7 @@ rather than the inventory silently reporting "unchanged" forever.
 """
 from __future__ import annotations
 
+import inspect
 from dataclasses import fields
 
 import pytest
@@ -19,6 +20,8 @@ from marcut.docx_pkg.probes.registry import (
     OBJECT_GRAPH_DELEGATES,
     REGISTRY,
     ProbeRegistry,
+    _delegate_references_settings,
+    _referenced_setting_names,
     assert_parity,
 )
 from marcut.docx_pkg.settings import MetadataCleaningSettings
@@ -108,18 +111,20 @@ class TestParityFailsLoudly:
             registry.register(self._probe("t.dupe", ()))
 
     def test_bad_glossary_key_fails(self, tmp_path, monkeypatch):
-        """Give every fake setting a delegate whose source genuinely
-        mentions it (F5's stricter check demands that), so only the
+        """Give every fake setting a delegate that genuinely *reads*
+        ``settings.<name>`` for it (F5's AST check demands an actual
+        attribute access, not a docstring mention), so only the
         glossary-key invariant is left to fail.
 
         A real method can't be faked with a lambda -- F5's check reads
         ``inspect.getsource``, which needs an object backed by an actual
-        file -- so this writes one small module to disk mentioning every
-        setting name and monkeypatches it onto ``MetadataHardener``.
+        file -- so this writes one small module to disk that reads every
+        setting name off a ``settings`` parameter and monkeypatches it onto
+        ``MetadataHardener``.
         """
         module_path = tmp_path / "fake_delegate_mod.py"
-        mentions = " ".join(SETTING_FIELDS)
-        module_path.write_text(f'def fake_delegate(self):\n    """{mentions}"""\n')
+        body = "\n".join(f"    _ = settings.{name}" for name in SETTING_FIELDS) or "    pass"
+        module_path.write_text(f"def fake_delegate(self, settings):\n{body}\n")
         import importlib.util
         spec = importlib.util.spec_from_file_location("fake_delegate_mod", module_path)
         module = importlib.util.module_from_spec(spec)
@@ -164,6 +169,60 @@ class TestParityFailsLoudly:
         finally:
             OBJECT_GRAPH_DELEGATES.clear()
             OBJECT_GRAPH_DELEGATES.update(original)
+
+
+class TestDelegateReferenceIsASTBased:
+    """F5: the delegate-reference check walks the AST for a real
+    ``settings.<name>`` attribute access, so it cannot be fooled by a
+    docstring/comment mention or by one setting name being a substring of
+    another.
+    """
+
+    def test_docstring_only_mention_is_not_a_reference(self):
+        def fake(self, settings):
+            """This docstring mentions clean_author but never reads it."""
+            return None
+
+        assert _referenced_setting_names(inspect.getsource(fake)) == set()
+
+    def test_docstring_only_delegate_fails_the_full_check(self, monkeypatch, tmp_path):
+        # inspect.getsource needs a real file backing the function, so this
+        # writes one to disk rather than defining it inline.
+        module_lines = [
+            "def fake_delegate(self, settings):",
+            '    """Docstring-only mention: clean_author."""',
+            "    return None",
+            "",
+        ]
+        module_path = tmp_path / "docstring_only_delegate.py"
+        module_path.write_text("\n".join(module_lines))
+
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("docstring_only_delegate", module_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        monkeypatch.setattr(MetadataHardener, "docstring_only_delegate", module.fake_delegate, raising=False)
+
+        assert not _delegate_references_settings(
+            MetadataHardener, "docstring_only_delegate", ("clean_author",)
+        )
+
+    def test_clean_language_is_distinguished_from_clean_language_settings(self):
+        def fake(self, settings):
+            _ = settings.clean_language_settings
+            return None
+
+        referenced = _referenced_setting_names(inspect.getsource(fake))
+        assert "clean_language_settings" in referenced
+        assert "clean_language" not in referenced
+
+    def test_getattr_form_is_also_recognized(self):
+        def fake(self, settings):
+            _ = getattr(settings, "clean_author")  # noqa: B009 -- exercising the getattr form deliberately
+            return None
+
+        assert "clean_author" in _referenced_setting_names(inspect.getsource(fake))
 
 
 class TestLookups:

@@ -19,8 +19,10 @@ probe, and it must shrink with each phase (ADR 0001).
 
 from __future__ import annotations
 
+import ast
 import inspect
 import re
+import textwrap
 from dataclasses import fields
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -258,21 +260,62 @@ def assert_parity(registry: Optional[ProbeRegistry] = None) -> None:
 _SELF_PRIVATE_CALL_RE = re.compile(r"self\.(_[A-Za-z0-9_]+)\s*\(")
 
 
+def _referenced_setting_names(source: str) -> Set[str]:
+    """F5: the ``MetadataCleaningSettings`` field names a method's source
+    actually *reads* -- an ``settings.<name>`` attribute load, or a
+    ``getattr(settings, "<name>")`` call with a literal string -- found by
+    walking the parsed AST, never by scanning the raw text. A plain
+    substring scan (the previous implementation) matches a docstring or a
+    comment that merely mentions the setting's name, and cannot tell
+    ``clean_language`` from ``clean_language_settings`` since the former is
+    a substring of the latter; an AST attribute-access node has an exact
+    ``.attr`` name, so neither false positive is possible here.
+
+    Assumes the settings parameter is locally named ``settings``, which
+    matches every current delegate's signature; a delegate using a
+    different local name would need this to change with it.
+    """
+    try:
+        tree = ast.parse(textwrap.dedent(source))
+    except SyntaxError:
+        return set()
+    names: Set[str] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "settings"
+        ):
+            names.add(node.attr)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "settings"
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+        ):
+            names.add(node.args[1].value)
+    return names
+
+
 def _delegate_references_settings(
     cls: type, method_name: str, settings: Tuple[str, ...], *, _seen: Optional[Set[str]] = None
 ) -> bool:
     """Does ``cls.method_name`` -- or a private method of ``cls`` it calls
-    directly, transitively -- mention every name in ``settings`` somewhere
-    in its source?
+    directly, transitively -- actually *read* every name in ``settings`` as
+    a ``settings.<name>`` attribute (see :func:`_referenced_setting_names`)?
 
     F5: ``assert hasattr(MetadataHardener, delegate)`` only proves the
     delegate *exists*; with 34 delegates pointing at the same
     ``scrub_metadata`` method, it can never prove a *specific* probe is
     actually wired to *its* setting -- a delegate map entry could name any
     settings-bearing method at all and this would still pass. Requiring the
-    setting's own name to appear in the delegate's source (transitively
-    through same-class private helpers it calls) catches a wrong mapping
-    without requiring every probe to point at a distinct method.
+    setting's own name to be read (transitively through same-class private
+    helpers it calls) catches a wrong mapping without requiring every probe
+    to point at a distinct method.
     """
     _seen = _seen if _seen is not None else set()
     if not settings or method_name in _seen:
@@ -285,7 +328,7 @@ def _delegate_references_settings(
         source = inspect.getsource(method)
     except (OSError, TypeError):
         return False
-    if all(setting in source for setting in settings):
+    if set(settings) <= _referenced_setting_names(source):
         return True
     for called in _SELF_PRIVATE_CALL_RE.findall(source):
         if called != method_name and hasattr(cls, called):
