@@ -232,6 +232,69 @@ class TestContentTypes:
         ]
         assert parts == sorted(parts, key=str.lower)
 
+    def test_override_for_a_removed_part_is_pruned(self, tmp_path):
+        """F7 (docs/design/metadata_inventory_v2.md): a maximum-preset
+        scrub can remove a part -- an image, a comments part -- while
+        leaving its ``Override`` behind (``OVERRIDE_WITHOUT_PART``). The
+        part gone before ``normalize_container`` runs (as it always is: the
+        scrub happens first) means the ``Override`` is already dangling and
+        must be pruned along with the stale ``Default`` entries."""
+        path = tmp_path / "p.docx"
+        content_types = _CT.replace(
+            b'</Types>',
+            b'<Override PartName="/word/comments.xml" '
+            b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
+            b'</Types>',
+        )
+        with zipfile.ZipFile(path, "w") as zout:
+            _write(zout, "word/document.xml", _DOC)
+            _write(zout, "word/_rels/document.xml.rels", _DOC_RELS)
+            _write(zout, "word/media/image1.png", _PNG)
+            _write(zout, "customXml/item1.xml", _CUSTOM_XML)
+            _write(zout, "docProps/core.xml", _CORE)
+            _write(zout, "_rels/.rels", _ROOT_RELS)
+            _write(zout, "[Content_Types].xml", content_types)
+            # No word/comments.xml -- the scrub already removed it.
+
+        result = normalize_container(str(path))
+        assert result.pruned_overrides == ["word/comments.xml"]
+        with zipfile.ZipFile(path) as z:
+            rewritten = z.read("[Content_Types].xml").decode()
+        assert "comments.xml" not in rewritten
+        assert 'PartName="/word/document.xml"' in rewritten
+
+    def test_override_pruning_can_be_turned_off(self, tmp_path):
+        path = tmp_path / "p.docx"
+        content_types = _CT.replace(
+            b'</Types>',
+            b'<Override PartName="/word/comments.xml" '
+            b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>'
+            b'</Types>',
+        )
+        with zipfile.ZipFile(path, "w") as zout:
+            _write(zout, "word/document.xml", _DOC)
+            _write(zout, "word/_rels/document.xml.rels", _DOC_RELS)
+            _write(zout, "word/media/image1.png", _PNG)
+            _write(zout, "customXml/item1.xml", _CUSTOM_XML)
+            _write(zout, "docProps/core.xml", _CORE)
+            _write(zout, "_rels/.rels", _ROOT_RELS)
+            _write(zout, "[Content_Types].xml", content_types)
+
+        result = normalize_container(str(path), content_types_prune=False)
+        assert result.pruned_overrides == []
+        with zipfile.ZipFile(path) as z:
+            assert b"comments.xml" in z.read("[Content_Types].xml")
+
+    def test_a_present_parts_override_is_never_pruned(self, package):
+        """The existing Overrides (word/document.xml, docProps/core.xml)
+        name parts the fixture actually has -- pruning must leave them."""
+        result = normalize_container(str(package))
+        assert result.pruned_overrides == []
+        with zipfile.ZipFile(package) as z:
+            content_types = z.read("[Content_Types].xml").decode()
+        assert 'PartName="/word/document.xml"' in content_types
+        assert 'PartName="/docProps/core.xml"' in content_types
+
 
 def _positions(haystack: str, needle: str):
     start = 0

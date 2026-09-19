@@ -118,6 +118,11 @@ class NormalizeResult:
     dropped: List[str] = field(default_factory=list)
     renamed: Dict[str, str] = field(default_factory=dict)
     pruned_defaults: List[str] = field(default_factory=list)
+    #: ``Override`` entries dropped because their ``PartName`` no longer
+    #: exists in the output (F7, docs/design/metadata_inventory_v2.md) --
+    #: a part a maximum-preset scrub removed (a media-heavy document's
+    #: OVERRIDE_WITHOUT_PART case). Holds the pruned ``PartName`` values.
+    pruned_overrides: List[str] = field(default_factory=list)
     reserialized: List[str] = field(default_factory=list)
 
 
@@ -404,25 +409,35 @@ def _rewrite_content_types(
     data: bytes,
     *,
     present_extensions: set,
+    present_parts: set,
     renamed: Dict[str, str],
     prune: bool,
-) -> Tuple[Optional[bytes], List[str]]:
+) -> Tuple[Optional[bytes], List[str], List[str]]:
     """Sort (and optionally prune) ``[Content_Types].xml``.
 
-    Returns ``(bytes|None, pruned_extensions)``; ``None`` leaves the part
-    untouched, as :func:`_serialize_xml` does, when it will not parse.
+    Returns ``(bytes|None, pruned_extensions, pruned_override_part_names)``;
+    ``None`` leaves the part untouched, as :func:`_serialize_xml` does, when
+    it will not parse.
+
+    ``present_parts`` is the set of ``part_names.part_key`` values for every
+    part staying in the output (after renames). An ``Override`` naming a
+    part not in that set (F7, docs/design/metadata_inventory_v2.md) is
+    itself dangling -- typically a part a maximum-preset scrub removed --
+    and is dropped along with the stale ``Default`` entries, under the same
+    ``prune`` flag.
     """
     from lxml import etree
 
     try:
         root = _safe_fromstring(data)
     except Exception:
-        return None, []
+        return None, [], []
 
     defaults: List[Any] = []
     overrides: List[Any] = []
     others: List[Any] = []
     pruned: List[str] = []
+    pruned_overrides: List[str] = []
     for element in list(root):
         root.remove(element)
         tag = element.tag if isinstance(element.tag, str) else ""
@@ -435,9 +450,15 @@ def _rewrite_content_types(
             defaults.append(element)
         elif local == "Override":
             name = part_names.normalize_part_name(element.get("PartName") or "")
-            replacement = renamed.get(part_names.part_key(name))
+            key = part_names.part_key(name)
+            replacement = renamed.get(key)
             if replacement:
-                element.set("PartName", "/" + replacement)
+                name = replacement
+                key = part_names.part_key(name)
+                element.set("PartName", "/" + name)
+            if prune and key not in present_parts:
+                pruned_overrides.append(name)
+                continue
             overrides.append(element)
         else:
             others.append(element)
@@ -448,7 +469,7 @@ def _rewrite_content_types(
         root.append(element)
 
     body = etree.tostring(root, encoding="UTF-8", xml_declaration=False)
-    return XML_DECLARATION + body, sorted(set(pruned))
+    return XML_DECLARATION + body, sorted(set(pruned)), sorted(set(pruned_overrides))
 
 
 def _compress_type_for(name: str) -> int:
@@ -505,6 +526,7 @@ def normalize_container(path: str, *, content_types_prune: bool = True) -> Norma
                 part_names.extension_of(name) for name in ordered
             }
             present_extensions.discard("")
+            present_parts = {part_names.part_key(name) for name in ordered}
 
             read_name = {part_names.part_key(name): kept[part_names.part_key(name)] for name in ordered}
 
@@ -512,13 +534,15 @@ def normalize_container(path: str, *, content_types_prune: bool = True) -> Norma
                 for name in ordered:
                     data = zin.read(read_name[part_names.part_key(name)])
                     if part_names.part_key(name) == _CONTENT_TYPES.lower():
-                        rewritten, pruned = _rewrite_content_types(
+                        rewritten, pruned, pruned_overrides = _rewrite_content_types(
                             data,
                             present_extensions=present_extensions,
+                            present_parts=present_parts,
                             renamed=result.renamed,
                             prune=content_types_prune,
                         )
                         result.pruned_defaults = pruned
+                        result.pruned_overrides = pruned_overrides
                         if rewritten is not None:
                             data = rewritten
                             result.reserialized.append(name)
