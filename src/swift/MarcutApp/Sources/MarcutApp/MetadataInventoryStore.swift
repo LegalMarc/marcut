@@ -104,6 +104,11 @@ final class MetadataInventoryStore: ObservableObject {
         case unknownRecord(RecordID)
         case noJSONPath(RecordID)
         case noInventoryInReport(URL)
+        /// N2: the record for `id` still exists after the load's `await`, but it is not the
+        /// SAME record that was current when the load started -- a re-register (or an
+        /// evict immediately followed by a fresh register) landed while the load was in
+        /// flight. Distinct from `.unknownRecord`, which means the id has no record at all.
+        case recordChanged(RecordID)
 
         var errorDescription: String? {
             switch self {
@@ -113,12 +118,26 @@ final class MetadataInventoryStore: ObservableObject {
                 "The metadata inventory for this document has no report file to load."
             case let .noInventoryInReport(url):
                 "\(url.lastPathComponent) does not contain a v2 metadata inventory."
+            case .recordChanged:
+                "The metadata inventory for this document changed while it was loading. Try again."
             }
         }
     }
 
     /// Header-only records, safe to keep for every document in a batch.
     @Published private(set) var records: [RecordID: Record] = [:]
+
+    /// Bumped for a `RecordID` on every `register`, `evict`, or `clearAll` that touches it
+    /// (N2). An in-flight `inventory(for:)` load captures the generation for its id before its
+    /// `await`; if the generation has moved by the time it resumes, the SAME id now names a
+    /// different record (or was evicted and re-registered) and the stale load's result must not
+    /// be cached over it -- the pre-existing `records[id] != nil` check alone only catches "the
+    /// record is gone", not "the record was replaced".
+    private var generations: [RecordID: Int] = [:]
+
+    private func bumpGeneration(_ id: RecordID) {
+        generations[id, default: 0] += 1
+    }
 
     /// LRU of decoded inventories. `NSCache` evicts on its own under memory
     /// pressure, which is exactly the desired behavior: `inventory(for:)` reloads
@@ -214,6 +233,7 @@ final class MetadataInventoryStore: ObservableObject {
             header: resolvedHeader
         )
         records[id] = record
+        bumpGeneration(id)
 
         if let inventory {
             cache.setObject(
@@ -260,6 +280,12 @@ final class MetadataInventoryStore: ObservableObject {
     /// in flight would not stop this call from resurrecting a cache entry for a
     /// document that was just removed or whose on-disk report was just burned --
     /// the two would disagree until the next eviction.
+    ///
+    /// N2: the post-`await` check also re-reads `generations[id]` and compares it against the
+    /// generation captured before the `await`. `records[id] != nil` alone is not enough -- a
+    /// re-register during the load leaves `records[id]` non-nil (it is simply a different
+    /// record now), so without the generation check this method would cache the stale load's
+    /// result over the newer registration.
     func inventory(for id: RecordID) async throws -> MetadataInventory {
         guard records[id] != nil else { throw StoreError.unknownRecord(id) }
         if let cached = cache.object(forKey: Self.cacheKey(id)) {
@@ -267,9 +293,11 @@ final class MetadataInventoryStore: ObservableObject {
         }
         guard let record = records[id] else { throw StoreError.unknownRecord(id) }
         guard let jsonURL = record.jsonURL else { throw StoreError.noJSONPath(id) }
+        let generationAtLoad = generations[id, default: 0]
 
         let loaded = try await loader(jsonURL)
         guard records[id] != nil else { throw StoreError.unknownRecord(id) }
+        guard generations[id, default: 0] == generationAtLoad else { throw StoreError.recordChanged(id) }
         cache.setObject(CachedInventory(loaded.inventory), forKey: Self.cacheKey(id), cost: loaded.byteCount)
         return loaded.inventory
     }
@@ -299,19 +327,26 @@ final class MetadataInventoryStore: ObservableObject {
             let id = RecordID(documentID: documentID, kind: kind)
             records.removeValue(forKey: id)
             cache.removeObject(forKey: Self.cacheKey(id))
+            bumpGeneration(id)
         }
     }
 
     func evict(_ id: RecordID) {
         records.removeValue(forKey: id)
         cache.removeObject(forKey: Self.cacheKey(id))
+        bumpGeneration(id)
     }
 
     /// Drops everything. Wired to the same app-open/app-close points that clear
-    /// the on-disk metadata report cache, so the two never disagree.
+    /// the on-disk metadata report cache, so the two never disagree. Every id with a captured
+    /// generation is invalidated (N2): a load in flight for any of them will see its captured
+    /// generation no longer match after this returns.
     func clearAll() {
         records.removeAll()
         cache.removeAllObjects()
+        for id in Array(generations.keys) {
+            bumpGeneration(id)
+        }
     }
 
     private static func cacheKey(_ id: RecordID) -> NSString {

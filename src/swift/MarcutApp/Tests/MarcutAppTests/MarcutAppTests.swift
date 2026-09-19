@@ -3130,6 +3130,171 @@ final class MarcutAppTests: XCTestCase {
         }
     }
 
+    /// N2: `records[id] != nil` alone (F4's fix) only catches "the record is gone" -- it does
+    /// not catch "the record still exists but is a DIFFERENT one now", which is exactly what a
+    /// re-register during an in-flight load produces. Without the generation check, the losing
+    /// load's (now-stale) result would overwrite the cache entry the newer registration should
+    /// own, and a subsequent read would silently get the old inventory back.
+    @MainActor
+    func testInventoryStoreDoesNotCacheAResultThatLostARaceWithReregistration() async throws {
+        actor LoadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var started = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForRelease() async {
+                if released { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let staleJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-stale.json")
+        let freshJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-fresh.json")
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: staleJSONURL
+        )
+
+        let gate = LoadGate()
+        store.loader = { url in
+            if url == staleJSONURL {
+                await gate.markStarted()
+                await gate.waitForRelease()
+            }
+            return url == staleJSONURL ? (staleInventory, 111) : (freshInventory, 222)
+        }
+
+        let loadTask = Task { try await store.inventory(for: documentID, kind: .inspect) }
+        await gate.waitUntilStarted()
+
+        // Re-register the SAME id while the first load is still suspended -- the record still
+        // exists throughout, so the pre-N2 `records[id] != nil` check alone would see nothing
+        // wrong here.
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: freshJSONURL
+        )
+        await gate.release()
+
+        do {
+            _ = try await loadTask.value
+            XCTFail("a load that lost the race to a re-registration must throw, not cache its stale result")
+        } catch let error as MetadataInventoryStore.StoreError {
+            guard case .recordChanged = error else {
+                XCTFail("expected StoreError.recordChanged, got \(error)")
+                return
+            }
+        }
+
+        // A fresh read must load (and cache) the NEW record's inventory, not the stale one the
+        // losing load fetched.
+        let current = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(current.observations.count, freshInventory.observations.count)
+    }
+
+    /// N2: `clearAll()` must also invalidate every generation, so a load in flight when the
+    /// cache is cleared (the same `marcutMetadataReportCacheCleared` path F4 already covers for
+    /// a single eviction) does not populate the cache after the fact for a document the store no
+    /// longer knows about.
+    @MainActor
+    func testInventoryStoreDoesNotCacheAResultThatLostARaceWithClearAll() async throws {
+        actor LoadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var started = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForRelease() async {
+                if released { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let jsonURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-clearall.json")
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: jsonURL
+        )
+
+        let gate = LoadGate()
+        store.loader = { _ in
+            await gate.markStarted()
+            await gate.waitForRelease()
+            return (inventory, 333)
+        }
+
+        let loadTask = Task { try await store.inventory(for: documentID, kind: .inspect) }
+        await gate.waitUntilStarted()
+
+        store.clearAll()
+        await gate.release()
+
+        do {
+            _ = try await loadTask.value
+            XCTFail("a load that lost the race to clearAll() must throw, not resurrect the record")
+        } catch {
+            // expected: StoreError.unknownRecord (records is empty after clearAll)
+        }
+
+        XCTAssertTrue(store.records(for: documentID).isEmpty)
+    }
+
     /// F11: `estimatedCost(for:)` must return a positive number that scales with the
     /// inventory's size (previously `register()` fell back to a flat cost of `0` whenever the
     /// caller had no measured `jsonByteCount`, giving `NSCache`'s `totalCostLimit` no signal at
