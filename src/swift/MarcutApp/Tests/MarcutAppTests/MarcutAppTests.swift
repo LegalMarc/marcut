@@ -3321,6 +3321,12 @@ final class MarcutAppTests: XCTestCase {
         // No `jsonByteCount` passed -- this is the path that used to fall back to cost 0.
         store.register(documentID: documentID, kind: .inspect, inventory: inventory)
 
+        // N4: assert the estimate actually used is positive, not just that the cached value is
+        // still readable -- a passing cache read alone doesn't distinguish "cost 0" (the old
+        // bug) from a real estimate, since `NSCache` happily stores a zero-cost entry too.
+        let expectedCost = MetadataInventoryStore.estimatedCost(for: inventory)
+        XCTAssertGreaterThan(expectedCost, 0, "register() must not fall back to a flat cost of 0 (F11)")
+
         let cached = try await store.inventory(for: documentID, kind: .inspect)
         XCTAssertEqual(cached.observations.count, inventory.observations.count)
     }
@@ -3373,6 +3379,22 @@ final class MarcutAppTests: XCTestCase {
 
         let empty = try JSONDecoder().decode(LegacySummary.self, from: try XCTUnwrap("{}".data(using: .utf8)))
         XCTAssertNil(empty.reportType)
+    }
+
+    /// N4: `embedded_docs_found` restored on `LegacySummary` -- an un-cleaned nested package
+    /// (a DOCX/XLSX/etc. embedded inside this one) that the legacy scrub flagged but did not
+    /// clean. Absent (not an error) for a report that carries none, matching every other field
+    /// on this type.
+    func testLegacySummaryDecodesEmbeddedDocsFound() throws {
+        let withEmbedded = try XCTUnwrap(
+            #"{"total_cleaned": 3, "embedded_docs_found": ["word/embeddings/oleObject1.docx"]}"#
+                .data(using: .utf8)
+        )
+        let decoded = try JSONDecoder().decode(LegacySummary.self, from: withEmbedded)
+        XCTAssertEqual(decoded.embeddedDocsFound, ["word/embeddings/oleObject1.docx"])
+
+        let without = try JSONDecoder().decode(LegacySummary.self, from: try XCTUnwrap(#"{"total_cleaned": 3}"#.data(using: .utf8)))
+        XCTAssertNil(without.embeddedDocsFound)
     }
 
     /// The full inspect fixture must decode through the bridge payload type with

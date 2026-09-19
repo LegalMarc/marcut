@@ -64,7 +64,7 @@ final class OutputArtifactManager {
             return (metadataReportPermissionMessage(for: item), true)
         }
         // `error` here can be raw bridge text (e.g. `"Python error: \(error)"` from
-        // `metadataReportOnlyAsync`); callers already log it, so the alert only gets the
+        // `inspectMetadataAsync`); callers already log it, so the alert only gets the
         // mapped, friendly message -- see `FailureMessagePresenter`.
         return ("\(item.url.lastPathComponent): \(FailureMessagePresenter.message(forCode: nil))", false)
     }

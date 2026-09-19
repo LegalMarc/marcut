@@ -8,7 +8,7 @@ import Foundation
 /// into `DocumentItem.errorMessage` (e.g. `"Processing failed (\(code)): \(message)"` built
 /// straight from the failure-report JSON's `error_code`/`message` fields, or the
 /// `"Python error: \(error)"` strings `PythonKitBridge`'s `scrubMetadataOnlyAsync`/
-/// `metadataReportOnlyAsync` produce when they catch a raw `PythonError`). That is exactly the
+/// `inspectMetadataAsync` produce when they catch a raw `PythonError`). That is exactly the
 /// kind of bridge/traceback text ticket #46 (B4) asks to keep out of the alert headline.
 ///
 /// Every call site continues to log the raw code/message/technical-details via `DebugLogger`

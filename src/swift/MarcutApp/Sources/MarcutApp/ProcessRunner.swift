@@ -351,6 +351,16 @@ final class ProcessRunner {
                             "📊 Report: \(cleaned) cleaned, \(preserved) preserved, \(unchanged) unchanged",
                             component: "DocumentRedactionViewModel"
                         )
+                        // N4: restored -- an un-cleaned nested package (a DOCX/XLSX/etc.
+                        // embedded inside this one) carries its own metadata the outer scrub's
+                        // settings never reach, so this is worth surfacing even though it isn't
+                        // shown anywhere in the UI today.
+                        if let embeddedDocsFound = result.summary?.embeddedDocsFound, !embeddedDocsFound.isEmpty {
+                            DebugLogger.shared.log(
+                                "⚠️ Embedded documents found but not cleaned: \(embeddedDocsFound.joined(separator: ", "))",
+                                component: "DocumentRedactionViewModel"
+                            )
+                        }
 
                         // Save report JSON file matching redaction report naming convention
                         let reportFileName = inputURL.deletingPathExtension().lastPathComponent + " \(label)_scrub_report.json"
