@@ -308,10 +308,25 @@ def _scrub_rels(
 
 
 def _update_content_types(xml_bytes: bytes, removed: Iterable[str]) -> Tuple[bytes, bool]:
+    """Drop ``Override`` entries for parts that no longer exist.
+
+    P3-Q1: a real ``[Content_Types].xml`` declares its default namespace
+    (``http://schemas.openxmlformats.org/package/2006/content-types``) on
+    the root ``<Types>`` element, which lxml folds into every child
+    element's tag (``{ns}Override``). An unqualified ``root.findall("Override")``
+    never matches that, so this pruning pass was a silent no-op on every
+    real DOCX -- every legacy part removed by a ``clean_*`` setting left its
+    ``Override`` entry dangling. The tag is derived from the root element's
+    own namespace (rather than hardcoded) so an unnamespaced test fixture
+    (``<Types>`` with no ``xmlns``) still matches on the bare local name.
+    """
     root = _safe_fromstring(xml_bytes)
+    root_tag = root.tag if isinstance(root.tag, str) else ""
+    namespace = root_tag[1:].partition("}")[0] if root_tag.startswith("{") else ""
+    override_tag = f"{{{namespace}}}Override" if namespace else "Override"
     removed_parts = {f"/{name}" for name in removed}
     changed = False
-    for override in list(root.findall("Override")):
+    for override in list(root.findall(override_tag)):
         if override.get("PartName") in removed_parts:
             root.remove(override)
             changed = True

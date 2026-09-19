@@ -20,7 +20,7 @@ from marcut.docx_pkg.opc.reltypes import (
     relationship_name,
 )
 from marcut.docx_pkg.settings import MetadataCleaningSettings
-from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+from marcut.docx_pkg.zip_postprocess import _update_content_types, rewrite_docx_zip
 
 HYPERLINK_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
 INK_TYPE = "http://schemas.microsoft.com/office/2010/relationships/ink"
@@ -50,7 +50,85 @@ class TestRelationshipTypePredicates:
         assert relationship_name(INK_TYPE + "/") == "ink"
 
 
-def _build_docx_with_hyperlink_and_ink(path: Path) -> None:
+_CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+
+class TestContentTypesOverridePruning:
+    """P3-Q1: ``_update_content_types`` used ``root.findall("Override")``
+    unqualified, which never matches a real ``[Content_Types].xml`` --
+    every child inherits the root ``<Types>`` element's default namespace,
+    so a removed legacy part's ``Override`` entry was left dangling on
+    every real DOCX. Fixed to derive the tag from the root's own
+    namespace, with a fallback to the bare local name for an unnamespaced
+    fixture.
+    """
+
+    def test_prunes_override_with_real_namespace(self):
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Types xmlns="{_CT_NS}">'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType='
+            '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/word/ink/ink1.xml" ContentType="application/inkml+xml"/>'
+            "</Types>"
+        ).encode("utf-8")
+
+        updated, changed = _update_content_types(content_types, ["word/ink/ink1.xml"])
+
+        assert changed is True
+        assert b"ink1.xml" not in updated
+        assert b"/word/document.xml" in updated
+
+    def test_no_op_when_nothing_removed(self):
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Types xmlns="{_CT_NS}">'
+            '<Override PartName="/word/document.xml" ContentType='
+            '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>"
+        ).encode("utf-8")
+
+        updated, changed = _update_content_types(content_types, ["word/ink/ink1.xml"])
+
+        assert changed is False
+        assert updated == content_types
+
+    def test_unnamespaced_fixture_still_matches_bare_local_name(self):
+        """Backward compatible with a test fixture that omits the default
+        namespace entirely (some existing fixtures in this suite do)."""
+        content_types = (
+            b'<?xml version="1.0"?><Types>'
+            b'<Override PartName="/word/document.xml" ContentType="application/xml"/>'
+            b'<Override PartName="/word/ink/ink1.xml" ContentType="application/xml"/>'
+            b"</Types>"
+        )
+
+        updated, changed = _update_content_types(content_types, ["word/ink/ink1.xml"])
+
+        assert changed is True
+        assert b"ink1.xml" not in updated
+
+    def test_rewrite_docx_zip_prunes_dangling_override_end_to_end(self, tmp_path):
+        """The full ``rewrite_docx_zip`` path, on a real-namespace package
+        with normalize_container disabled -- proving the fix at the layer
+        this finding actually named, independent of ``normalize_container``
+        (which already pruned this correctly via local-name matching and
+        would otherwise mask a zip_postprocess-level regression)."""
+        path = tmp_path / "ink_with_override.docx"
+        _build_docx_with_hyperlink_and_ink(path, ink_override=True)
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_ink_annotations = True
+        settings.normalize_container = False
+        rewrite_docx_zip(str(path), settings)
+
+        with zipfile.ZipFile(path) as zf:
+            content_types = zf.read("[Content_Types].xml")
+        assert b"ink1.xml" not in content_types, "the stale Override must be pruned"
+
+
+def _build_docx_with_hyperlink_and_ink(path: Path, *, ink_override: bool = False) -> None:
     document = (
         f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         f'<w:document xmlns:w="{W_NS}" xmlns:r="{R_NS}"><w:body>'
@@ -73,6 +151,10 @@ def _build_docx_with_hyperlink_and_ink(path: Path) -> None:
         'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
         'Target="word/document.xml"/></Relationships>'
     ).encode("utf-8")
+    ink_override_xml = (
+        '<Override PartName="/word/ink/ink1.xml" ContentType="application/inkml+xml"/>'
+        if ink_override else ""
+    )
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
@@ -80,6 +162,7 @@ def _build_docx_with_hyperlink_and_ink(path: Path) -> None:
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/word/document.xml" ContentType='
         '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        f'{ink_override_xml}'
         '</Types>'
     ).encode("utf-8")
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:

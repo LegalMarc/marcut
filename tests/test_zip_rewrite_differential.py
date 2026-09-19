@@ -223,6 +223,49 @@ def _is_expected_b1_difference(
     return _sans_hyperlinks(old_rels) == _sans_hyperlinks(new_rels)
 
 
+def _parse_content_types(data: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """``({PartName: ContentType}, {Extension: ContentType})`` for a
+    ``[Content_Types].xml`` blob, namespace-agnostic like the production
+    fix (P3-Q1)."""
+    root = ET.fromstring(data)
+    ns = root.tag.split("}")[0].strip("{") if root.tag.startswith("{") else ""
+    override_tag = f"{{{ns}}}Override" if ns else "Override"
+    default_tag = f"{{{ns}}}Default" if ns else "Default"
+    overrides = {el.get("PartName"): el.get("ContentType") for el in root.findall(override_tag)}
+    defaults = {el.get("Extension"): el.get("ContentType") for el in root.findall(default_tag)}
+    return overrides, defaults
+
+
+def _is_expected_content_types_prune_difference(
+    old_bytes: bytes, new_bytes: bytes, new_part_names: List[str],
+) -> bool:
+    """P3-Q1: ``_update_content_types``'s ``root.findall("Override")`` was
+    unqualified and so never matched a real, namespaced ``[Content_Types].xml``
+    -- pruning a removed legacy part's stale ``Override`` was a no-op on the
+    frozen pre-P1 code (and on the new code before this fix). The fix makes
+    the new side correctly prune those entries, which the old side still
+    carries dangling; that is the one difference this gate is meant to let
+    through in ``[Content_Types].xml``, and only when: ``Default`` entries
+    are untouched, every ``Override`` the new side keeps matches the old
+    side exactly (same ``ContentType``, nothing added), and every entry the
+    new side dropped names a part that is genuinely gone from the rewritten
+    package (not an unrelated content-loss regression).
+    """
+    old_overrides, old_defaults = _parse_content_types(old_bytes)
+    new_overrides, new_defaults = _parse_content_types(new_bytes)
+    if old_defaults != new_defaults:
+        return False
+    if not set(new_overrides).issubset(set(old_overrides)):
+        return False
+    if any(new_overrides[key] != old_overrides[key] for key in new_overrides):
+        return False
+    dropped = set(old_overrides) - set(new_overrides)
+    if not dropped:
+        return False
+    present = {f"/{name}" for name in new_part_names}
+    return all(name not in present for name in dropped)
+
+
 _MEDIA_PREFIXES = ("word/media/", "docProps/thumbnail")
 
 
@@ -354,6 +397,15 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
     if differing is not None:
         media = [n for n in differing if n.startswith(_MEDIA_PREFIXES)]
         rest = [n for n in differing if n not in media]
+        if "[Content_Types].xml" in rest:
+            with zipfile.ZipFile(a) as zold, zipfile.ZipFile(b) as znew:
+                ct_pruned = _is_expected_content_types_prune_difference(
+                    zold.read("[Content_Types].xml"),
+                    znew.read("[Content_Types].xml"),
+                    list(new_by_name.keys()),
+                )
+            if ct_pruned:
+                rest = [n for n in rest if n != "[Content_Types].xml"]
         if _media_differences_explained(kw, media, a, b) and (
             not rest or _is_expected_b1_difference(kw, old_rows, new_rows, a, b, rest)
         ):
@@ -405,7 +457,27 @@ def test_b1_difference_is_real_and_only_there_when_expected(tmp_path):
     assert old_error is None and new_error is None
     old_rows, new_rows = _zip_identity(a), _zip_identity(b)
     assert old_rows != new_rows
-    assert _is_expected_b1_difference(kw, old_rows, new_rows, a, b)
+
+    # P3-Q1: with the ``[Content_Types].xml`` pruning fix, this fixture's
+    # ``word/ink/ink1.xml`` Override (present in ``_CT``) is now also
+    # correctly dropped by the new code (and stays dangling on the old,
+    # frozen side) -- a second, independently-explained difference on top
+    # of the documented B1 hyperlink gap. Filter it the same way
+    # ``_assert_matches`` does before checking the B1 exception on what
+    # remains.
+    old_by_name = {row[0]: row for row in old_rows}
+    new_by_name = {row[0]: row for row in new_rows}
+    differing = sorted(n for n in old_by_name if old_by_name[n] != new_by_name.get(n))
+    if "[Content_Types].xml" in differing:
+        with zipfile.ZipFile(a) as zold, zipfile.ZipFile(b) as znew:
+            ct_pruned = _is_expected_content_types_prune_difference(
+                zold.read("[Content_Types].xml"),
+                znew.read("[Content_Types].xml"),
+                list(new_by_name.keys()),
+            )
+        assert ct_pruned, "the Content_Types diff must be exactly the ink1.xml Override prune"
+        differing = [n for n in differing if n != "[Content_Types].xml"]
+    assert _is_expected_b1_difference(kw, old_rows, new_rows, a, b, differing)
 
     with zipfile.ZipFile(b) as z:
         new_doc_rels = z.read("word/_rels/document.xml.rels")
