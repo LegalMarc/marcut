@@ -43,8 +43,18 @@ from .base import (
 )
 
 _W = NS["w"]
+_W15 = NS["w15"]
 _W16CEX = "http://schemas.microsoft.com/office/word/2018/wordml/cex"
 _W16CID = "http://schemas.microsoft.com/office/word/2016/wordml/cid"
+
+#: ``word/people.xml``'s ``w15:person``/``w15:presenceInfo`` -- a second
+#: author identity surface `_AUTHORED_QNAMES` (all ``w:`` namespace) never
+#: covered (F2, docs/design/metadata_inventory_v2.md). ``w15:presenceInfo``
+#: carries an AAD ``w15:userId``, a real cross-document identity, not just a
+#: display name -- it is removed outright rather than anonymized in place.
+_W15_PERSON_QNAME = f"{{{_W15}}}person"
+_W15_PRESENCE_QNAME = f"{{{_W15}}}presenceInfo"
+_W15_AUTHOR_ATTR = f"{{{_W15}}}author"
 
 #: The anonymized author/initials Word shows for a stripped revision.
 ANONYMOUS_AUTHOR = "Author"
@@ -184,6 +194,31 @@ def _next_durable_id(state: Dict[str, Any], original: str) -> str:
     return mapping[original]
 
 
+def _anonymize_person_element(element, state: Dict[str, Any]) -> bool:
+    """Anonymize one ``word/people.xml`` ``w15:person`` entry in place.
+
+    Keeps the author->person join consistent with the ``w:author`` rewrite
+    above: the same exempted (Marcut) author name is left completely
+    untouched here too, and every other author becomes the same
+    ``ANONYMOUS_AUTHOR`` literal every revision/comment element gets --
+    there is no per-person mapping to keep in sync since the replacement is
+    a single fixed string.
+    """
+    preserved = state.get("revisions.preserve_authors") or frozenset()
+    if element.get(_W15_AUTHOR_ATTR) in preserved:
+        return False
+    changed = False
+    if element.get(_W15_AUTHOR_ATTR) not in (None, ANONYMOUS_AUTHOR):
+        element.set(_W15_AUTHOR_ATTR, ANONYMOUS_AUTHOR)
+        changed = True
+    # w15:presenceInfo carries an AAD w15:userId -- a real identity, not a
+    # display name -- so it is dropped outright rather than anonymized.
+    for presence in list(element.findall(_W15_PRESENCE_QNAME)):
+        element.remove(presence)
+        changed = True
+    return changed
+
+
 def _anonymize_element(element, state: Dict[str, Any]) -> bool:
     changed = False
     if element.tag in _AUTHORED_QNAMES:
@@ -201,6 +236,8 @@ def _anonymize_element(element, state: Dict[str, Any]) -> bool:
             if attribute in element.attrib:
                 del element.attrib[attribute]
                 changed = True
+    elif element.tag == _W15_PERSON_QNAME:
+        changed = _anonymize_person_element(element, state)
     else:
         # dateUtc also appears on commentsExtensible entries, which are not
         # themselves authored elements.

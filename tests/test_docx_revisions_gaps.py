@@ -198,6 +198,64 @@ class TestAnonymizeBytes:
         assert out == xml
 
 
+class TestPeopleXml:
+    """F2: ``word/people.xml``'s ``w15:person``/``w15:presenceInfo`` is a
+    second author-identity surface ``_AUTHORED_QNAMES`` (all ``w:``
+    namespace) never covered -- balanced shipped the AAD ``w15:userId`` and
+    display name intact even with ``anonymize_revision_authors`` on."""
+
+    _W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+
+    def _people_xml(self, author: str = "Dana Reviewer") -> bytes:
+        return (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w15:people xmlns:w15="{self._W15}">'
+            f'<w15:person w15:author="{author}">'
+            f'<w15:presenceInfo w15:providerId="AD" w15:userId="S-1-5-21-1111-2222-3333-4444"/>'
+            f"</w15:person>"
+            f"</w15:people>"
+        ).encode()
+
+    def test_author_is_anonymized_and_presence_info_is_removed(self):
+        xml = self._people_xml()
+        out, changed = anonymize_revision_authors_bytes(xml, {})
+        assert changed
+        assert f'w15:author="{ANONYMOUS_AUTHOR}"'.encode() in out
+        assert b"Dana Reviewer" not in out
+        assert b"presenceInfo" not in out
+        assert b"S-1-5-21-1111-2222-3333-4444" not in out
+
+    def test_preserved_marcut_author_is_left_alone(self):
+        xml = self._people_xml(author="Marcut")
+        state = {"revisions.preserve_authors": frozenset({"Marcut"})}
+        out, changed = anonymize_revision_authors_bytes(xml, state)
+        assert not changed
+        assert out == xml
+        assert b"presenceInfo" in out
+
+    def test_end_to_end_through_the_zip_rewrite(self, tmp_path):
+        """``word/people.xml`` is already selected by ``_is_revision_bearing``
+        -- this proves the stream-phase ``apply`` actually reaches it."""
+        document = Document()
+        document.add_paragraph("body")
+        path = tmp_path / "people.docx"
+        document.save(str(path))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buffer, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("word/people.xml", self._people_xml())
+        path.write_bytes(buffer.getvalue())
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.anonymize_revision_authors = True
+        rewrite_docx_zip(str(path), settings)
+        with zipfile.ZipFile(path) as z:
+            data = z.read("word/people.xml")
+        assert b"Dana Reviewer" not in data
+        assert b"presenceInfo" not in data
+
+
 class TestDurableIds:
     def _comments_ids(self) -> bytes:
         return (
