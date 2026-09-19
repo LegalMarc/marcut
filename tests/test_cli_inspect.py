@@ -29,12 +29,14 @@ def kitchen_sink(tmp_path_factory) -> str:
     return str(path)
 
 
-def _run(*args: str, cwd: Path) -> subprocess.CompletedProcess:
+def _run(*args: str, cwd: Path, extra_env: dict | None = None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = SRC_PYTHON
     for name in ("MARCUT_METADATA_PRESET", "MARCUT_METADATA_ARGS",
                  "MARCUT_METADATA_SETTINGS_JSON", "MARCUT_INVENTORY_V2"):
         env.pop(name, None)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run(
         [sys.executable, "-m", "marcut.cli", *args],
         capture_output=True, text=True, cwd=str(cwd), env=env,
@@ -150,3 +152,20 @@ class TestRun:
         )
         assert result.returncode == 2
         assert "failed" in result.stderr.lower()
+
+    def test_oversized_part_exits_three_and_prints_the_warning(self, kitchen_sink, tmp_path):
+        """N6: an XML part skipped as oversized must be visible on stdout/
+        stderr (not just inside ``report["inventory"]["warnings"]``, which
+        ``marcut inspect`` never read) and the process must signal the
+        partial success distinctly from a clean 0."""
+        report_path = tmp_path / "r.json"
+        result = _run(
+            "inspect", "--in", kitchen_sink, "--report", str(report_path),
+            "--no-html", cwd=tmp_path,
+            extra_env={"MARCUT_OPC_XML_PARSE_MAX_BYTES": "16"},
+        )
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert "INVENTORY_PART_TOO_LARGE" in result.stderr
+        report = json.loads(report_path.read_text())
+        codes = {w.get("code") for w in report.get("warnings", [])}
+        assert "INVENTORY_PART_TOO_LARGE" in codes

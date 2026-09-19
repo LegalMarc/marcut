@@ -106,7 +106,12 @@ def _apply_metadata_env(args: argparse.Namespace) -> None:
 def run_inspect(args: argparse.Namespace) -> int:
     """``marcut inspect``: write a metadata report without touching the document.
 
-    Returns the process exit code: 0 on success, 2 on failure.
+    Returns the process exit code: 0 on success (every part inspected);
+    2 on failure (the report could not be built at all); 3 on a partial
+    success -- the report was written, but at least one XML part exceeded
+    ``MARCUT_OPC_XML_PARSE_MAX_BYTES`` and was skipped
+    (``INVENTORY_PART_TOO_LARGE``), so the inventory is incomplete for
+    that part.
     """
     from . import pipeline
 
@@ -139,9 +144,16 @@ def run_inspect(args: argparse.Namespace) -> int:
     identities = inventory.get("identities") or []
     if identities:
         print(f"Identities: {len(identities)}")
-    for warning in report.get("warnings") or []:
+    # N6: report["warnings"] now carries the inventory builder's own
+    # warnings too (INVENTORY_PART_TOO_LARGE, INVENTORY_OVER_BUDGET,
+    # SCRUB_ACTION_UNMATCHED, truncation warnings) -- pipeline._attach_inventory
+    # merges them in, deduplicated, so a single pass over this one list is
+    # enough; no separate read of report["inventory"]["warnings"] needed.
+    report_warnings = report.get("warnings") or []
+    for warning in report_warnings:
         print(f"  warning: {warning.get('code')}: {warning.get('message')}", file=sys.stderr)
-    return 0
+    oversized = any(w.get("code") == "INVENTORY_PART_TOO_LARGE" for w in report_warnings)
+    return 3 if oversized else 0
 
 
 def build():
@@ -186,7 +198,15 @@ def build():
     r.add_argument("--llm-detail", action="store_true", help="Show detailed LLM sub-phase timing (implies --timing)")
     _add_metadata_flags(r)
 
-    i = sp.add_parser("inspect", help="Report a DOCX file's metadata without modifying it")
+    i = sp.add_parser(
+        "inspect",
+        help="Report a DOCX file's metadata without modifying it",
+        description=(
+            "Report a DOCX file's metadata without modifying it. "
+            "Exit codes: 0 success, 2 failure, 3 partial success (an XML part "
+            "exceeded MARCUT_OPC_XML_PARSE_MAX_BYTES and was skipped)."
+        ),
+    )
     i.add_argument("--in", dest="inp", required=True)
     i.add_argument("--report", dest="report", required=True)
     i.add_argument("--no-html", action="store_true", help="Write only the JSON report.")
