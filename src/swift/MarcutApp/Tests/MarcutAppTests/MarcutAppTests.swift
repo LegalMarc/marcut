@@ -4337,6 +4337,29 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(message.contains("normalize_container"))
     }
 
+    /// F6 (review): the explorer window's dedupe/close key is derived from the
+    /// record identity (documentID, kind), not from `jsonURL` -- which is `nil`
+    /// until the store finishes a deferred decode, so windows for the same record
+    /// used to stack instead of deduping, and a post-burn close returned early with
+    /// nothing to match. Same (documentID, kind) must always produce the same URL;
+    /// a different kind for the same document, or a different document for the
+    /// same kind, must not collide.
+    func testRecordIDRepresentedURLIsStableAndDistinguishesKindAndDocument() throws {
+        let documentID = UUID()
+        let inspectID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .inspect)
+        let scrubID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .scrub)
+        let otherDocumentInspectID = MetadataInventoryStore.RecordID(documentID: UUID(), kind: .inspect)
+
+        XCTAssertEqual(inspectID.representedURL, inspectID.representedURL, "stable across calls")
+        XCTAssertEqual(inspectID.representedURL.scheme, "marcut-inventory")
+        XCTAssertTrue(inspectID.representedURL.absoluteString.contains(documentID.uuidString))
+        XCTAssertTrue(inspectID.representedURL.absoluteString.contains("inspect"))
+        XCTAssertNotEqual(inspectID.representedURL, scrubID.representedURL, "kind distinguishes the URL")
+        XCTAssertNotEqual(
+            inspectID.representedURL, otherDocumentInspectID.representedURL, "document distinguishes the URL"
+        )
+    }
+
     // MARK: - Metadata Explorer: auto-open and burn
 
     func testAutoOpenMetadataExplorerDefaultsOn() throws {
@@ -4473,28 +4496,67 @@ final class MarcutAppTests: XCTestCase {
     /// produces, so they are asserted against the source text. `#filePath` is
     /// stable under `swift test` (the package is built in place) and the helper
     /// fails loudly rather than silently passing if the directory ever moves.
+    private func stripComments(_ text: String) -> String {
+        // Comment lines are stripped: these invariants are about what the code
+        // does, and the doc comments explaining them naturally name the very
+        // things being banned.
+        text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+    }
+
+    /// The regions of `text` between paired `// MARK: Metadata Explorer entry point
+    /// begin` / `... end` comments, one per pair, in order.
+    private func explorerEntryPointRegions(in text: String) -> [String] {
+        let beginMarker = "// MARK: Metadata Explorer entry point begin"
+        let endMarker = "// MARK: Metadata Explorer entry point end"
+        var regions: [String] = []
+        var searchStart = text.startIndex
+        while let beginRange = text.range(of: beginMarker, range: searchStart ..< text.endIndex),
+              let endRange = text.range(of: endMarker, range: beginRange.upperBound ..< text.endIndex)
+        {
+            regions.append(String(text[beginRange.upperBound ..< endRange.lowerBound]))
+            searchStart = endRange.upperBound
+        }
+        return regions
+    }
+
     private func explorerSourceFiles() throws -> [(name: String, text: String)] {
         let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let explorerRoot = testsDirectory
+        let sourcesRoot = testsDirectory
             .deletingLastPathComponent()      // Tests/
             .deletingLastPathComponent()      // MarcutApp/
-            .appendingPathComponent("Sources/MarcutApp/MetadataExplorer", isDirectory: true)
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+        let explorerRoot = sourcesRoot.appendingPathComponent("MetadataExplorer", isDirectory: true)
         let enumerator = try XCTUnwrap(
             FileManager.default.enumerator(at: explorerRoot, includingPropertiesForKeys: nil),
             "MetadataExplorer sources not found at \(explorerRoot.path)"
         )
         var files: [(String, String)] = []
         for case let url as URL in enumerator where url.pathExtension == "swift" {
-            // Comment lines are stripped: these invariants are about what the code
-            // does, and the doc comments explaining them naturally name the very
-            // things being banned.
-            let code = try String(contentsOf: url, encoding: .utf8)
-                .split(separator: "\n", omittingEmptySubsequences: false)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
-                .joined(separator: "\n")
+            let code = try stripComments(String(contentsOf: url, encoding: .utf8))
             files.append((url.lastPathComponent, code))
         }
         XCTAssertGreaterThan(files.count, 8, "expected the explorer's sources, found \(files.count) file(s)")
+
+        // The explorer's entry points also live outside MetadataExplorer/: the
+        // "Explore Metadata" toolbar/list buttons in ContentView.swift and the
+        // "Explore Metadata…" menu command in MarcutApp.swift. Both files are
+        // otherwise far too large and general-purpose to scan whole (F7) -- most of
+        // their content has nothing to do with the explorer and would produce
+        // meaningless false positives/negatives on these invariants -- so only the
+        // regions marked `// MARK: Metadata Explorer entry point begin/end` are
+        // scanned.
+        for name in ["ContentView.swift", "MarcutApp.swift"] {
+            let url = sourcesRoot.appendingPathComponent(name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let regions = explorerEntryPointRegions(in: text)
+            XCTAssertGreaterThan(regions.count, 0, "expected at least one explorer entry point region in \(name)")
+            for (index, region) in regions.enumerated() {
+                files.append(("\(name) (entry point \(index + 1))", stripComments(region)))
+            }
+        }
         return files
     }
 
@@ -4522,11 +4584,20 @@ final class MarcutAppTests: XCTestCase {
     /// Every filesystem path the explorer derives from report JSON goes through
     /// `ReportPathContainment`, and the S2 explorer opens nothing with NSWorkspace
     /// (the report viewer, not the explorer, is what opens exported binaries).
+    /// F7 (review): the exact invariant is narrower than "opens nothing" -- the
+    /// explorer's Share action legitimately reveals a report file in Finder via
+    /// `NSWorkspace.shared.activateFileViewerSelecting` on a URL that already
+    /// resolved through `ReportPathContainment`/the store (`shareMetadataReportWithDisclosure`'s
+    /// `NSWorkspace.shared.activateFileViewerSelecting([url])` fallback when no
+    /// window is available to host the share picker). What must never appear is
+    /// `NSWorkspace.shared.open`, which launches/executes the target rather than
+    /// merely revealing it in Finder.
     func testExplorerDerivesNoUncheckedPathsAndOpensNothing() throws {
         // Security/ is the containment and burn implementation itself: it is the one
         // place allowed to compose a path, which is the whole point of extracting it.
         let callers = try explorerSourceFiles()
             .filter { $0.name != "ReportPathContainment.swift" && $0.name != "ReportBurner.swift" }
+        var sawActivateFileViewerSelecting = false
         for file in callers {
             XCTAssertFalse(
                 file.text.contains("appendingPathComponent"),
@@ -4534,9 +4605,17 @@ final class MarcutAppTests: XCTestCase {
             )
             XCTAssertFalse(
                 file.text.contains("NSWorkspace.shared.open"),
-                "\(file.name) opens a file with NSWorkspace; S2 does not open report-directory contents"
+                "\(file.name) launches a file with NSWorkspace.shared.open; the explorer may only reveal a "
+                    + "containment-checked report file with activateFileViewerSelecting, never open/execute it"
             )
+            if file.text.contains("NSWorkspace.shared.activateFileViewerSelecting") {
+                sawActivateFileViewerSelecting = true
+            }
         }
+        XCTAssertTrue(
+            sawActivateFileViewerSelecting,
+            "expected the explorer's Share fallback to reveal a report file via activateFileViewerSelecting"
+        )
     }
 }
 

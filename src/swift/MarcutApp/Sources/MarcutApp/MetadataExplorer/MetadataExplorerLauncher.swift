@@ -210,7 +210,7 @@ extension DocumentRedactionViewModel {
             item.scrubReportOutputURL = nil
             item.scrubReportHTMLOutputURL = nil
         }
-        LifecycleUtils.closeMetadataExplorerWindow(jsonURL: record.jsonURL)
+        LifecycleUtils.closeMetadataExplorerWindow(documentID: item.id, kind: kind)
         updateState()
         return true
     }
