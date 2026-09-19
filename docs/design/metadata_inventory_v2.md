@@ -1,8 +1,9 @@
 # Metadata inventory v2
 
 Status: **Phases P1, S1, P2, S2 and S3 implemented; the S2 review (F1-F9, O1,
-O2, O4) and its re-review (N1-N6) are closed** -- every finding fixed with its own test, see the S2 sections below
-for what changed. P1: the OPC package layer
+O2, O4), its re-review (N1-N6) and the S3 review (F1-F10, N4 residual) are
+closed** -- every finding fixed with its own test, see the S2 and S3 sections
+below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 71
 `MetadataCleaningSettings` fields, the plan/stream restructure of
@@ -574,6 +575,95 @@ generation key; the views place marks and nothing else.
   `content_leakage` (P7 does), so the section renders an empty state that states
   what will be checked rather than reading as "this document is clean".
 
+## S3 review closure (2026-09-19)
+
+Every finding from the S3 code review fixed, each with its own test:
+
+- **F1** the Before/After snapshot picker was observation-only: Identities,
+  Locations and Content Leakage kept showing an entry that only ever existed
+  through a `removed` (or not-yet-`introduced`) observation even after
+  switching to After -- a removed author still showed linked to `core.xml`.
+  `IdentityLinker.build` and `InventoryFilter.locations`/`contentLeaks` now
+  take the current snapshot: an identity or location backed only by an
+  out-of-snapshot observation, or a content leak whose own `action` says the
+  same, is dropped in the snapshot that does not contain it (join through
+  `identity_refs`/`location_refs`; a content leak carries its own `action`
+  directly). `TimelineAnalyzer.build` keeps running every anomaly rule over
+  the whole timeline regardless of snapshot -- filtering the rules' input
+  would invent or hide anomalies that do not exist -- but now marks an
+  anomaly whose every cited event is backed solely by out-of-snapshot
+  observations (`Anomaly.isOutOfSnapshot`), surfaced as a small badge in
+  `TimelineSectionView`. Correlation IDs are left unfiltered: the frozen
+  contract has no `correlation_refs` join from an observation to a
+  correlation id, so there is no data path to scope them to a snapshot --
+  the same limitation the "deferred cross-document comparison" deviation
+  above already lives with.
+- **F2** `IdentityLinker.Graph.parts(forIdentity:)`/`identityIDs(forPart:)`
+  were an O(links) scan each, called once per link while
+  `IdentitiesSectionView` drew the bipartite diagram -- an O(links²) cost
+  paid on every hover. Both are now O(1) dictionary reads
+  (`partsByIdentity`/`identitiesByPart`) precomputed once in `build`.
+- **F3** `IdentitiesSectionView`/`LocationsSectionView`/
+  `CorrelationSectionView`/`ContentLeakageSectionView` each sorted their
+  table's rows inline in `body` on every SwiftUI render. All four now go
+  through a dedicated (derivedKey, sortOrder) memoized cache on
+  `MetadataExplorerViewModel` (`sortedIdentityNodes`/`sortedLocations`/
+  `sortedCorrelationIDs`/`sortedContentLeaks`), the same pattern
+  `sortedObservations`/`sortedResiduals` already use;
+  `filteredTimelinePoints`/`filteredUnplacedTimelineEvents` are computed once
+  per `recomputeIfNeeded()` cycle instead of re-filtering the whole timeline
+  by the search box on every access.
+- **F4** `pipeline._perform_forensic_analysis` writes no `code` today (see
+  the deviation above), and the merge's old id formula (`[code] +
+  eventIDs`, `eventIDs` always `[]` for a Python finding) collapsed every
+  codeless finding onto the literal `"FORENSIC_FINDING"` id, so only one
+  such finding ever rendered, with a blank title (the old title fallback was
+  `finding.code`, itself empty). `TimelineAnalyzer.Anomaly.id` is now a
+  stored field instead of computed from `code`/`eventIDs`: the real code
+  when present, else the finding's position plus a hash of its detail text.
+  A blank title falls back to the finding's own detail text before the code
+  label.
+- **F5** `IdentityLinker.Node.isUnlinked` read `parts.isEmpty`, but `parts`
+  drops observations the contract left partless, so an identity linked only
+  through a partless observation badged "no observation" in the diagram
+  while a real link (through the `""` source group) was drawn for it. It now
+  reads `observationIDs.isEmpty`.
+- **F6** `MetadataExplorerViewModel.softwareFactCount` omitted `confidence`
+  and `evidence`, both of which `SoftwareSectionView` renders (`confidence`
+  as a `softwareFacts` row, `evidence` as its own block when non-empty, like
+  `mcIgnorable`/`xmlDeclarations`). A fingerprint whose only fact was one of
+  those two counted 0, so the sidebar badge and the "No software
+  fingerprint" empty state (gated on `count > 0`) disagreed with the section
+  actually rendering content.
+- **F7** `makeSectionCounts` used unfiltered inventory totals for
+  identities/timeline/locations/correlation/leaks while the section bodies
+  render the filtered lists. It now takes the already snapshot- and
+  search-filtered counts, computed after those caches exist in
+  `recomputeIfNeeded()`.
+- **F8** `hoveredPointID` was `@State` on the whole `TimelineSectionView`, so
+  `onContinuousHover` firing on every mouse move over the plot re-evaluated
+  the section's entire `body` -- recomputing the anomaly list and the
+  "Could not place on axis" table on every pixel of movement, though neither
+  reads it. The chart, its hover handling and its popover are split into a
+  private `TimelineChartView` child that owns the hover state alone.
+- **F9** `IdentityLinker.heuristicLinks` was O(usernames x emails) with a
+  per-pair local-part derivation and lowercase; it now builds one
+  local-part-to-emails dictionary once.
+- **F10** the user guide said timeline points are "sized by" how many
+  identical events were folded together; they are annotated with an ×N
+  label above the mark, not sized.
+- **N4 residual** the entry-point marker-region invariant's host-file list
+  (`explorerEntryPointHostFiles` in `MarcutAppTests.swift`) is itself a
+  hand-maintained list of the files outside `MetadataExplorer/` that may
+  host an entry point, with nothing checking that the list is exhaustive. A
+  new test (`testExplorerEntryPointHostFileListIsExhaustive`) greps every
+  other Swift source under `Sources/MarcutApp` for the same two entry-point
+  tokens (`openMetadataExplorer`/`MetadataExplorerLauncher`) and fails if a
+  hit lands in a file not already on the list, rather than deriving the list
+  itself (which would require the test and the production list to share one
+  source of truth) -- an unlisted host is now a loud test failure instead of
+  a silent gap.
+
 ## S2 re-review closure (2026-09-19)
 
 Six leftovers from the second S2 review, each with its own test:
@@ -639,7 +729,8 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-263 tests, 4 skipped, 0 failures as of the S2 review closure (2026-09-19).
+309 tests, 4 skipped, 0 failures as of the S3 review closure (2026-09-19),
+up from 296 at S3 landing.
 
 The `Metadata inventory v2` section of `MarcutAppTests.swift` decodes both
 committed fixtures whole (`Tests/MarcutAppTests/Fixtures/`, generated by
@@ -657,3 +748,15 @@ filter, view-model transitions and reveals, the Overview derivation, the
 for a known and an unknown key, the auto-open default, the burn's eviction of
 the store record and the row's headers, and the four security invariants read
 off the explorer's own sources.
+
+The S3 review closure adds: snapshot scoping for identities/timeline/
+locations/content-leakage (a removed-only identity/location/leak present in
+Before and absent in After, an out-of-snapshot anomaly flag), O(1) identity
+graph lookups and heuristic-link matching at scale, memoized sorts for all
+four insight-section tables and the timeline's search-filtered points, a
+unique id/title per codeless forensic finding, `isUnlinked` reading
+`observationIDs`, `softwareFactCount` including `confidence`/`evidence`,
+section counts following the filter, the timeline hover state's isolation
+into `TimelineChartView` (asserted by reading the source, since this suite
+hosts no live SwiftUI hierarchy to hover over), and the entry-point
+host-file list's own exhaustiveness check.
