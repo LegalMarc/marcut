@@ -1119,10 +1119,48 @@ struct MetadataInventoryBridgeResult {
     let inventory: MetadataInventory?
     let jsonPath: String?
     let htmlPath: String?
-    /// The report exactly as Python serialized it. `scrub_metadata_only` returns
-    /// its report without writing a file, so the caller writes these bytes
-    /// verbatim rather than re-encoding a lossy dictionary round-trip.
+    /// The report exactly as Python serialized it, when this result is holding
+    /// onto it. `scrub_metadata_only` returns its report without writing a
+    /// file, so the caller writes these bytes verbatim rather than re-encoding
+    /// a lossy dictionary round-trip -- that is the one case a caller actually
+    /// needs the bytes themselves (`jsonPath == nil`). The inspect path
+    /// (`jsonPath != nil`, Python already wrote the file) only ever reads
+    /// `rawJSONByteCount`, so a payload deferred past
+    /// `PythonKitRunner.inlineInventoryDecodeLimit` on that path leaves this
+    /// `nil` rather than holding a second multi-megabyte copy in memory for no
+    /// reader (F7).
     let rawJSON: Data?
+    /// The byte length of what Python serialized, populated whenever `rawJSON`
+    /// would have been (regardless of whether `rawJSON` itself was kept) --
+    /// the field every caller that only needs a size (`MetadataInventoryStore`
+    /// registration's `jsonByteCount`) should read instead of `rawJSON?.count`.
+    let rawJSONByteCount: Int?
+
+    /// Explicit rather than the synthesized memberwise init, so `rawJSONByteCount` (added
+    /// after every other field, F6/F7) can default to `nil` for existing call sites -- a
+    /// stored property's own `= nil` default would instead drop the parameter from the
+    /// memberwise init entirely, making it unsettable.
+    init(
+        success: Bool,
+        error: String?,
+        summary: LegacySummary?,
+        inventoryVersion: Int?,
+        inventory: MetadataInventory?,
+        jsonPath: String?,
+        htmlPath: String?,
+        rawJSON: Data?,
+        rawJSONByteCount: Int? = nil
+    ) {
+        self.success = success
+        self.error = error
+        self.summary = summary
+        self.inventoryVersion = inventoryVersion
+        self.inventory = inventory
+        self.jsonPath = jsonPath
+        self.htmlPath = htmlPath
+        self.rawJSON = rawJSON
+        self.rawJSONByteCount = rawJSONByteCount
+    }
 
     static func failure(_ message: String?) -> MetadataInventoryBridgeResult {
         MetadataInventoryBridgeResult(
@@ -1133,8 +1171,98 @@ struct MetadataInventoryBridgeResult {
             inventory: nil,
             jsonPath: nil,
             htmlPath: nil,
-            rawJSON: nil
+            rawJSON: nil,
+            rawJSONByteCount: nil
         )
+    }
+
+    /// Decodes a report JSON string into a `MetadataInventoryBridgeResult` (F6).
+    /// Extracted from what was `PythonKitRunner.decodeMetadataPayload` -- a
+    /// free function of its inputs, so it can be unit-tested directly rather
+    /// than only indirectly through a live Python worker/GIL. A decode failure
+    /// is `log`ged (`PK_INVENTORY_DECODE_FAILED`) and degrades to
+    /// `inventory == nil`; `success` is passed through untouched, so the HTML
+    /// report path stays unaffected (plan risk R3).
+    ///
+    /// A payload over `inlineDecodeLimit` bytes skips the inline decode
+    /// (`inventory == nil`) and is left for `MetadataInventoryStore` to load
+    /// lazily off the main actor (plan risk R8). In that branch, `rawJSON`
+    /// itself is kept only when `jsonPath == nil` (the scrub path -- Python
+    /// wrote no file, so the caller needs these exact bytes to write the
+    /// report itself); the inspect path (`jsonPath != nil`) already has a file
+    /// on disk and only ever reads a byte count, so it is not handed a second,
+    /// otherwise-unread multi-megabyte copy (F7). `rawJSONByteCount` carries
+    /// the length either way.
+    static func decodingMetadataPayload(
+        jsonString: String,
+        success: Bool,
+        error: String?,
+        jsonPath: String?,
+        htmlPath: String?,
+        context: String,
+        inlineDecodeLimit: Int,
+        log: (String) -> Void = { _ in }
+    ) -> MetadataInventoryBridgeResult {
+        guard let data = jsonString.data(using: .utf8), !data.isEmpty else {
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: nil,
+                rawJSONByteCount: nil
+            )
+        }
+
+        if data.count > inlineDecodeLimit {
+            log("PK_INVENTORY_DECODE_DEFERRED: \(context) bytes=\(data.count)")
+            // A minimal decoder: only the two header keys, never the whole
+            // payload -- decoding the full body here would materialize the
+            // very inventory this branch exists to skip.
+            let header = try? JSONDecoder().decode(DeferredReportHeader.self, from: data)
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: header?.summary,
+                inventoryVersion: header?.inventoryVersion,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: jsonPath == nil ? data : nil,
+                rawJSONByteCount: data.count
+            )
+        }
+
+        do {
+            let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: payload.summary,
+                inventoryVersion: payload.inventoryVersion,
+                inventory: payload.inventory,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: data,
+                rawJSONByteCount: data.count
+            )
+        } catch let decodeError {
+            log("PK_INVENTORY_DECODE_FAILED: \(context) \(decodeError)")
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: data,
+                rawJSONByteCount: data.count
+            )
+        }
     }
 }
 
@@ -2012,8 +2140,10 @@ public final class PythonKitRunner {
 
     /// Decodes a report JSON string into the bridge result, off the Python
     /// worker's GIL/watchdog closure (the closure only marshals the string out).
-    /// A decode failure is logged and degrades to `inventory == nil`: the HTML
-    /// report path still works, so the run stays a success (plan risk R3).
+    /// Thin wrapper around `MetadataInventoryBridgeResult.decodingMetadataPayload`
+    /// (F6), which is the piece actually doing the work -- extracted onto the
+    /// result type itself so it can be unit-tested without a live Python
+    /// worker/GIL.
     private func decodeMetadataPayload(
         jsonString: String,
         success: Bool,
@@ -2022,61 +2152,16 @@ public final class PythonKitRunner {
         htmlPath: String?,
         context: String
     ) -> MetadataInventoryBridgeResult {
-        guard let data = jsonString.data(using: .utf8), !data.isEmpty else {
-            return MetadataInventoryBridgeResult(
-                success: success,
-                error: error,
-                summary: nil,
-                inventoryVersion: nil,
-                inventory: nil,
-                jsonPath: jsonPath,
-                htmlPath: htmlPath,
-                rawJSON: nil
-            )
-        }
-
-        if data.count > Self.inlineInventoryDecodeLimit {
-            logger("PK_INVENTORY_DECODE_DEFERRED: \(context) bytes=\(data.count)")
-            // Only the header keys -- decoding the whole payload here would
-            // materialize the very inventory this branch exists to skip.
-            let header = try? JSONDecoder().decode(DeferredReportHeader.self, from: data)
-            return MetadataInventoryBridgeResult(
-                success: success,
-                error: error,
-                summary: header?.summary,
-                inventoryVersion: header?.inventoryVersion,
-                inventory: nil,
-                jsonPath: jsonPath,
-                htmlPath: htmlPath,
-                rawJSON: data
-            )
-        }
-
-        do {
-            let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
-            return MetadataInventoryBridgeResult(
-                success: success,
-                error: error,
-                summary: payload.summary,
-                inventoryVersion: payload.inventoryVersion,
-                inventory: payload.inventory,
-                jsonPath: jsonPath,
-                htmlPath: htmlPath,
-                rawJSON: data
-            )
-        } catch let decodeError {
-            logger("PK_INVENTORY_DECODE_FAILED: \(context) \(decodeError)")
-            return MetadataInventoryBridgeResult(
-                success: success,
-                error: error,
-                summary: nil,
-                inventoryVersion: nil,
-                inventory: nil,
-                jsonPath: jsonPath,
-                htmlPath: htmlPath,
-                rawJSON: data
-            )
-        }
+        MetadataInventoryBridgeResult.decodingMetadataPayload(
+            jsonString: jsonString,
+            success: success,
+            error: error,
+            jsonPath: jsonPath,
+            htmlPath: htmlPath,
+            context: context,
+            inlineDecodeLimit: Self.inlineInventoryDecodeLimit,
+            log: logger
+        )
     }
 
     /// Scrub metadata only - no rules or LLM redaction
@@ -2137,7 +2222,12 @@ public final class PythonKitRunner {
                     let pyReport = rawResult[2]
                     if Bool(Python.isinstance(pyReport, Python.dict)) == true {
                         let json = try Python.attemptImport("json")
-                        jsonString = String(json.dumps(pyReport)) ?? ""
+                        // Human-readable and key-ordered on disk (F8), matching Python's own
+                        // `report.write_json_file` (`json.dumps(data, indent=2, sort_keys=True)`)
+                        // rather than the compact, insertion-ordered default -- this is the
+                        // `scrub_metadata_only` path, whose bytes the Swift side writes verbatim
+                        // to the scrub-report file (`ProcessRunner.scrubDocumentMetadataOnly`).
+                        jsonString = String(json.dumps(pyReport, indent: 2, sort_keys: true)) ?? ""
                     }
                     return (success, errorMsg.isEmpty ? nil : errorMsg, jsonString)
                 }
@@ -2232,7 +2322,14 @@ public final class PythonKitRunner {
                         let pyReport = rawResult[2]
                         if Bool(Python.isinstance(pyReport, Python.dict)) == true {
                             let json = try Python.attemptImport("json")
-                            jsonString = String(json.dumps(pyReport)) ?? ""
+                            // Human-readable and key-ordered (F8), matching Python's own
+                            // `report.write_json_file` (`json.dumps(data, indent=2,
+                            // sort_keys=True)`) -- `metadata_report_only` already wrote the
+                            // on-disk report itself at `report_path` with that same formatting,
+                            // so this keeps the in-memory copy `decodeMetadataPayload` works
+                            // from consistent with it rather than a second, differently-shaped
+                            // serialization of the same dict.
+                            jsonString = String(json.dumps(pyReport, indent: 2, sort_keys: true)) ?? ""
                         }
                         return (
                             success,
@@ -2272,17 +2369,6 @@ public final class PythonKitRunner {
 
         return result
     }
-
-    /// Pre-S1 name for `inspectMetadataAsync`. One-release forwarding shim
-    /// (`docs/plans/2026-09-10-metadata-inventory-v2.md`, S1).
-    @available(*, deprecated, renamed: "inspectMetadataAsync(inputPath:reportPath:)")
-    func metadataReportOnlyAsync(
-        inputPath: String,
-        reportPath: String
-    ) async throws -> MetadataInventoryBridgeResult {
-        try await inspectMetadataAsync(inputPath: inputPath, reportPath: reportPath)
-    }
-
 
     /// Generate HTML for an existing scrub/metadata JSON report
     func generateScrubHTML(from jsonPath: String) async -> String? {
