@@ -450,6 +450,20 @@ def _media_format(name: str) -> Optional[str]:
     return ext.lower() if ext and ext != name else None
 
 
+def _warn_oversized_parts(pkg: OpcPackage, warn) -> None:
+    """N2: every part ``xml_of`` refused to decompress and parse because it
+    exceeds ``MARCUT_OPC_XML_PARSE_MAX_BYTES`` is unsupported for every
+    probe that would otherwise have inspected it -- a probe never sees an
+    exception, only ``None``, so this is the one place that condition is
+    surfaced to a reader instead of silently reading as "nothing found"."""
+    for name in pkg.oversized_xml_parts:
+        warn(
+            "INVENTORY_PART_TOO_LARGE",
+            f"'{name}' exceeds the XML parse size limit and was not inspected.",
+            name,
+        )
+
+
 def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
     """What the package says about the software that wrote it."""
     fingerprint = SoftwareFingerprint()
@@ -484,6 +498,14 @@ def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
     # parsed is reused for free via ``cached_xml_of``; anything else gets
     # one bounded raw read and a regex scan instead of a DOM build, and
     # that same read (not a second one) also supplies the declaration.
+    #
+    # N2: even the "cheap" path used to call ``read_part`` -- which always
+    # fully decompresses an entry via ``ZipFile.read`` -- just to slice the
+    # first 4096/120 bytes off the result. A small compressed part can
+    # inflate to hundreds of megabytes (a 162 KB docx blew up to ~492 MB
+    # RSS); ``read_head`` streams through ``ZipFile.open`` and stops as
+    # soon as it has the bounded prefix this scan actually needs, in both
+    # branches below, so the whole part is never materialized.
     mc_ignorable: Dict[str, str] = {}
     declarations: Dict[str, str] = {}
     for part in pkg.parts.values():
@@ -497,12 +519,12 @@ def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
                 mc_ignorable[part.name] = ignorable
             if wants_declaration:
                 try:
-                    declarations[part.name] = _xml_declaration_head(pkg.read_part(part.name)[:120])
+                    declarations[part.name] = _xml_declaration_head(pkg.read_head(part.name, 120))
                 except Exception:
                     pass
             continue
         try:
-            head = pkg.read_part(part.name)[:4096]
+            head = pkg.read_head(part.name, 4096)
         except Exception:
             continue
         match = _MC_IGNORABLE_RE.search(head)
@@ -656,6 +678,7 @@ def build_inventory(
         before_findings = _inspect_all(pre_pkg, registry, ctx)
         package_pre = _package_side(pre_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
         fingerprint = _software_fingerprint(pre_pkg)
+        _warn_oversized_parts(pre_pkg, warn)
 
         post_pkg = None
         after_findings: Dict[str, List[ProbeFinding]] = {}
@@ -667,6 +690,7 @@ def build_inventory(
                 after_findings = _inspect_all(post_pkg, registry, ctx)
                 package_post = _package_side(post_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
                 diff = diff_packages(pre_pkg, post_pkg)
+                _warn_oversized_parts(post_pkg, warn)
 
             observations = _build_observations(
                 registry=registry,
@@ -931,24 +955,46 @@ def _inventory_bytes(inventory: MetadataInventory) -> int:
 
 
 def _cheap_size_estimate(inventory: MetadataInventory) -> int:
-    """A fast, conservative lower-bound estimate of the inventory's
-    serialized size (F12): counts of the collections that dominate a large
-    inventory, times a generous per-item byte guess, with no
-    ``model_dump``/``json.dumps`` pass. Used only to skip that expensive
+    """A fast estimate of the inventory's serialized size (F12/N1), without
+    a ``model_dump``/``json.dumps`` pass. Used only to skip that expensive
     full serialization in the common case where the inventory is obviously
     nowhere near the byte budget.
+
+    N1: a fixed per-item guess (400 bytes/observation) is not conservative
+    when an observation's actual content dwarfs that guess -- 20 samples of
+    20 KB each is 400 KB, a thousand times the guess, so a 10 MB inventory
+    could ship against a 4 MB budget with no shrink and no warning. This
+    sums the ``len()`` of every string an observation actually carries
+    (before/after/samples/evidence/explanation) plus a fixed per-item
+    overhead for the surrounding JSON structure (keys, punctuation, the
+    other scalar fields), so the estimate tracks real content size instead
+    of a guess that ignores it. It still undercounts JSON string escaping
+    and Unicode encoding, which is why the caller doubles it before
+    comparing against the budget.
     """
+    def _len(value: Any) -> int:
+        return len(value) if isinstance(value, str) else len(str(value)) if value is not None else 0
+
+    total = 0
+    for obs in inventory.observations:
+        total += _len(obs.before) + _len(obs.after) + _len(obs.explanation)
+        for sample in obs.samples:
+            total += _len(sample)
+        for item in obs.evidence:
+            total += _len(item)
+        total += 200  # per-item structural overhead: id, keys, enums, refs
+
     parts = 0
     for side in (inventory.package.pre, inventory.package.post):
         if side is not None:
             parts += len(side.parts)
-    return (
-        len(inventory.observations) * 400
-        + parts * 150
+    total += (
+        parts * 150
         + len(inventory.timeline) * 150
         + len(inventory.identities) * 150
         + len(inventory.locations) * 150
     )
+    return total
 
 
 def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:

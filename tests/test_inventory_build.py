@@ -23,7 +23,20 @@ from marcut.docx_pkg.inventory import (
 from marcut.docx_pkg.probes.base import Action as ProbeAction
 from marcut.docx_pkg.probes.base import ProbeFinding
 from marcut.docx_pkg.settings import MetadataCleaningSettings
-from marcut.inventory_schema import Action, InventoryMode, MetadataInventory, Severity
+from marcut.inventory_schema import (
+    Action,
+    Category,
+    DocumentInfo,
+    FileRef,
+    InventoryMode,
+    Locator,
+    LocatorKind,
+    MetadataInventory,
+    Observation,
+    PackageInventory,
+    PackageSide,
+    Severity,
+)
 
 from tests.docx_io_golden import fixtures as fx
 
@@ -487,6 +500,121 @@ class TestFindingDisambiguation:
         keyed = _disambiguated_keys(findings, "container.comments_visible")
         assert len(keyed) == 2
         assert {f.before for f in keyed.values()} == {"first", "second"}
+
+
+class TestCheapSizeEstimate:
+    def test_large_samples_trigger_shrink_and_over_budget_warning(self):
+        """N1: the old fixed-per-item guess (400 bytes/observation) ignored
+        actual sample content, so an inventory dominated by large samples
+        (20 samples x 20 KB each = ~400 KB per observation) could sail past
+        the "nowhere near the budget" fast-path check and ship unshrunk
+        against the default 4 MB budget. With the true-content estimate,
+        ~11 such observations (~4.4 MB of sample text alone) must trigger
+        the drop steps instead of the fast path silently skipping them.
+        """
+        from marcut.docx_pkg.inventory import _apply_byte_budget
+
+        big_sample = "x" * 20_000
+        observations = [
+            Observation(
+                id=f"obs_{i:06d}",
+                probe_id="story.hidden_text",
+                surface="Hidden text",
+                category=Category.CONTENT_LEAKAGE,
+                severity=Severity.HIGH,
+                part="word/document.xml",
+                locator=Locator(kind=LocatorKind.XPATH, value=f"//w:t[{i}]"),
+                before="hidden",
+                samples=[big_sample] * 20,
+                action=Action.REPORT_ONLY,
+            )
+            for i in range(11)
+        ]
+        inventory = MetadataInventory(
+            mode=InventoryMode.INSPECT,
+            document=DocumentInfo(
+                input=FileRef(file_name="doc.docx", sha256="0" * 64),
+                generated_at="2026-01-01T00:00:00+00:00",
+            ),
+            observations=observations,
+            package=PackageInventory(pre=PackageSide()),
+        )
+        budgets = Budgets()
+        assert budgets.max_bytes == 4 * 1024 * 1024
+
+        _apply_byte_budget(inventory, budgets)
+
+        codes = [w["code"] for w in inventory.warnings]
+        # The old fixed-per-item estimate (~400 bytes/observation, ~4.4 KB
+        # total for 11) would have satisfied "estimate * 2 <= budget" and
+        # skipped every drop step. The content-based estimate correctly
+        # sees ~4.4 MB of sample text and forces the real shrink pass.
+        assert "INVENTORY_BUDGET_DROPPED_LOW_SEVERITY_SAMPLES" in codes or (
+            "INVENTORY_BUDGET_DROPPED_SAMPLES" in codes
+        )
+        assert all(obs.samples == [] for obs in inventory.observations)
+
+    def test_still_over_budget_when_samples_alone_exceed_it(self):
+        """N1: with the byte budget itself made small enough that even the
+        stripped-down observations do not fit, the terminal
+        ``INVENTORY_OVER_BUDGET`` warning must still fire (F13's guarantee
+        holds under the corrected estimate too).
+        """
+        from marcut.docx_pkg.inventory import _apply_byte_budget
+
+        big_sample = "x" * 20_000
+        observations = [
+            Observation(
+                id=f"obs_{i:06d}",
+                probe_id="story.hidden_text",
+                surface="Hidden text",
+                category=Category.CONTENT_LEAKAGE,
+                severity=Severity.HIGH,
+                part="word/document.xml",
+                locator=Locator(kind=LocatorKind.XPATH, value=f"//w:t[{i}]"),
+                before="hidden",
+                samples=[big_sample] * 20,
+                action=Action.REPORT_ONLY,
+            )
+            for i in range(11)
+        ]
+        inventory = MetadataInventory(
+            mode=InventoryMode.INSPECT,
+            document=DocumentInfo(
+                input=FileRef(file_name="doc.docx", sha256="0" * 64),
+                generated_at="2026-01-01T00:00:00+00:00",
+            ),
+            observations=observations,
+            package=PackageInventory(pre=PackageSide()),
+        )
+        budgets = Budgets()
+        budgets.max_bytes = 1
+
+        _apply_byte_budget(inventory, budgets)
+
+        codes = [w["code"] for w in inventory.warnings]
+        assert "INVENTORY_OVER_BUDGET" in codes
+
+
+class TestOversizedXmlParts:
+    def test_part_over_parse_cap_warns_instead_of_silently_skipping(self, kitchen_sink, monkeypatch):
+        """N2: a part ``xml_of`` refuses to decompress and parse because it
+        exceeds ``MARCUT_OPC_XML_PARSE_MAX_BYTES`` must surface as an
+        ``INVENTORY_PART_TOO_LARGE`` warning rather than reading, to every
+        probe that touches it, as if the part held nothing at all -- and
+        the build must still complete instead of raising.
+        """
+        monkeypatch.setenv("MARCUT_OPC_XML_PARSE_MAX_BYTES", "10")
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        codes = [w["code"] for w in inventory.warnings]
+        assert "INVENTORY_PART_TOO_LARGE" in codes
+        details = [w.get("details") for w in inventory.warnings if w["code"] == "INVENTORY_PART_TOO_LARGE"]
+        assert "word/document.xml" in details
+
+    def test_part_within_parse_cap_is_not_flagged(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        codes = [w["code"] for w in inventory.warnings]
+        assert "INVENTORY_PART_TOO_LARGE" not in codes
 
 
 class TestTerminalOverBudgetWarning:
