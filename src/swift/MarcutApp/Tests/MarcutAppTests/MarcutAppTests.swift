@@ -5398,6 +5398,28 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
     }
 
+    /// F6: `softwareFactCount` omitted `confidence` and `evidence`, both of which
+    /// `SoftwareSectionView` renders (`confidence` as a `softwareFacts` row,
+    /// `evidence` as its own block, like `mcIgnorable`/`xmlDeclarations`, when
+    /// non-empty). A fingerprint whose only fact was one of those two used to
+    /// count 0, so the sidebar badge and the "No software fingerprint" empty
+    /// state (gated on `count > 0`) disagreed with the section actually
+    /// rendering content.
+    func testSoftwareFactCountIncludesConfidenceAndEvidence() throws {
+        let confidenceOnly = try makeInventoryJSON(softwareFingerprint: ["confidence": "high"])
+        XCTAssertEqual(MetadataExplorerViewModel.softwareFactCount(confidenceOnly.softwareFingerprint), 1)
+
+        let evidenceOnly = try makeInventoryJSON(softwareFingerprint: ["evidence": ["compat14 namespace present"]])
+        XCTAssertEqual(MetadataExplorerViewModel.softwareFactCount(evidenceOnly.softwareFingerprint), 1)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(evidenceOnly)
+        XCTAssertEqual(
+            viewModel.count(for: .software), 1,
+            "the sidebar badge must agree with the section actually having something to show"
+        )
+    }
+
     func testExplorerCorrelationAndContentLeakageModels() throws {
         let inventory = try makeInventoryJSON(
             correlationIDs: [

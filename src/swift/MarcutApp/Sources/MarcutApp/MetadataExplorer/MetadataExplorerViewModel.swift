@@ -835,10 +835,20 @@ final class MetadataExplorerViewModel: ObservableObject {
     }
 
     /// How many software-fingerprint facts the inventory actually carries.
+    ///
+    /// F6: must count exactly what `SoftwareSectionView`/`softwareFacts` render,
+    /// or the sidebar badge and the "No software fingerprint" empty state (gated
+    /// on this count being `> 0`) can disagree with the section body. The old
+    /// count omitted `confidence` (rendered as a row in `softwareFacts`) and
+    /// `evidence` (rendered as its own block, like `mcIgnorable`/
+    /// `xmlDeclarations`, when non-empty) -- a document whose only fact was one of
+    /// those two showed the section's content while badging 0 and claiming "No
+    /// software fingerprint" in the sidebar.
     static func softwareFactCount(_ fingerprint: InventorySoftwareFingerprint) -> Int {
         let scalars: [String?] = [
             fingerprint.application, fingerprint.appVersion, fingerprint.compatMode,
             fingerprint.themeFamily, fingerprint.osGuess, fingerprint.producerGuess,
+            fingerprint.confidence,
             fingerprint.latentStylesCount.map(String.init),
             fingerprint.fontTableSize.map(String.init),
             fingerprint.embeddedFonts.map(String.init),
@@ -847,6 +857,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             + fingerprint.zipProducer.count
             + (fingerprint.mcIgnorable.isEmpty ? 0 : 1)
             + (fingerprint.xmlDeclarations.isEmpty ? 0 : 1)
+            + (fingerprint.evidence.isEmpty ? 0 : 1)
     }
 
     /// F7: every count here follows the current filter/snapshot, matching what
