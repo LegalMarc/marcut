@@ -142,14 +142,22 @@ class DocxMap:
     def load_accepting_revisions(path: str, debug: bool = False) -> "DocxMap":
         from ..docx_revisions import accept_revisions_in_docx_bytes
 
-        docx_bytes, changed = accept_revisions_in_docx_bytes(path, debug=debug)
+        # Q2 (docs/design/metadata_inventory_v2.md): collected here, before
+        # ``dm`` exists, then attached to it below -- ``dm.warnings`` is
+        # where every later reader (the scrub report, the audit report)
+        # already looks.
+        load_warnings: List[Dict[str, Any]] = []
+        docx_bytes, changed = accept_revisions_in_docx_bytes(path, debug=debug, warnings=load_warnings)
         if not changed or docx_bytes is None:
-            return DocxMap.load(path)
+            dm = DocxMap.load(path)
+            dm.warnings.extend(load_warnings)
+            return dm
         dm = DocxMap(Document(BytesIO(docx_bytes)))
         # The revision-accepted bytes are an in-memory derivative, but the
         # entries still came from ``path``, so its central directory is the
         # right source for restore mode.
         dm._source_zip_infos = snapshot_entry_metadata(path)
+        dm.warnings.extend(load_warnings)
         return dm
 
     def save(self, path: str):

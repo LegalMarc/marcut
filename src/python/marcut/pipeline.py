@@ -1867,7 +1867,9 @@ def _finalize_and_write(
         redaction_changes_created = bool(replacements)
         if metadata_settings.clean_track_changes and not redaction_changes_created:
             try:
-                cleaned_bytes, changed = accept_revisions_in_docx_bytes(output_temp_path, debug=debug)
+                cleaned_bytes, changed = accept_revisions_in_docx_bytes(
+                    output_temp_path, debug=debug, warnings=warnings
+                )
                 if changed and cleaned_bytes:
                     with open(output_temp_path, "wb") as fh:
                         fh.write(cleaned_bytes)

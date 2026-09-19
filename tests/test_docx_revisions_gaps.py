@@ -100,6 +100,66 @@ class TestAcceptCoversTheNewElements:
         assert b"kept" in cleaned
 
 
+class TestTableRevisionAcceptedAsMarkerWarning:
+    """Q2 follow-up: ``w:cellDel``/``w:cellMerge`` are accepted as markers
+    only (the F9 deviation -- rebuilding a table grid from outside the
+    object graph risks a package Word refuses to open). That must not be
+    silent: ``TABLE_REVISION_ACCEPTED_AS_MARKER`` names the gap between
+    "marker removed" and "Word's own accept-all would also rebuild the
+    grid"."""
+
+    @pytest.mark.parametrize("tag", ["cellDel", "cellMerge"])
+    def test_warning_is_emitted_when_a_warnings_list_is_given(self, tag):
+        xml = _document(NEWLY_HANDLED[tag].format(attrs=_ATTRS))
+        warnings: list = []
+        cleaned, changed = accept_revisions_in_xml_bytes(xml, warnings=warnings)
+        assert changed
+        codes = {w["code"] for w in warnings}
+        assert "TABLE_REVISION_ACCEPTED_AS_MARKER" in codes
+
+    def test_cell_ins_does_not_warn(self):
+        """``w:cellIns`` marks an already-present cell; dropping its marker
+        alone is exactly what Word's own accept-all does too."""
+        xml = _document(NEWLY_HANDLED["cellIns"].format(attrs=_ATTRS))
+        warnings: list = []
+        cleaned, changed = accept_revisions_in_xml_bytes(xml, warnings=warnings)
+        assert changed
+        assert not any(w["code"] == "TABLE_REVISION_ACCEPTED_AS_MARKER" for w in warnings)
+
+    def test_no_warning_without_a_table_revision(self):
+        xml = _document(f'<w:p><w:ins {_ATTRS}><w:r><w:t>x</w:t></w:r></w:ins></w:p>')
+        warnings: list = []
+        accept_revisions_in_xml_bytes(xml, warnings=warnings)
+        assert warnings == []
+
+    def test_no_warnings_list_means_no_crash(self):
+        """The default (``warnings=None``) must keep working -- most
+        callers don't pass one."""
+        xml = _document(NEWLY_HANDLED["cellDel"].format(attrs=_ATTRS))
+        cleaned, changed = accept_revisions_in_xml_bytes(xml)
+        assert changed
+
+    def test_warning_names_the_part_through_the_docx_level_call(self, tmp_path):
+        path = tmp_path / "table.docx"
+        document = Document()
+        document.add_paragraph("body")
+        document.save(str(path))
+        body = _document(NEWLY_HANDLED["cellDel"].format(attrs=_ATTRS))
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buffer, "w") as zout:
+            for item in zin.infolist():
+                data = body if item.filename == "word/document.xml" else zin.read(item.filename)
+                zout.writestr(item, data)
+        path.write_bytes(buffer.getvalue())
+
+        warnings: list = []
+        cleaned, changed = accept_revisions_in_docx_bytes(str(path), warnings=warnings)
+        assert changed
+        matches = [w for w in warnings if w["code"] == "TABLE_REVISION_ACCEPTED_AS_MARKER"]
+        assert matches
+        assert "word/document.xml" in matches[0]["details"]
+
+
 class TestRevisionPartSelection:
     @pytest.mark.parametrize("name", [
         "word/document.xml", "word/footnotes.xml", "word/endnotes.xml",

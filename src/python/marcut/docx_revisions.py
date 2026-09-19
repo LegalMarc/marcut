@@ -3,9 +3,23 @@ from __future__ import annotations
 import io
 import re
 import zipfile
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+#: Q2 follow-up to the F9/P2 table-cell deviation (docs/design/metadata_inventory_v2.md):
+#: ``w:cellDel``/``w:cellMerge`` mark a structural change -- Word's own
+#: accept-all removes the cell and rebuilds the row's grid. Accepting these
+#: only drops the marker element (the deviation this codebase deliberately
+#: takes, since rebuilding a table grid from outside the object graph risks
+#: a package Word refuses to open), so the surviving cell no longer matches
+#: what Word itself would have produced. ``w:cellIns`` is not included: it
+#: marks a cell that was *inserted*, and the cell is already there, so
+#: dropping its marker alone is exactly what Word's accept-all does too.
+_TABLE_MARKER_TAGS_NEEDING_WARNING = {
+    f"{{{WORD_NS}}}cellDel",
+    f"{{{WORD_NS}}}cellMerge",
+}
 
 REVISION_DROP_TAGS = {
     f"{{{WORD_NS}}}del",
@@ -102,7 +116,9 @@ def _safe_fromstring(xml_bytes: bytes):
     return etree.fromstring(xml_bytes, parser)
 
 
-def accept_revisions_in_xml_bytes(xml_bytes: bytes) -> Tuple[bytes, bool]:
+def accept_revisions_in_xml_bytes(
+    xml_bytes: bytes, warnings: Optional[List[Dict[str, Any]]] = None
+) -> Tuple[bytes, bool]:
     from lxml import etree
 
     try:
@@ -122,6 +138,27 @@ def accept_revisions_in_xml_bytes(xml_bytes: bytes) -> Tuple[bytes, bool]:
 
     if not has_revisions:
         return xml_bytes, False
+
+    # Q2: count table-cell markers accepted as markers only, before they
+    # are stripped below, so the caller can warn that Word's own accept-all
+    # would also have rebuilt the row's grid.
+    if warnings is not None:
+        table_marker_count = sum(
+            1 for node in root.iter() if node.tag in _TABLE_MARKER_TAGS_NEEDING_WARNING
+        )
+        if table_marker_count:
+            warnings.append({
+                "code": "TABLE_REVISION_ACCEPTED_AS_MARKER",
+                "message": (
+                    "A table-cell deletion or merge revision was accepted as a marker "
+                    "only; the table grid was not rebuilt the way Word's own "
+                    "\"accept all\" would."
+                ),
+                "details": (
+                    f"{table_marker_count} cellDel/cellMerge marker(s) dropped "
+                    "without structural acceptance."
+                ),
+            })
 
     # Smart cleanup: Detect and remove "Zombie Paragraphs"
     metadata_tags = {
@@ -238,7 +275,11 @@ def accept_revisions_in_xml_bytes(xml_bytes: bytes) -> Tuple[bytes, bool]:
     return cleaned, True
 
 
-def accept_revisions_in_docx_bytes(input_path: str, debug: bool = False) -> Tuple[Optional[bytes], bool]:
+def accept_revisions_in_docx_bytes(
+    input_path: str,
+    debug: bool = False,
+    warnings: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Optional[bytes], bool]:
     try:
         # Check lxml availability early
         try:
@@ -254,10 +295,22 @@ def accept_revisions_in_docx_bytes(input_path: str, debug: bool = False) -> Tupl
             updated_parts: Dict[str, bytes] = {}
             for name in revision_parts:
                 data = zin.read(name)
+                pre_warning_count = len(warnings) if warnings is not None else 0
                 try:
-                    cleaned, changed = accept_revisions_in_xml_bytes(data)
+                    cleaned, changed = accept_revisions_in_xml_bytes(data, warnings=warnings)
                 except DocxRevisionError as exc:
                     raise DocxRevisionError(f"Revision XML parse failed in {name}") from exc
+                if warnings is not None and len(warnings) > pre_warning_count:
+                    # Name the part on every warning this call just added --
+                    # accept_revisions_in_xml_bytes doesn't know its own part
+                    # name, only the caller does.
+                    for warning in warnings[pre_warning_count:]:
+                        existing_details = warning.get("details", "")
+                        warning["details"] = (
+                            f"{existing_details} (part: {name})".strip()
+                            if existing_details
+                            else f"part: {name}"
+                        )
                 if changed:
                     updated_parts[name] = cleaned
 
