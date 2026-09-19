@@ -143,9 +143,10 @@ category card jumps straight to the one that owns it.
   it is drawn when a username equals the local part of an email address
   (`mjones` and `mjones@example.com`). Two people at different organizations can
   share a username, so treat it as a lead, not an identification.
-- **Timeline** -- every timestamp plotted by kind, sized by how many identical
-  events were folded together, colored by the severity of the observation it
-  came from, with the created and modified dates drawn as reference lines.
+- **Timeline** -- every timestamp plotted by kind, annotated with ×N above the
+  point when identical events were folded together, colored by the severity of
+  the observation it came from, with the created and modified dates drawn as
+  reference lines.
   Hovering a point shows its raw value, its source part, the actor and a link to
   the underlying observation. Timestamps that do not parse are listed under
   "Could not place on axis" exactly as written. *Caveat:* the anomalies (created

@@ -5887,6 +5887,43 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(totalOccurrences, 0, "expected at least one explorer entry point in the host files")
     }
 
+    /// N4 residual: `explorerEntryPointHostFiles` is a hand-maintained list of the
+    /// files outside `MetadataExplorer/` that may host an entry point. A new
+    /// caller added to some other file would never be added to that list and
+    /// would therefore never be scanned by the invariants above -- the same gap
+    /// N4 closed for markers *within* a listed file, but one level up. This greps
+    /// every Swift source outside `MetadataExplorer/` for the same two
+    /// entry-point tokens and asserts every hit lands in a file already on the
+    /// list, so an unlisted host fails this test instead of silently going
+    /// unscanned.
+    func testExplorerEntryPointHostFileListIsExhaustive() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourcesRoot = testsDirectory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+        let explorerRoot = sourcesRoot.appendingPathComponent("MetadataExplorer", isDirectory: true)
+
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(at: sourcesRoot, includingPropertiesForKeys: nil)
+        )
+        var unlisted: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            guard !url.path.hasPrefix(explorerRoot.path) else { continue }
+            let name = url.lastPathComponent
+            guard !Self.explorerEntryPointHostFiles.contains(name) else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for token in ["openMetadataExplorer", "MetadataExplorerLauncher"] where text.contains(token) {
+                unlisted.append("\(name) references \(token)")
+            }
+        }
+        XCTAssertTrue(
+            unlisted.isEmpty,
+            "found an explorer entry point outside the hardcoded host-file list, so it is never scanned by "
+                + "the security invariants: \(unlisted.joined(separator: ", "))"
+        )
+    }
+
     /// Every filesystem path the explorer derives from report JSON goes through
     /// `ReportPathContainment`, and the S2 explorer opens nothing with NSWorkspace
     /// (the report viewer, not the explorer, is what opens exported binaries).
