@@ -3883,6 +3883,43 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(InventoryFilter.availableParts(observations), ["docProps/core.xml", "word/settings.xml"])
     }
 
+    /// F3 (review): `severityRank` must sort critical first under the `Table`'s
+    /// default ascending (`.forward`) order. `InventorySeverity.order` is already
+    /// descending-severity (critical = 0), so `severityRank` must be a pass-through,
+    /// not a negation -- a negation put `.info` first instead.
+    func testObservationSeverityRankSortsCriticalFirst() throws {
+        let observations = [
+            try makeObservation(id: "a", severity: .critical),
+            try makeObservation(id: "b", severity: .info),
+            try makeObservation(id: "c", severity: .medium),
+        ]
+
+        let sorted = observations.sorted(using: [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)])
+
+        XCTAssertEqual(sorted.map(\.id), ["a", "c", "b"])
+    }
+
+    /// F3 (review): same fix, same invariant, for the Residuals & Integrity table's
+    /// row model.
+    func testResidualSeverityRankSortsCriticalFirst() throws {
+        func makeResidual(id: String, severity: InventorySeverity) throws -> InventoryResidual {
+            let json = """
+            {"id": "\(id)", "token_class": "name", "token": "x", "severity": "\(severity.rawValue)", \
+            "expected_preserved": false}
+            """
+            return try JSONDecoder().decode(InventoryResidual.self, from: try XCTUnwrap(json.data(using: .utf8)))
+        }
+        let residuals = [
+            try makeResidual(id: "a", severity: .critical),
+            try makeResidual(id: "b", severity: .info),
+            try makeResidual(id: "c", severity: .medium),
+        ]
+
+        let sorted = residuals.sorted(using: [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)])
+
+        XCTAssertEqual(sorted.map(\.id), ["a", "c", "b"])
+    }
+
     // MARK: - Metadata Explorer: view model
 
     private func makeExplorerViewModel(

@@ -202,11 +202,12 @@ private struct ObservationInspector: View {
 }
 
 extension InventoryObservation {
-    /// Sort key that orders critical first. `InventorySeverity.order` already ranks
-    /// critical highest, so the ascending sort a `Table` column defaults to would
-    /// put `info` on top; negating it makes the default sort the useful one.
+    /// Sort key that orders critical first. `InventorySeverity.order` is already
+    /// descending-severity (critical = 0, unknown = 5), which is exactly the
+    /// ascending sort a `Table` column defaults to, so this is a direct pass-through
+    /// rather than a negation -- negating it would put `.info`/`.unknown` on top.
     var severityRank: Int {
-        -severity.order
+        severity.order
     }
 
     var categorySortKey: String {

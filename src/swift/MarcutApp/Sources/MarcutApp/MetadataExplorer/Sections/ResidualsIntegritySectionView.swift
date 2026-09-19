@@ -156,8 +156,11 @@ struct ResidualsIntegritySectionView: View {
 }
 
 extension InventoryResidual {
+    /// See `InventoryObservation.severityRank` -- `InventorySeverity.order` is
+    /// already descending-severity (critical = 0), so this is a pass-through, not a
+    /// negation.
     var severityRank: Int {
-        -severity.order
+        severity.order
     }
 
     var partSortKey: String {
