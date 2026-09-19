@@ -2942,7 +2942,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(header.topSeverity, .critical)
         XCTAssertEqual(header.inventoryVersion, 2)
         XCTAssertEqual(header.reportType, "metadata_only")
-        XCTAssertNil(header.integrityOK, "P1 emits no integrity section yet")
+        XCTAssertEqual(header.integrityOK, true, "P2 fills integrity; the kitchen sink validates clean")
         XCTAssertGreaterThan(header.count(.critical), 0)
     }
 

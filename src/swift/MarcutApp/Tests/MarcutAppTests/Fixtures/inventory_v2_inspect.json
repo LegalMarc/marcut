@@ -1,100 +1,56 @@
 {
-  "summary": {
-    "total_cleaned": 0,
-    "total_preserved": 0,
-    "total_unchanged": 0,
-    "scrub_datetime": "2026-09-19T15:04:38.424592Z",
-    "file_name": "ks.docx",
-    "file_extension": "docx",
-    "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "size_bytes": 39726,
-    "input_sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4",
-    "metadata_preset": "custom",
-    "report_type": "metadata_only",
-    "total_observed": 88
-  },
-  "groups": {},
   "file_info": {
     "input": {
-      "file_name": "ks.docx",
       "file_extension": "docx",
+      "file_name": "ks.docx",
       "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "size_bytes": 39726,
-      "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4"
+      "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4",
+      "size_bytes": 39726
     },
     "output": {
-      "file_name": "ks.docx",
       "file_extension": "docx",
+      "file_name": "ks.docx",
       "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "size_bytes": 39726,
-      "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4"
+      "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4",
+      "size_bytes": 39726
     }
   },
   "forensic_findings": {
     "count": 1,
     "findings": [
       {
-        "severity": "medium",
-        "title": "Author mismatch",
         "detail": "Document creator 'Golden Fixture Author' differs from first content author 'PriorAuthor'.",
-        "evidence": []
+        "evidence": [],
+        "severity": "medium",
+        "title": "Author mismatch"
       }
     ]
   },
-  "warnings": [
-    {
-      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
-      "message": "A metadata text/XML preview was truncated before report retention.",
-      "details": "/word/styles.xml/styles: 349402 chars > 20000 chars"
-    },
-    {
-      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
-      "message": "A metadata text/XML preview was truncated before report retention.",
-      "details": "/word/stylesWithEffects.xml/styles: 438074 chars > 20000 chars"
-    },
-    {
-      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
-      "message": "A metadata text/XML preview was truncated before report retention.",
-      "details": "/word/styles.xml/styles: 349402 chars > 20000 chars"
-    },
-    {
-      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
-      "message": "A metadata text/XML preview was truncated before report retention.",
-      "details": "/word/stylesWithEffects.xml/styles: 438074 chars > 20000 chars"
-    },
-    {
-      "code": "FORENSIC_BINARY_EXPORTS_DISABLED",
-      "message": "Embedded binary export is disabled by default. Enable forensic export mode to write binary artifacts."
-    },
-    {
-      "code": "DEEP_EXPLORER_TEXT_TRUNCATED",
-      "message": "A forensic explorer text preview was truncated because it exceeded the character limit.",
-      "details": "pre_scrub/word/styles.xml: limit=20000"
-    },
-    {
-      "code": "DEEP_EXPLORER_TEXT_TRUNCATED",
-      "message": "A forensic explorer text preview was truncated because it exceeded the character limit.",
-      "details": "pre_scrub/word/stylesWithEffects.xml: limit=20000"
-    },
-    {
-      "code": "DEEP_EXPLORER_TEXT_TRUNCATED",
-      "message": "A forensic explorer text preview was truncated because it exceeded the character limit.",
-      "details": "post_scrub/word/styles.xml: limit=20000"
-    },
-    {
-      "code": "DEEP_EXPLORER_TEXT_TRUNCATED",
-      "message": "A forensic explorer text preview was truncated because it exceeded the character limit.",
-      "details": "post_scrub/word/stylesWithEffects.xml: limit=20000"
-    }
-  ],
-  "inventory_version": 2,
+  "groups": {},
   "inventory": {
-    "inventory_version": 2,
-    "mode": "inspect",
+    "budgets": {
+      "max_bytes": 4194304,
+      "max_excerpt_chars": 2000,
+      "max_list_items": 200,
+      "max_observations": 5000,
+      "max_parts": 2000,
+      "max_residuals": 500,
+      "max_samples": 20,
+      "max_string_chars": 20000,
+      "max_timeline": 2000
+    },
+    "content_leakage": [],
+    "correlation_ids": [],
+    "diff": null,
     "document": {
-      "input": "/tmp/ks.docx",
+      "generated_at": "2026-09-19T16:27:45.891740+00:00",
+      "input": {
+        "file_name": "ks.docx",
+        "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4"
+      },
+      "marcut_version": "0.5.97",
       "output": null,
-      "preset": null,
+      "preset": "custom",
       "settings": {
         "clean_activex": true,
         "clean_alt_text": true,
@@ -167,269 +123,354 @@
         "clean_vba_macros": true,
         "clean_version": true,
         "clean_watermarks": true
-      },
-      "generated_at": "2026-09-19T15:04:38.456823+00:00",
-      "marcut_version": null
+      }
     },
+    "forensic_findings": [],
+    "identities": [
+      {
+        "confidence": "exact",
+        "id": "idn_0001",
+        "kind": "person",
+        "normalized": "golden fixture author",
+        "roles": [
+          "creator"
+        ],
+        "sources": [
+          "docprops.core.creator"
+        ],
+        "value": "Golden Fixture Author"
+      },
+      {
+        "confidence": "exact",
+        "id": "idn_0002",
+        "kind": "person",
+        "normalized": "priorauthor",
+        "roles": [
+          "revision_author"
+        ],
+        "sources": [
+          "story.track_changes"
+        ],
+        "value": "PriorAuthor"
+      },
+      {
+        "confidence": "exact",
+        "id": "idn_0003",
+        "kind": "person",
+        "normalized": "tester",
+        "roles": [
+          "comment_author"
+        ],
+        "sources": [
+          "container.comments_visible"
+        ],
+        "value": "Tester"
+      }
+    ],
+    "integrity": {
+      "checked": [
+        "content_types",
+        "relationships",
+        "part_xml",
+        "story_references",
+        "nested_packages"
+      ],
+      "issues": [
+        {
+          "code": "SECTPR_NOT_LAST",
+          "detail": "body-level w:sectPr at position 3 of 22",
+          "part": "word/document.xml",
+          "preexisting": true,
+          "severity": "medium"
+        }
+      ],
+      "ok": true
+    },
+    "inventory_version": 2,
+    "locations": [
+      {
+        "derived_host": null,
+        "derived_username": null,
+        "id": "loc_0001",
+        "kind": "template_path",
+        "sources": [
+          "docprops.app.template"
+        ],
+        "value": "Normal.dotm"
+      },
+      {
+        "derived_host": "example.com",
+        "derived_username": null,
+        "id": "loc_0002",
+        "kind": "url",
+        "sources": [
+          "container.hyperlink_rels"
+        ],
+        "value": "https://example.com/redact-me"
+      }
+    ],
+    "mode": "inspect",
     "observations": [
       {
-        "id": "obs_000001",
-        "probe_id": "docprops.core.creator",
-        "surface": "docProps/core.xml dc:creator",
-        "category": "identity",
-        "severity": "critical",
-        "part": "docProps/core.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "dc:creator",
-          "nested_path": null
-        },
-        "before": "Golden Fixture Author",
-        "after": null,
-        "count": 1,
-        "samples": [],
         "action": "report_only",
-        "setting": "clean_author",
-        "setting_enabled": true,
-        "evidence": [],
+        "after": null,
+        "before": "Golden Fixture Author",
+        "category": "identity",
+        "count": 1,
+        "evidence": [
+          "dc:creator"
+        ],
+        "explanation": "docProps/core.xml dc:creator named 'Golden Fixture Author' is present and would be cleaned by the current settings.",
         "glossary_key": "Author",
-        "explanation": null,
+        "id": "obs_000001",
         "identity_refs": [
           "idn_0001"
         ],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000002",
-        "probe_id": "story.track_changes",
-        "surface": "Tracked revisions and their authors/dates",
-        "category": "identity",
-        "severity": "critical",
-        "part": "word/document.xml",
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "w:ins | w:del | w:*Change",
-          "nested_path": null
+          "nested_path": null,
+          "value": "dc:creator"
         },
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.creator",
+        "samples": [],
+        "setting": "clean_author",
+        "setting_enabled": true,
+        "severity": "critical",
+        "surface": "docProps/core.xml dc:creator",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
         "before": {
-          "revisions": 2,
           "authors": [
             "PriorAuthor"
-          ]
+          ],
+          "revisions": 2
         },
-        "after": null,
+        "category": "identity",
         "count": 2,
-        "samples": [
-          "PriorAuthor"
+        "evidence": [
+          "w:ins | w:del | w:*Change",
+          "count=2"
         ],
-        "action": "report_only",
-        "setting": "clean_track_changes",
-        "setting_enabled": true,
-        "evidence": [],
+        "explanation": "Tracked revisions and their authors/dates is present and would be cleaned by the current settings.",
         "glossary_key": "Track Changes",
-        "explanation": null,
+        "id": "obs_000002",
         "identity_refs": [
           "idn_0002"
         ],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:ins | w:del | w:*Change"
+        },
+        "part": "word/document.xml",
+        "probe_id": "story.track_changes",
+        "samples": [
+          "PriorAuthor"
+        ],
+        "setting": "clean_track_changes",
+        "setting_enabled": true,
+        "severity": "critical",
+        "surface": "Tracked revisions and their authors/dates",
         "timeline_refs": [
           "tev_0003",
-          "tev_0004"
-        ],
-        "location_refs": []
+          "tev_0003"
+        ]
       },
       {
-        "id": "obs_000003",
-        "probe_id": "container.embeddings",
-        "surface": "word/embeddings/*",
-        "category": "content_leakage",
-        "severity": "high",
-        "part": null,
-        "locator": {
-          "kind": "zip_entry",
-          "value": "word/embeddings/",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           "word/embeddings/oleObject1.bin"
         ],
-        "after": null,
+        "category": "content_leakage",
         "count": 1,
-        "samples": [
-          "word/embeddings/oleObject1.bin"
-        ],
-        "action": "report_only",
-        "setting": "clean_ole_objects",
-        "setting_enabled": true,
         "evidence": [
           "1 part(s), 42 bytes"
         ],
+        "explanation": "word/embeddings/* is present and would be cleaned by the current settings.",
         "glossary_key": "OLE Objects",
-        "explanation": null,
+        "id": "obs_000003",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000004",
-        "probe_id": "container.thumbnail",
-        "surface": "docProps/thumbnail*",
-        "category": "content_leakage",
-        "severity": "high",
-        "part": null,
+        "location_refs": [],
         "locator": {
           "kind": "zip_entry",
-          "value": "docprops/thumbnail",
-          "nested_path": null
+          "nested_path": null,
+          "value": "word/embeddings/"
         },
+        "part": null,
+        "probe_id": "container.embeddings",
+        "samples": [
+          "word/embeddings/oleObject1.bin"
+        ],
+        "setting": "clean_ole_objects",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "word/embeddings/*",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
         "before": [
           "docProps/thumbnail.jpeg"
         ],
-        "after": null,
+        "category": "content_leakage",
         "count": 1,
-        "samples": [
-          "docProps/thumbnail.jpeg"
-        ],
-        "action": "report_only",
-        "setting": "clean_thumbnail",
-        "setting_enabled": true,
         "evidence": [
           "1 part(s), 8324 bytes"
         ],
+        "explanation": "docProps/thumbnail* is present and would be cleaned by the current settings.",
         "glossary_key": "Thumbnail Image",
-        "explanation": null,
+        "id": "obs_000004",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "docprops/thumbnail"
+        },
+        "part": null,
+        "probe_id": "container.thumbnail",
+        "samples": [
+          "docProps/thumbnail.jpeg"
+        ],
+        "setting": "clean_thumbnail",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "docProps/thumbnail*",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000005",
-        "probe_id": "docprops.app.template",
-        "surface": "docProps/app.xml Template",
-        "category": "locations_paths",
-        "severity": "high",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:Template",
-          "nested_path": null
-        },
-        "before": "Normal.dotm",
-        "after": null,
-        "count": 1,
-        "samples": [],
         "action": "report_only",
-        "setting": "clean_template",
-        "setting_enabled": true,
-        "evidence": [],
+        "after": null,
+        "before": "Normal.dotm",
+        "category": "locations_paths",
+        "count": 1,
+        "evidence": [
+          "ep:Template"
+        ],
+        "explanation": "docProps/app.xml Template named 'Normal.dotm' is present and would be cleaned by the current settings.",
         "glossary_key": "Template",
-        "explanation": null,
+        "id": "obs_000005",
         "identity_refs": [],
-        "timeline_refs": [],
         "location_refs": [
           "loc_0001"
+        ],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:Template"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.template",
+        "samples": [],
+        "setting": "clean_template",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "docProps/app.xml Template",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "2020-01-01T00:00:00Z",
+        "category": "timestamps",
+        "count": 1,
+        "evidence": [
+          "dcterms:created"
+        ],
+        "explanation": "docProps/core.xml dcterms:created named '2020-01-01T00:00:00Z' is present and would be preserved by the current settings.",
+        "glossary_key": "Created Date",
+        "id": "obs_000006",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "dcterms:created"
+        },
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.created",
+        "samples": [],
+        "setting": "clean_created_date",
+        "setting_enabled": false,
+        "severity": "high",
+        "surface": "docProps/core.xml dcterms:created",
+        "timeline_refs": [
+          "tev_0001"
         ]
       },
       {
-        "id": "obs_000006",
-        "probe_id": "docprops.core.created",
-        "surface": "docProps/core.xml dcterms:created",
-        "category": "timestamps",
-        "severity": "high",
-        "part": "docProps/core.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "dcterms:created",
-          "nested_path": null
-        },
-        "before": "2020-01-01T00:00:00Z",
-        "after": null,
-        "count": 1,
-        "samples": [],
         "action": "report_only",
-        "setting": "clean_created_date",
-        "setting_enabled": false,
-        "evidence": [],
-        "glossary_key": "Created Date",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [
-          "tev_0001"
+        "after": null,
+        "before": "2020-01-01T00:00:00Z",
+        "category": "timestamps",
+        "count": 1,
+        "evidence": [
+          "dcterms:modified"
         ],
-        "location_refs": []
-      },
-      {
+        "explanation": "docProps/core.xml dcterms:modified named '2020-01-01T00:00:00Z' is present and would be preserved by the current settings.",
+        "glossary_key": "Modified Date",
         "id": "obs_000007",
-        "probe_id": "docprops.core.modified",
-        "surface": "docProps/core.xml dcterms:modified",
-        "category": "timestamps",
-        "severity": "high",
-        "part": "docProps/core.xml",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "dcterms:modified",
-          "nested_path": null
+          "nested_path": null,
+          "value": "dcterms:modified"
         },
-        "before": "2020-01-01T00:00:00Z",
-        "after": null,
-        "count": 1,
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.modified",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_modified_date",
         "setting_enabled": false,
-        "evidence": [],
-        "glossary_key": "Modified Date",
-        "explanation": null,
-        "identity_refs": [],
+        "severity": "high",
+        "surface": "docProps/core.xml dcterms:modified",
         "timeline_refs": [
           "tev_0002"
-        ],
-        "location_refs": []
+        ]
       },
       {
-        "id": "obs_000008",
-        "probe_id": "media.image_metadata",
-        "surface": "Embedded image metadata (JPEG APP1/APP13, PNG text/eXIf)",
-        "category": "software_device",
-        "severity": "high",
-        "part": "docProps/thumbnail.jpeg",
-        "locator": {
-          "kind": "byte_range",
-          "value": "docProps/thumbnail.jpeg#metadata",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           "APP1 (Exif/XMP) (116 bytes)"
         ],
-        "after": null,
+        "category": "software_device",
         "count": 1,
-        "samples": [
-          "APP1 (Exif/XMP) (116 bytes)"
-        ],
-        "action": "report_only",
-        "setting": "clean_image_exif",
-        "setting_enabled": true,
         "evidence": [
           "format=jpeg"
         ],
+        "explanation": "Embedded image metadata (JPEG APP1/APP13, PNG text/eXIf) is present and would be cleaned by the current settings.",
         "glossary_key": "Image EXIF Data",
-        "explanation": null,
+        "id": "obs_000008",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "location_refs": [],
+        "locator": {
+          "kind": "byte_range",
+          "nested_path": null,
+          "value": "docProps/thumbnail.jpeg#metadata"
+        },
+        "part": "docProps/thumbnail.jpeg",
+        "probe_id": "media.image_metadata",
+        "samples": [
+          "APP1 (Exif/XMP) (116 bytes)"
+        ],
+        "setting": "clean_image_exif",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Embedded image metadata (JPEG APP1/APP13, PNG text/eXIf)",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000009",
-        "probe_id": "container.comments_visible",
-        "surface": "word/comments.xml comment bodies",
-        "category": "identity",
-        "severity": "high",
-        "part": "word/comments.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:comments/w:comment",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           {
             "author": "Tester",
@@ -447,401 +488,545 @@
             "text": "Orphaned comment with no matching range (deleted)."
           }
         ],
-        "after": null,
+        "category": "identity",
         "count": 3,
-        "samples": [
-          {
-            "author": "Tester",
-            "date": "2020-01-01T00:00:00Z",
-            "text": "Visible comment body text."
-          },
-          {
-            "author": "Tester",
-            "date": "2020-01-01T00:00:00Z",
-            "text": "Hidden comment body text."
-          },
-          {
-            "author": "Tester",
-            "date": "2020-01-01T00:00:00Z",
-            "text": "Orphaned comment with no matching range (deleted)."
-          }
+        "evidence": [
+          "w:comments/w:comment",
+          "count=3"
         ],
-        "action": "report_only",
-        "setting": "clean_review_comments_visible",
-        "setting_enabled": true,
-        "evidence": [],
+        "explanation": "word/comments.xml comment bodies is present and would be cleaned by the current settings.",
         "glossary_key": "Visible Review Comments",
-        "explanation": null,
+        "id": "obs_000009",
         "identity_refs": [
           "idn_0003"
         ],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:comments/w:comment"
+        },
+        "part": "word/comments.xml",
+        "probe_id": "container.comments_visible",
+        "samples": [
+          {
+            "author": "Tester",
+            "date": "2020-01-01T00:00:00Z",
+            "text": "Visible comment body text."
+          },
+          {
+            "author": "Tester",
+            "date": "2020-01-01T00:00:00Z",
+            "text": "Hidden comment body text."
+          },
+          {
+            "author": "Tester",
+            "date": "2020-01-01T00:00:00Z",
+            "text": "Orphaned comment with no matching range (deleted)."
+          }
+        ],
+        "setting": "clean_review_comments_visible",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "word/comments.xml comment bodies",
         "timeline_refs": [
-          "tev_0005",
-          "tev_0006",
-          "tev_0007"
-        ],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000010",
-        "probe_id": "story.hidden_text",
-        "surface": "Runs marked hidden",
-        "category": "content_leakage",
-        "severity": "high",
-        "part": "word/document.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:r/w:rPr/w:vanish",
-          "nested_path": null
-        },
-        "before": [
-          "Anchored text COMMENTHIDDENMARK_m13."
-        ],
-        "after": null,
-        "count": 1,
-        "samples": [
-          "Anchored text COMMENTHIDDENMARK_m13."
-        ],
-        "action": "report_only",
-        "setting": "clean_hidden_text",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Hidden Text",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000011",
-        "probe_id": "settings.doc_id",
-        "surface": "w:settings/w14:docId",
-        "category": "correlation_ids",
-        "severity": "high",
-        "part": "word/settings.xml",
-        "locator": {
-          "kind": "attribute",
-          "value": "w:settings/w14:docId/@w14:val",
-          "nested_path": null
-        },
-        "before": "24062061",
-        "after": null,
-        "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_document_guid",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document GUID",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000012",
-        "probe_id": "settings.mail_merge",
-        "surface": "w:settings/w:mailMerge",
-        "category": "locations_paths",
-        "severity": "high",
-        "part": "word/settings.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:settings/w:mailMerge",
-          "nested_path": null
-        },
-        "before": "present",
-        "after": null,
-        "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_mail_merge",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Mail Merge Data",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000013",
-        "probe_id": "settings.rsids",
-        "surface": "w:settings/w:rsids",
-        "category": "correlation_ids",
-        "severity": "high",
-        "part": "word/settings.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:settings/w:rsids",
-          "nested_path": null
-        },
-        "before": [
-          "00B47730",
-          "00034616",
-          "0006063C",
-          "0015074B",
-          "0029639D",
-          "00326F90",
-          "00AA1D8D",
-          "00B47730",
-          "00CB0664",
-          "00FC693F"
-        ],
-        "after": null,
-        "count": 10,
-        "samples": [
-          "00B47730",
-          "00034616",
-          "0006063C",
-          "0015074B",
-          "0029639D",
-          "00326F90",
-          "00AA1D8D",
-          "00B47730",
-          "00CB0664",
-          "00FC693F"
-        ],
-        "action": "report_only",
-        "setting": "clean_rsids",
-        "setting_enabled": true,
-        "evidence": [
-          "rsidRoot=00B47730"
-        ],
-        "glossary_key": "RSIDs",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000014",
-        "probe_id": "container.custom_xml_parts",
-        "surface": "customXml/*",
-        "category": "correlation_ids",
-        "severity": "medium",
-        "part": null,
-        "locator": {
-          "kind": "zip_entry",
-          "value": "customxml/",
-          "nested_path": null
-        },
-        "before": [
-          "customXml/_rels/item1.xml.rels",
-          "customXml/item1.xml",
-          "customXml/itemProps1.xml"
-        ],
-        "after": null,
-        "count": 3,
-        "samples": [
-          "customXml/_rels/item1.xml.rels",
-          "customXml/item1.xml",
-          "customXml/itemProps1.xml"
-        ],
-        "action": "report_only",
-        "setting": "clean_custom_xml_parts",
-        "setting_enabled": true,
-        "evidence": [
-          "3 part(s), 911 bytes"
-        ],
-        "glossary_key": "Nuclear Option: Custom XML Parts",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000015",
-        "probe_id": "container.headers_footers",
-        "surface": "word/header*, word/footer*",
-        "category": "content_leakage",
-        "severity": "medium",
-        "part": null,
-        "locator": {
-          "kind": "zip_entry",
-          "value": "word/header",
-          "nested_path": null
-        },
-        "before": [
-          "word/footer1.xml",
-          "word/header1.xml"
-        ],
-        "after": null,
-        "count": 2,
-        "samples": [
-          "word/footer1.xml",
-          "word/header1.xml"
-        ],
-        "action": "report_only",
-        "setting": "clean_headers_footers",
-        "setting_enabled": true,
-        "evidence": [
-          "2 part(s), 2682 bytes"
-        ],
-        "glossary_key": "Headers & Footers",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000016",
-        "probe_id": "container.hyperlink_rels",
-        "surface": "Hyperlink relationship targets",
-        "category": "locations_paths",
-        "severity": "medium",
-        "part": null,
-        "locator": {
-          "kind": "rel",
-          "value": "word/_rels/document.xml.rels",
-          "nested_path": null
-        },
-        "before": [
-          "https://example.com/redact-me"
-        ],
-        "after": null,
-        "count": 1,
-        "samples": [
-          "https://example.com/redact-me"
-        ],
-        "action": "report_only",
-        "setting": "clean_hyperlink_urls",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Hyperlink URLs",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": [
-          "loc_0002"
+          "tev_0004",
+          "tev_0004",
+          "tev_0004"
         ]
       },
       {
-        "id": "obs_000017",
-        "probe_id": "docprops.custom",
-        "surface": "docProps/custom.xml and customXml/ data store",
-        "category": "correlation_ids",
-        "severity": "medium",
-        "part": null,
-        "locator": {
-          "kind": "zip_entry",
-          "value": "customXml/",
-          "nested_path": null
+        "action": "report_only",
+        "after": null,
+        "before": {
+          "authors": [
+            "Tester"
+          ],
+          "dated_elements": 3,
+          "initials": []
         },
+        "category": "identity",
+        "count": 3,
+        "evidence": [
+          "3 authored revision/comment element(s)"
+        ],
+        "explanation": "Revisions and comments that survive a scrub still name their author and the minute they were made.",
+        "glossary_key": "Revision Authors",
+        "id": "obs_000010",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "attribute",
+          "nested_path": null,
+          "value": "@w:author | @w:initials | @w:date"
+        },
+        "part": "word/comments.xml",
+        "probe_id": "revisions.authorship",
+        "samples": [
+          "Tester"
+        ],
+        "setting": "anonymize_revision_authors",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Tracked-change and comment author, initials, date and durable id",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": {
+          "authors": [
+            "PriorAuthor"
+          ],
+          "dated_elements": 2,
+          "initials": []
+        },
+        "category": "identity",
+        "count": 2,
+        "evidence": [
+          "2 authored revision/comment element(s)"
+        ],
+        "explanation": "Revisions and comments that survive a scrub still name their author and the minute they were made.",
+        "glossary_key": "Revision Authors",
+        "id": "obs_000011",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "attribute",
+          "nested_path": null,
+          "value": "@w:author | @w:initials | @w:date"
+        },
+        "part": "word/document.xml",
+        "probe_id": "revisions.authorship",
+        "samples": [
+          "PriorAuthor"
+        ],
+        "setting": "anonymize_revision_authors",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Tracked-change and comment author, initials, date and durable id",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": [
+          "Anchored text COMMENTHIDDENMARK_m13."
+        ],
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "w:r/w:rPr/w:vanish",
+          "count=1"
+        ],
+        "explanation": "Runs marked hidden is present and would be cleaned by the current settings.",
+        "glossary_key": "Hidden Text",
+        "id": "obs_000012",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:r/w:rPr/w:vanish"
+        },
+        "part": "word/document.xml",
+        "probe_id": "story.hidden_text",
+        "samples": [
+          "Anchored text COMMENTHIDDENMARK_m13."
+        ],
+        "setting": "clean_hidden_text",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Runs marked hidden",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "24062061",
+        "category": "correlation_ids",
+        "count": 1,
+        "evidence": [
+          "w:settings/w14:docId/@w14:val",
+          "count=1"
+        ],
+        "explanation": "w:settings/w14:docId named '24062061' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document GUID",
+        "id": "obs_000013",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "attribute",
+          "nested_path": null,
+          "value": "w:settings/w14:docId/@w14:val"
+        },
+        "part": "word/settings.xml",
+        "probe_id": "settings.doc_id",
+        "samples": [],
+        "setting": "clean_document_guid",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "w:settings/w14:docId",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "present",
+        "category": "locations_paths",
+        "count": 1,
+        "evidence": [
+          "w:settings/w:mailMerge",
+          "count=1"
+        ],
+        "explanation": "w:settings/w:mailMerge named 'present' is present and would be cleaned by the current settings.",
+        "glossary_key": "Mail Merge Data",
+        "id": "obs_000014",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:settings/w:mailMerge"
+        },
+        "part": "word/settings.xml",
+        "probe_id": "settings.mail_merge",
+        "samples": [],
+        "setting": "clean_mail_merge",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "w:settings/w:mailMerge",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": [
+          "00B47730",
+          "00034616",
+          "0006063C",
+          "0015074B",
+          "0029639D",
+          "00326F90",
+          "00AA1D8D",
+          "00B47730",
+          "00CB0664",
+          "00FC693F"
+        ],
+        "category": "correlation_ids",
+        "count": 10,
+        "evidence": [
+          "rsidRoot=00B47730"
+        ],
+        "explanation": "w:settings/w:rsids is present and would be cleaned by the current settings.",
+        "glossary_key": "RSIDs",
+        "id": "obs_000015",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:settings/w:rsids"
+        },
+        "part": "word/settings.xml",
+        "probe_id": "settings.rsids",
+        "samples": [
+          "00B47730",
+          "00034616",
+          "0006063C",
+          "0015074B",
+          "0029639D",
+          "00326F90",
+          "00AA1D8D",
+          "00B47730",
+          "00CB0664",
+          "00FC693F"
+        ],
+        "setting": "clean_rsids",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "w:settings/w:rsids",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
         "before": [
           "customXml/_rels/item1.xml.rels",
           "customXml/item1.xml",
           "customXml/itemProps1.xml"
         ],
-        "after": null,
+        "category": "correlation_ids",
         "count": 3,
+        "evidence": [
+          "3 part(s), 911 bytes"
+        ],
+        "explanation": "customXml/* is present and would be cleaned by the current settings.",
+        "glossary_key": "Nuclear Option: Custom XML Parts",
+        "id": "obs_000016",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "customxml/"
+        },
+        "part": null,
+        "probe_id": "container.custom_xml_parts",
         "samples": [
           "customXml/_rels/item1.xml.rels",
           "customXml/item1.xml",
           "customXml/itemProps1.xml"
         ],
-        "action": "report_only",
-        "setting": "clean_custom_properties",
+        "setting": "clean_custom_xml_parts",
         "setting_enabled": true,
+        "severity": "medium",
+        "surface": "customXml/*",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": [
+          "word/footer1.xml",
+          "word/header1.xml"
+        ],
+        "category": "content_leakage",
+        "count": 2,
+        "evidence": [
+          "2 part(s), 2682 bytes"
+        ],
+        "explanation": "word/header*, word/footer* is present and would be cleaned by the current settings.",
+        "glossary_key": "Headers & Footers",
+        "id": "obs_000017",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "word/header"
+        },
+        "part": null,
+        "probe_id": "container.headers_footers",
+        "samples": [
+          "word/footer1.xml",
+          "word/header1.xml"
+        ],
+        "setting": "clean_headers_footers",
+        "setting_enabled": true,
+        "severity": "medium",
+        "surface": "word/header*, word/footer*",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": [
+          "https://example.com/redact-me"
+        ],
+        "category": "locations_paths",
+        "count": 1,
+        "evidence": [
+          "*.rels",
+          "count=1"
+        ],
+        "explanation": "Hyperlink relationship targets is present and would be cleaned by the current settings.",
+        "glossary_key": "Hyperlink URLs",
+        "id": "obs_000018",
+        "identity_refs": [],
+        "location_refs": [
+          "loc_0002"
+        ],
+        "locator": {
+          "kind": "rel",
+          "nested_path": null,
+          "value": "*.rels"
+        },
+        "part": null,
+        "probe_id": "container.hyperlink_rels",
+        "samples": [
+          "https://example.com/redact-me"
+        ],
+        "setting": "clean_hyperlink_urls",
+        "setting_enabled": true,
+        "severity": "medium",
+        "surface": "Hyperlink relationship targets",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": {
+          "canonical": false,
+          "create_systems": [
+            3
+          ],
+          "distinct_timestamps": [
+            "2020-1-1-0-0-0"
+          ],
+          "entries_with_comment": 0,
+          "entries_with_extra_field": 0,
+          "entry_count": 23,
+          "first_entries": [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "docProps/core.xml",
+            "docProps/app.xml",
+            "word/document.xml"
+          ]
+        },
+        "category": "container",
+        "count": 23,
+        "evidence": [
+          "1 distinct entry timestamp(s)",
+          "create_system [3]"
+        ],
+        "explanation": "ZIP entry metadata (timestamps, creator OS, order) is present and would be cleaned by the current settings.",
+        "glossary_key": "Container Normalization",
+        "id": "obs_000019",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "(zip central directory)"
+        },
+        "part": null,
+        "probe_id": "container.zip_entry_metadata",
+        "samples": [
+          "2020-1-1-0-0-0"
+        ],
+        "setting": "normalize_container",
+        "setting_enabled": true,
+        "severity": "medium",
+        "surface": "ZIP entry metadata (timestamps, creator OS, order)",
+        "timeline_refs": [
+          "tev_0005"
+        ]
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": [
+          "customXml/_rels/item1.xml.rels",
+          "customXml/item1.xml",
+          "customXml/itemProps1.xml"
+        ],
+        "category": "correlation_ids",
+        "count": 3,
         "evidence": [
           "custom XML data store parts"
         ],
+        "explanation": "docProps/custom.xml and customXml/ data store is present and would be cleaned by the current settings.",
         "glossary_key": "Custom Properties & Custom XML",
-        "explanation": null,
+        "id": "obs_000020",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "customXml/"
+        },
+        "part": null,
+        "probe_id": "docprops.custom",
+        "samples": [
+          "customXml/_rels/item1.xml.rels",
+          "customXml/item1.xml",
+          "customXml/itemProps1.xml"
+        ],
+        "setting": "clean_custom_properties",
+        "setting_enabled": true,
+        "severity": "medium",
+        "surface": "docProps/custom.xml and customXml/ data store",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000018",
-        "probe_id": "docprops.app.application",
-        "surface": "docProps/app.xml Application",
+        "action": "report_only",
+        "after": null,
+        "before": "Microsoft Macintosh Word",
         "category": "software_device",
-        "severity": "medium",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:Application"
+        ],
+        "explanation": "docProps/app.xml Application named 'Microsoft Macintosh Word' is present and would be cleaned by the current settings.",
+        "glossary_key": "Application",
+        "id": "obs_000021",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:Application",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:Application"
         },
-        "before": "Microsoft Macintosh Word",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.application",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_application",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Application",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "medium",
+        "surface": "docProps/app.xml Application",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000019",
-        "probe_id": "docprops.core.description",
-        "surface": "docProps/core.xml dc:description",
+        "action": "report_only",
+        "after": null,
+        "before": "generated by python-docx",
         "category": "content_leakage",
-        "severity": "medium",
-        "part": "docProps/core.xml",
+        "count": 1,
+        "evidence": [
+          "dc:description"
+        ],
+        "explanation": "docProps/core.xml dc:description named 'generated by python-docx' is present and would be cleaned by the current settings.",
+        "glossary_key": "Comments",
+        "id": "obs_000022",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "dc:description",
-          "nested_path": null
+          "nested_path": null,
+          "value": "dc:description"
         },
-        "before": "generated by python-docx",
-        "after": null,
-        "count": 1,
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.description",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_comments",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Comments",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "medium",
+        "surface": "docProps/core.xml dc:description",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000020",
-        "probe_id": "docprops.core.title",
-        "surface": "docProps/core.xml dc:title",
+        "action": "report_only",
+        "after": null,
+        "before": "docx_io golden fixture",
         "category": "content_leakage",
-        "severity": "medium",
-        "part": "docProps/core.xml",
+        "count": 1,
+        "evidence": [
+          "dc:title"
+        ],
+        "explanation": "docProps/core.xml dc:title named 'docx_io golden fixture' is present and would be cleaned by the current settings.",
+        "glossary_key": "Title",
+        "id": "obs_000023",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "dc:title",
-          "nested_path": null
+          "nested_path": null,
+          "value": "dc:title"
         },
-        "before": "docx_io golden fixture",
-        "after": null,
-        "count": 1,
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.title",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_title",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Title",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "medium",
+        "surface": "docProps/core.xml dc:title",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000021",
-        "probe_id": "styles.custom_names",
-        "surface": "word/styles.xml custom style ids and names",
-        "category": "organization",
-        "severity": "medium",
-        "part": "word/styles.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:styles/w:style[@w:customStyle='1']",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           "HeaderChar: Header Char",
           "FooterChar: Footer Char",
@@ -863,8 +1048,24 @@
           "Heading9Char: Heading 9 Char",
           "IntenseQuoteChar: Intense Quote Char"
         ],
-        "after": null,
+        "category": "organization",
         "count": 19,
+        "evidence": [
+          "w:styles/w:style[@w:customStyle='1']",
+          "count=19"
+        ],
+        "explanation": "word/styles.xml custom style ids and names is present and would be cleaned by the current settings.",
+        "glossary_key": "Custom Style Names",
+        "id": "obs_000024",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:styles/w:style[@w:customStyle='1']"
+        },
+        "part": "word/styles.xml",
+        "probe_id": "styles.custom_names",
         "samples": [
           "HeaderChar: Header Char",
           "FooterChar: Footer Char",
@@ -886,60 +1087,47 @@
           "Heading9Char: Heading 9 Char",
           "IntenseQuoteChar: Intense Quote Char"
         ],
-        "action": "report_only",
         "setting": "clean_style_names",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Custom Style Names",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "medium",
+        "surface": "word/styles.xml custom style ids and names",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000022",
-        "probe_id": "story.microsoft_namespaces",
-        "surface": "Elements in Microsoft extension namespaces",
-        "category": "software_device",
-        "severity": "low",
-        "part": null,
-        "locator": {
-          "kind": "xpath",
-          "value": "(namespace scan)",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           "http://schemas.microsoft.com/office/word/2010/wordml"
         ],
-        "after": null,
+        "category": "software_device",
         "count": 2,
-        "samples": [
-          "http://schemas.microsoft.com/office/word/2010/wordml"
-        ],
-        "action": "report_only",
-        "setting": "clean_microsoft_extension_xml",
-        "setting_enabled": true,
         "evidence": [
           "http://schemas.microsoft.com/office/word/2010/wordml x2"
         ],
+        "explanation": "Elements in Microsoft extension namespaces is present and would be cleaned by the current settings.",
         "glossary_key": "Nuclear Option: Microsoft Extension Namespaces",
-        "explanation": null,
+        "id": "obs_000025",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000023",
-        "probe_id": "story.nonstandard_namespaces",
-        "surface": "Elements in namespaces outside the OOXML core",
-        "category": "container",
-        "severity": "low",
-        "part": null,
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "(namespace scan)",
-          "nested_path": null
+          "nested_path": null,
+          "value": "(namespace scan)"
         },
+        "part": null,
+        "probe_id": "story.microsoft_namespaces",
+        "samples": [
+          "http://schemas.microsoft.com/office/word/2010/wordml"
+        ],
+        "setting": "clean_microsoft_extension_xml",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "Elements in Microsoft extension namespaces",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
         "before": [
           "http://schemas.openxmlformats.org/officeDocument/2006/bibliography",
           "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
@@ -949,20 +1137,8 @@
           "urn:schemas-microsoft-com:office:office",
           "urn:schemas-microsoft-com:vml"
         ],
-        "after": null,
+        "category": "container",
         "count": 66,
-        "samples": [
-          "http://schemas.openxmlformats.org/officeDocument/2006/bibliography",
-          "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
-          "http://schemas.openxmlformats.org/officeDocument/2006/math",
-          "http://schemas.openxmlformats.org/package/2006/content-types",
-          "http://schemas.openxmlformats.org/package/2006/relationships",
-          "urn:schemas-microsoft-com:office:office",
-          "urn:schemas-microsoft-com:vml"
-        ],
-        "action": "report_only",
-        "setting": "clean_nonstandard_xml",
-        "setting_enabled": true,
         "evidence": [
           "http://schemas.openxmlformats.org/officeDocument/2006/bibliography x1",
           "http://schemas.openxmlformats.org/officeDocument/2006/customXml x3",
@@ -972,632 +1148,1337 @@
           "urn:schemas-microsoft-com:office:office x4",
           "urn:schemas-microsoft-com:vml x2"
         ],
+        "explanation": "Elements in namespaces outside the OOXML core is present and would be cleaned by the current settings.",
         "glossary_key": "Nuclear Option: Non-Standard XML Namespaces",
-        "explanation": null,
+        "id": "obs_000026",
         "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000024",
-        "probe_id": "docprops.app.app_version",
-        "surface": "docProps/app.xml AppVersion",
-        "category": "software_device",
-        "severity": "low",
-        "part": "docProps/app.xml",
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:AppVersion",
-          "nested_path": null
+          "nested_path": null,
+          "value": "(namespace scan)"
         },
-        "before": "14.0000",
-        "after": null,
-        "count": 1,
-        "samples": [],
+        "part": null,
+        "probe_id": "story.nonstandard_namespaces",
+        "samples": [
+          "http://schemas.openxmlformats.org/officeDocument/2006/bibliography",
+          "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
+          "http://schemas.openxmlformats.org/officeDocument/2006/math",
+          "http://schemas.openxmlformats.org/package/2006/content-types",
+          "http://schemas.openxmlformats.org/package/2006/relationships",
+          "urn:schemas-microsoft-com:office:office",
+          "urn:schemas-microsoft-com:vml"
+        ],
+        "setting": "clean_nonstandard_xml",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "Elements in namespaces outside the OOXML core",
+        "timeline_refs": []
+      },
+      {
         "action": "report_only",
+        "after": null,
+        "before": "14.0000",
+        "category": "software_device",
+        "count": 1,
+        "evidence": [
+          "ep:AppVersion"
+        ],
+        "explanation": "docProps/app.xml AppVersion named '14.0000' is present and would be cleaned by the current settings.",
+        "glossary_key": "App Version",
+        "id": "obs_000027",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:AppVersion"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.app_version",
+        "samples": [],
         "setting": "clean_app_version",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "App Version",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "docProps/app.xml AppVersion",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000025",
-        "probe_id": "docprops.app.doc_security",
-        "surface": "docProps/app.xml DocSecurity",
+        "action": "report_only",
+        "after": null,
+        "before": "0",
         "category": "container",
-        "severity": "low",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:DocSecurity"
+        ],
+        "explanation": "docProps/app.xml DocSecurity named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Security",
+        "id": "obs_000028",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:DocSecurity",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:DocSecurity"
         },
-        "before": "0",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.doc_security",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_doc_security",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Security",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000026",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
         "severity": "low",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:Words",
-          "nested_path": null
-        },
-        "before": "0",
-        "after": null,
-        "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_statistics",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "surface": "docProps/app.xml DocSecurity",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000027",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
+        "action": "report_only",
+        "after": null,
+        "before": "0",
         "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:Characters",
-          "nested_path": null
-        },
-        "before": "0",
-        "after": null,
         "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_statistics",
-        "setting_enabled": true,
-        "evidence": [],
+        "evidence": [
+          "ep:Words"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' is present and would be cleaned by the current settings.",
         "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000028",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:CharactersWithSpaces",
-          "nested_path": null
-        },
-        "before": "0",
-        "after": null,
-        "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_statistics",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
         "id": "obs_000029",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:Lines",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:Words"
         },
-        "before": "0",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_statistics",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
       },
       {
+        "action": "report_only",
+        "after": null,
+        "before": "0",
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "ep:Characters"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
         "id": "obs_000030",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:Paragraphs",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:Characters"
         },
-        "before": "0",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_statistics",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
       },
       {
+        "action": "report_only",
+        "after": null,
+        "before": "0",
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "ep:CharactersWithSpaces"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
         "id": "obs_000031",
-        "probe_id": "docprops.app.statistics",
-        "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:Pages",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:CharactersWithSpaces"
         },
-        "before": "1",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_statistics",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
-      },
-      {
-        "id": "obs_000032",
-        "probe_id": "docprops.app.statistics",
+        "severity": "low",
         "surface": "docProps/app.xml document statistics",
-        "category": "content_leakage",
-        "severity": "low",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:HeadingPairs",
-          "nested_path": null
-        },
-        "before": "Title | 1",
-        "after": null,
-        "count": 1,
-        "samples": [],
-        "action": "report_only",
-        "setting": "clean_statistics",
-        "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Document Statistics",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "timeline_refs": []
       },
       {
-        "id": "obs_000033",
-        "probe_id": "docprops.app.total_time",
-        "surface": "docProps/app.xml TotalTime",
-        "category": "timestamps",
-        "severity": "low",
-        "part": "docProps/app.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "ep:TotalTime",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": "0",
-        "after": null,
+        "category": "content_leakage",
         "count": 1,
+        "evidence": [
+          "ep:Lines"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
+        "id": "obs_000032",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:Lines"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
         "samples": [],
+        "setting": "clean_statistics",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
+      },
+      {
         "action": "report_only",
+        "after": null,
+        "before": "0",
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "ep:Paragraphs"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
+        "id": "obs_000033",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:Paragraphs"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
+        "samples": [],
+        "setting": "clean_statistics",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "1",
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "ep:Pages"
+        ],
+        "explanation": "docProps/app.xml document statistics named '1' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
+        "id": "obs_000034",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:Pages"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
+        "samples": [],
+        "setting": "clean_statistics",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "Title | 1",
+        "category": "content_leakage",
+        "count": 1,
+        "evidence": [
+          "ep:HeadingPairs"
+        ],
+        "explanation": "docProps/app.xml document statistics named 'Title | 1' is present and would be cleaned by the current settings.",
+        "glossary_key": "Document Statistics",
+        "id": "obs_000035",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:HeadingPairs"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.statistics",
+        "samples": [],
+        "setting": "clean_statistics",
+        "setting_enabled": true,
+        "severity": "low",
+        "surface": "docProps/app.xml document statistics",
+        "timeline_refs": []
+      },
+      {
+        "action": "report_only",
+        "after": null,
+        "before": "0",
+        "category": "timestamps",
+        "count": 1,
+        "evidence": [
+          "ep:TotalTime"
+        ],
+        "explanation": "docProps/app.xml TotalTime named '0' is present and would be cleaned by the current settings.",
+        "glossary_key": "Total Editing Time",
+        "id": "obs_000036",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "ep:TotalTime"
+        },
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.total_time",
+        "samples": [],
         "setting": "clean_total_editing_time",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Total Editing Time",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "docProps/app.xml TotalTime",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000034",
-        "probe_id": "docprops.core.revision",
-        "surface": "docProps/core.xml cp:revision",
+        "action": "report_only",
+        "after": null,
+        "before": "1",
         "category": "software_device",
-        "severity": "low",
-        "part": "docProps/core.xml",
+        "count": 1,
+        "evidence": [
+          "cp:revision"
+        ],
+        "explanation": "docProps/core.xml cp:revision named '1' is present and would be cleaned by the current settings.",
+        "glossary_key": "Revision Number",
+        "id": "obs_000037",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "cp:revision",
-          "nested_path": null
+          "nested_path": null,
+          "value": "cp:revision"
         },
-        "before": "1",
-        "after": null,
-        "count": 1,
+        "part": "docProps/core.xml",
+        "probe_id": "docprops.core.revision",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_revision_number",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Revision Number",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "docProps/core.xml cp:revision",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000035",
-        "probe_id": "story.hyperlinks",
-        "surface": "w:hyperlink anchors and tooltips",
-        "category": "locations_paths",
-        "severity": "low",
-        "part": "word/document.xml",
-        "locator": {
-          "kind": "xpath",
-          "value": "w:hyperlink",
-          "nested_path": null
-        },
+        "action": "report_only",
+        "after": null,
         "before": [
           "anchor= tooltip="
         ],
-        "after": null,
+        "category": "locations_paths",
         "count": 1,
+        "evidence": [
+          "w:hyperlink",
+          "count=1"
+        ],
+        "explanation": "w:hyperlink anchors and tooltips is present and would be cleaned by the current settings.",
+        "glossary_key": "Hyperlink URLs",
+        "id": "obs_000038",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "xpath",
+          "nested_path": null,
+          "value": "w:hyperlink"
+        },
+        "part": "word/document.xml",
+        "probe_id": "story.hyperlinks",
         "samples": [
           "anchor= tooltip="
         ],
-        "action": "report_only",
         "setting": "clean_hyperlink_urls",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Hyperlink URLs",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "w:hyperlink anchors and tooltips",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000036",
-        "probe_id": "settings.fast_save",
-        "surface": "w:settings fast-save flags",
+        "action": "report_only",
+        "after": null,
+        "before": "present",
         "category": "container",
-        "severity": "low",
-        "part": "word/settings.xml",
+        "count": 1,
+        "evidence": [
+          "w:settings/w:savePreviewPicture",
+          "count=1"
+        ],
+        "explanation": "w:settings fast-save flags named 'present' is present and would be cleaned by the current settings.",
+        "glossary_key": "Fast Save Data",
+        "id": "obs_000039",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "w:settings/w:savePreviewPicture",
-          "nested_path": null
+          "nested_path": null,
+          "value": "w:settings/w:savePreviewPicture"
         },
-        "before": "present",
-        "after": null,
-        "count": 1,
+        "part": "word/settings.xml",
+        "probe_id": "settings.fast_save",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_fast_save_data",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Fast Save Data",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "low",
+        "surface": "w:settings fast-save flags",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000037",
-        "probe_id": "docprops.app.hyperlinks_changed",
-        "surface": "docProps/app.xml HyperlinksChanged",
+        "action": "report_only",
+        "after": null,
+        "before": "false",
         "category": "software_device",
-        "severity": "info",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:HyperlinksChanged"
+        ],
+        "explanation": "docProps/app.xml HyperlinksChanged named 'false' is present and would be cleaned by the current settings.",
+        "glossary_key": "Hyperlinks Changed Flag",
+        "id": "obs_000040",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:HyperlinksChanged",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:HyperlinksChanged"
         },
-        "before": "false",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.hyperlinks_changed",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_hyperlinks_changed",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Hyperlinks Changed Flag",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "info",
+        "surface": "docProps/app.xml HyperlinksChanged",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000038",
-        "probe_id": "docprops.app.links_up_to_date",
-        "surface": "docProps/app.xml LinksUpToDate",
+        "action": "report_only",
+        "after": null,
+        "before": "false",
         "category": "software_device",
-        "severity": "info",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:LinksUpToDate"
+        ],
+        "explanation": "docProps/app.xml LinksUpToDate named 'false' is present and would be cleaned by the current settings.",
+        "glossary_key": "Links Up-to-Date Flag",
+        "id": "obs_000041",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:LinksUpToDate",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:LinksUpToDate"
         },
-        "before": "false",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.links_up_to_date",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_links_up_to_date",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Links Up-to-Date Flag",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "info",
+        "surface": "docProps/app.xml LinksUpToDate",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000039",
-        "probe_id": "docprops.app.scale_crop",
-        "surface": "docProps/app.xml ScaleCrop",
+        "action": "report_only",
+        "after": null,
+        "before": "false",
         "category": "software_device",
-        "severity": "info",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:ScaleCrop"
+        ],
+        "explanation": "docProps/app.xml ScaleCrop named 'false' is present and would be cleaned by the current settings.",
+        "glossary_key": "Thumbnail Settings",
+        "id": "obs_000042",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:ScaleCrop",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:ScaleCrop"
         },
-        "before": "false",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.scale_crop",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_scale_crop",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Thumbnail Settings",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "info",
+        "surface": "docProps/app.xml ScaleCrop",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000040",
-        "probe_id": "docprops.app.shared_doc",
-        "surface": "docProps/app.xml SharedDoc",
+        "action": "report_only",
+        "after": null,
+        "before": "false",
         "category": "software_device",
-        "severity": "info",
-        "part": "docProps/app.xml",
+        "count": 1,
+        "evidence": [
+          "ep:SharedDoc"
+        ],
+        "explanation": "docProps/app.xml SharedDoc named 'false' is present and would be cleaned by the current settings.",
+        "glossary_key": "Shared Document Flag",
+        "id": "obs_000043",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "ep:SharedDoc",
-          "nested_path": null
+          "nested_path": null,
+          "value": "ep:SharedDoc"
         },
-        "before": "false",
-        "after": null,
-        "count": 1,
+        "part": "docProps/app.xml",
+        "probe_id": "docprops.app.shared_doc",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_shared_doc",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Shared Document Flag",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "info",
+        "surface": "docProps/app.xml SharedDoc",
+        "timeline_refs": []
       },
       {
-        "id": "obs_000041",
-        "probe_id": "settings.proof_state",
-        "surface": "w:settings/w:proofState",
+        "action": "report_only",
+        "after": null,
+        "before": {
+          "grammar": "clean",
+          "spelling": "clean"
+        },
         "category": "software_device",
-        "severity": "info",
-        "part": "word/settings.xml",
+        "count": 1,
+        "evidence": [
+          "w:settings/w:proofState",
+          "count=1"
+        ],
+        "explanation": "w:settings/w:proofState is present and would be cleaned by the current settings.",
+        "glossary_key": "Spell/Grammar State",
+        "id": "obs_000044",
+        "identity_refs": [],
+        "location_refs": [],
         "locator": {
           "kind": "xpath",
-          "value": "w:settings/w:proofState",
-          "nested_path": null
+          "nested_path": null,
+          "value": "w:settings/w:proofState"
         },
-        "before": {
-          "spelling": "clean",
-          "grammar": "clean"
-        },
-        "after": null,
-        "count": 1,
+        "part": "word/settings.xml",
+        "probe_id": "settings.proof_state",
         "samples": [],
-        "action": "report_only",
         "setting": "clean_spell_grammar_state",
         "setting_enabled": true,
-        "evidence": [],
-        "glossary_key": "Spell/Grammar State",
-        "explanation": null,
-        "identity_refs": [],
-        "timeline_refs": [],
-        "location_refs": []
+        "severity": "info",
+        "surface": "w:settings/w:proofState",
+        "timeline_refs": []
       }
     ],
     "observations_truncated": false,
-    "identities": [
-      {
-        "id": "idn_0001",
-        "kind": "person",
-        "value": "Golden Fixture Author",
-        "normalized": "golden fixture author",
-        "roles": [],
-        "sources": [
-          "docprops.core.creator"
+    "package": {
+      "post": null,
+      "pre": {
+        "nested_packages": [
+          "word/embeddings/oleObject1.bin"
         ],
-        "confidence": "exact"
-      },
-      {
-        "id": "idn_0002",
-        "kind": "person",
-        "value": "PriorAuthor",
-        "normalized": "priorauthor",
-        "roles": [],
-        "sources": [
-          "story.track_changes"
+        "part_count": 23,
+        "parts": [
+          {
+            "content_type": "application/xml",
+            "export_path": null,
+            "kind": "content_types",
+            "media_format": null,
+            "name": "[Content_Types].xml",
+            "nested_depth": 0,
+            "sha256": "6369c5d2657ab7db623fd70ecbc73ffda81c2caf020148778606bab950c2dcd9",
+            "size": 2580,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 462,
+              "compress_type": 8,
+              "crc": 23471926,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 2580,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
+            "export_path": null,
+            "kind": "relationships",
+            "media_format": null,
+            "name": "_rels/.rels",
+            "nested_depth": 0,
+            "sha256": "a9ae57efe9186f07d48303bcac5d54c7e359bf3f503939c03ad2954e5c59a5c4",
+            "size": 734,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 248,
+              "compress_type": 8,
+              "crc": 1078666873,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 734,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
+            "export_path": null,
+            "kind": "relationships",
+            "media_format": null,
+            "name": "customXml/_rels/item1.xml.rels",
+            "nested_depth": 0,
+            "sha256": "1ca6c9a64edcebe24ee703a54403611b322d96da33371779e742d2d3f7ed7a6c",
+            "size": 295,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 189,
+              "compress_type": 8,
+              "crc": 3588606526,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 295,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/xml",
+            "export_path": null,
+            "kind": "custom_xml",
+            "media_format": null,
+            "name": "customXml/item1.xml",
+            "nested_depth": 0,
+            "sha256": "a86086ffc5d8e83ebd6c71a55d1d2efaa31b137977f5f3a752366e1023612144",
+            "size": 262,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 167,
+              "compress_type": 8,
+              "crc": 3610935454,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 262,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
+            "export_path": null,
+            "kind": "custom_xml",
+            "media_format": null,
+            "name": "customXml/itemProps1.xml",
+            "nested_depth": 0,
+            "sha256": "c542307b13ec29a8b546217bb37936ab4822e044b265d2952985ec3d6afed24e",
+            "size": 354,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 225,
+              "compress_type": 8,
+              "crc": 1296874421,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 354,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.extended-properties+xml",
+            "export_path": null,
+            "kind": "doc_props",
+            "media_format": null,
+            "name": "docProps/app.xml",
+            "nested_depth": 0,
+            "sha256": "be664981c3141cddfc59362beb287ebf20d0773660e2dd6faac5968a5930a081",
+            "size": 1132,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 491,
+              "compress_type": 8,
+              "crc": 400284660,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 1132,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-package.core-properties+xml",
+            "export_path": null,
+            "kind": "doc_props",
+            "media_format": null,
+            "name": "docProps/core.xml",
+            "nested_depth": 0,
+            "sha256": "98c6ef79084f5f1edc3c0d977e89d218ef952b36afa57c564f7c8b2037e5857b",
+            "size": 763,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 390,
+              "compress_type": 8,
+              "crc": 72134838,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 763,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "image/jpeg",
+            "export_path": null,
+            "kind": "thumbnail",
+            "media_format": "jpeg",
+            "name": "docProps/thumbnail.jpeg",
+            "nested_depth": 0,
+            "sha256": "96367138dc44ce09bf2c8f0f8e49348a1478d2c5c0af69bbc2bbc38b63cdcead",
+            "size": 8324,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 1469,
+              "compress_type": 8,
+              "crc": 1742129314,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 8324,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
+            "export_path": null,
+            "kind": "relationships",
+            "media_format": null,
+            "name": "word/_rels/document.xml.rels",
+            "nested_depth": 0,
+            "sha256": "90da19b5668e8efc95c86c723167e27d9d511b114031586079987be89b8c12d2",
+            "size": 2297,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 443,
+              "compress_type": 8,
+              "crc": 621179554,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 2297,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+            "export_path": null,
+            "kind": "comments",
+            "media_format": null,
+            "name": "word/comments.xml",
+            "nested_depth": 0,
+            "sha256": "c4cf0d5bf9a196bcc3a53dc2fee73ab0584f6761a2a36f8081591dbecbb86b5c",
+            "size": 591,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 252,
+              "compress_type": 8,
+              "crc": 3422444314,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 591,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+            "export_path": null,
+            "kind": "document",
+            "media_format": null,
+            "name": "word/document.xml",
+            "nested_depth": 0,
+            "sha256": "86adb3740f46935402648f5327629d460560c9dc0f9fdc2839c677451ef5a1c0",
+            "size": 4201,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 1217,
+              "compress_type": 8,
+              "crc": 2087319993,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 4201,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.oleObject",
+            "export_path": null,
+            "kind": "embedding",
+            "media_format": null,
+            "name": "word/embeddings/oleObject1.bin",
+            "nested_depth": 0,
+            "sha256": "7b39d6152dd6f703e52ee3ddfd86cb3aaad9e5dadd2f97f1715315027592e6fb",
+            "size": 42,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 44,
+              "compress_type": 8,
+              "crc": 3271509619,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 42,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml",
+            "export_path": null,
+            "kind": "story",
+            "media_format": null,
+            "name": "word/endnotes.xml",
+            "nested_depth": 0,
+            "sha256": "69be07e95c480679d56fcfc20fb89caeffb44fb85bac42c796987b09791261cb",
+            "size": 370,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 216,
+              "compress_type": 8,
+              "crc": 919169444,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 370,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
+            "export_path": null,
+            "kind": "font_table",
+            "media_format": null,
+            "name": "word/fontTable.xml",
+            "nested_depth": 0,
+            "sha256": "79385fb7f60247507ecaffc292e9ebd52ea0657b8634f629ba6fccc54011d6bb",
+            "size": 2811,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 611,
+              "compress_type": 8,
+              "crc": 1939880443,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 2811,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+            "export_path": null,
+            "kind": "story",
+            "media_format": null,
+            "name": "word/footer1.xml",
+            "nested_depth": 0,
+            "sha256": "7ad5d60c64286f9b4b99d982b89e74c6b40b1b6ba1739b15e8497df062d54ab0",
+            "size": 1341,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 409,
+              "compress_type": 8,
+              "crc": 2926501178,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 1341,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
+            "export_path": null,
+            "kind": "story",
+            "media_format": null,
+            "name": "word/footnotes.xml",
+            "nested_depth": 0,
+            "sha256": "ee21a3d7ae2950b6be696e2638c2df13815d0282e5679efad7908d1b864dc785",
+            "size": 380,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 218,
+              "compress_type": 8,
+              "crc": 3662883796,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 380,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+            "export_path": null,
+            "kind": "story",
+            "media_format": null,
+            "name": "word/header1.xml",
+            "nested_depth": 0,
+            "sha256": "50ba3e5a816c36b2fe218a735d5699963fef6c555f122b9ec1f4c32740b6e7a3",
+            "size": 1341,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 410,
+              "compress_type": 8,
+              "crc": 1674672227,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 1341,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
+            "export_path": null,
+            "kind": "numbering",
+            "media_format": null,
+            "name": "word/numbering.xml",
+            "nested_depth": 0,
+            "sha256": "70976f19cbcd896e51890859fe6ecb3467a5a7ad0c040160fedc5a1993cb09ce",
+            "size": 5513,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 875,
+              "compress_type": 8,
+              "crc": 2307379344,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 5513,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+            "export_path": null,
+            "kind": "settings",
+            "media_format": null,
+            "name": "word/settings.xml",
+            "nested_depth": 0,
+            "sha256": "a776643567f4efe6427e8c65fb49e15a02bd8d65a25670d962053237cf043dc9",
+            "size": 2652,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 952,
+              "compress_type": 8,
+              "crc": 3002473768,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 2652,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+            "export_path": null,
+            "kind": "styles",
+            "media_format": null,
+            "name": "word/styles.xml",
+            "nested_depth": 0,
+            "sha256": "02d71a68ddb92c055e84526d6a9e45700be3872781ababf759241694bc30e384",
+            "size": 349458,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 12147,
+              "compress_type": 8,
+              "crc": 2578437127,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 349458,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.ms-word.stylesWithEffects+xml",
+            "export_path": null,
+            "kind": "styles",
+            "media_format": null,
+            "name": "word/stylesWithEffects.xml",
+            "nested_depth": 0,
+            "sha256": "463ae0928cf0d84775dbf8cf18d6c3029f6707c81bf590f6d6dd8757a5e93f15",
+            "size": 438131,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 13625,
+              "compress_type": 8,
+              "crc": 3548543328,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 438131,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.theme+xml",
+            "export_path": null,
+            "kind": "theme",
+            "media_format": null,
+            "name": "word/theme/theme1.xml",
+            "nested_depth": 0,
+            "sha256": "e3a8ab7db9ca7afca56f5f2820a56e8b660016c647773555b060b0a02ac76941",
+            "size": 10939,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 1734,
+              "compress_type": 8,
+              "crc": 3089252756,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 10939,
+              "flag_bits": 0
+            }
+          },
+          {
+            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml",
+            "export_path": null,
+            "kind": "web_settings",
+            "media_format": null,
+            "name": "word/webSettings.xml",
+            "nested_depth": 0,
+            "sha256": "349d36de7434d09f86987ff671d8814964a0588c1e630c06e562cda7e75e9f95",
+            "size": 438,
+            "text_excerpt": null,
+            "zip": {
+              "comment_bytes": 0,
+              "compress_size": 256,
+              "compress_type": 8,
+              "crc": 1407539944,
+              "create_system": 3,
+              "create_version": 20,
+              "date_time": [
+                2020,
+                1,
+                1,
+                0,
+                0,
+                0
+              ],
+              "external_attr": 25165824,
+              "extra_bytes": 0,
+              "extract_version": 20,
+              "file_size": 438,
+              "flag_bits": 0
+            }
+          }
         ],
-        "confidence": "exact"
-      },
-      {
-        "id": "idn_0003",
-        "kind": "person",
-        "value": "Tester",
-        "normalized": "tester",
-        "roles": [],
-        "sources": [
-          "container.comments_visible"
-        ],
-        "confidence": "exact"
+        "parts_truncated": false,
+        "total_bytes": 834949
       }
-    ],
-    "timeline": [
-      {
-        "id": "tev_0001",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "created",
-        "actor": null,
-        "source": "docprops.core.created"
-      },
-      {
-        "id": "tev_0002",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "modified",
-        "actor": null,
-        "source": "docprops.core.modified"
-      },
-      {
-        "id": "tev_0003",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "revision",
-        "actor": null,
-        "source": "story.track_changes"
-      },
-      {
-        "id": "tev_0004",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "revision",
-        "actor": null,
-        "source": "story.track_changes"
-      },
-      {
-        "id": "tev_0005",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "comment",
-        "actor": null,
-        "source": "container.comments_visible"
-      },
-      {
-        "id": "tev_0006",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "comment",
-        "actor": null,
-        "source": "container.comments_visible"
-      },
-      {
-        "id": "tev_0007",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "tz_known": true,
-        "precision": "second",
-        "kind": "comment",
-        "actor": null,
-        "source": "container.comments_visible"
-      }
-    ],
-    "locations": [
-      {
-        "id": "loc_0001",
-        "value": "Normal.dotm",
-        "kind": "template_path",
-        "derived_username": null,
-        "derived_host": null,
-        "sources": [
-          "docprops.app.template"
-        ]
-      },
-      {
-        "id": "loc_0002",
-        "value": "https://example.com/redact-me",
-        "kind": "url",
-        "derived_username": null,
-        "derived_host": "example.com",
-        "sources": [
-          "container.hyperlink_rels"
-        ]
-      }
-    ],
+    },
+    "residual_scan": {
+      "performed": false,
+      "phase": "P7"
+    },
+    "residuals": [],
+    "sessions": null,
     "software_fingerprint": {
-      "application": "Microsoft Macintosh Word",
       "app_version": "14.0000",
-      "compat_mode": "14",
+      "application": "Microsoft Macintosh Word",
+      "compat_mode": 14,
+      "confidence": "high",
+      "embedded_fonts": 0,
+      "evidence": [
+        "docProps/app.xml Application",
+        "docProps/app.xml AppVersion",
+        "word/settings.xml compatibilityMode",
+        "word/theme/theme1.xml"
+      ],
+      "font_table_size": 2811,
+      "latent_styles_count": 137,
       "mc_ignorable": {
         "word/document.xml": "w14 wp14",
+        "word/fontTable.xml": "w14",
+        "word/footer1.xml": "w14 wp14",
+        "word/header1.xml": "w14 wp14",
+        "word/numbering.xml": "w14 wp14",
+        "word/settings.xml": "w14",
         "word/styles.xml": "w14",
         "word/stylesWithEffects.xml": "w14 wp14",
-        "word/settings.xml": "w14",
-        "word/webSettings.xml": "w14",
-        "word/fontTable.xml": "w14",
-        "word/numbering.xml": "w14 wp14",
-        "word/header1.xml": "w14 wp14",
-        "word/footer1.xml": "w14 wp14"
+        "word/webSettings.xml": "w14"
+      },
+      "os_guess": "unix",
+      "producer_guess": "Microsoft Macintosh Word",
+      "theme_family": "Office Theme",
+      "xml_declarations": {
+        "docProps/app.xml": "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>",
+        "docProps/core.xml": "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>",
+        "word/document.xml": "<?xml version='1.0' encoding='utf-8'?>",
+        "word/settings.xml": "<?xml version='1.0' encoding='utf-8'?>"
       },
       "zip_producer": {
         "create_systems": [
@@ -1609,798 +2490,110 @@
         "entry_dates": [
           "2020-01-01"
         ]
-      },
-      "xml_declarations": {
-        "docProps/core.xml": "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>",
-        "docProps/app.xml": "<?xml version='1.0' encoding='UTF-8' standalone='yes'?>",
-        "word/document.xml": "<?xml version='1.0' encoding='utf-8'?>",
-        "word/settings.xml": "<?xml version='1.0' encoding='utf-8'?>"
-      },
-      "theme_family": "Office Theme",
-      "latent_styles_count": 137,
-      "font_table_size": 2811,
-      "embedded_fonts": 0,
-      "os_guess": "unix",
-      "producer_guess": "Microsoft Macintosh Word",
-      "confidence": "derived",
-      "evidence": [
-        "docProps/app.xml Application",
-        "docProps/app.xml AppVersion",
-        "word/settings.xml compatibilityMode",
-        "word/theme/theme1.xml"
-      ]
+      }
     },
-    "sessions": null,
-    "content_leakage": [],
-    "correlation_ids": [],
-    "package": {
-      "pre": {
-        "parts": [
-          {
-            "name": "[Content_Types].xml",
-            "content_type": "application/xml",
-            "size": 2580,
-            "sha256": "6369c5d2657ab7db623fd70ecbc73ffda81c2caf020148778606bab950c2dcd9",
-            "kind": "content_types",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 462,
-              "file_size": 2580,
-              "crc": 23471926,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "_rels/.rels",
-            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
-            "size": 734,
-            "sha256": "a9ae57efe9186f07d48303bcac5d54c7e359bf3f503939c03ad2954e5c59a5c4",
-            "kind": "relationships",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 248,
-              "file_size": 734,
-              "crc": 1078666873,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "customXml/_rels/item1.xml.rels",
-            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
-            "size": 295,
-            "sha256": "1ca6c9a64edcebe24ee703a54403611b322d96da33371779e742d2d3f7ed7a6c",
-            "kind": "relationships",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 189,
-              "file_size": 295,
-              "crc": 3588606526,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "customXml/item1.xml",
-            "content_type": "application/xml",
-            "size": 262,
-            "sha256": "a86086ffc5d8e83ebd6c71a55d1d2efaa31b137977f5f3a752366e1023612144",
-            "kind": "custom_xml",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 167,
-              "file_size": 262,
-              "crc": 3610935454,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "customXml/itemProps1.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.customXmlProperties+xml",
-            "size": 354,
-            "sha256": "c542307b13ec29a8b546217bb37936ab4822e044b265d2952985ec3d6afed24e",
-            "kind": "custom_xml",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 225,
-              "file_size": 354,
-              "crc": 1296874421,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "docProps/app.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.extended-properties+xml",
-            "size": 1132,
-            "sha256": "be664981c3141cddfc59362beb287ebf20d0773660e2dd6faac5968a5930a081",
-            "kind": "doc_props",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 491,
-              "file_size": 1132,
-              "crc": 400284660,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "docProps/core.xml",
-            "content_type": "application/vnd.openxmlformats-package.core-properties+xml",
-            "size": 763,
-            "sha256": "98c6ef79084f5f1edc3c0d977e89d218ef952b36afa57c564f7c8b2037e5857b",
-            "kind": "doc_props",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 390,
-              "file_size": 763,
-              "crc": 72134838,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "docProps/thumbnail.jpeg",
-            "content_type": "image/jpeg",
-            "size": 8324,
-            "sha256": "96367138dc44ce09bf2c8f0f8e49348a1478d2c5c0af69bbc2bbc38b63cdcead",
-            "kind": "thumbnail",
-            "nested_depth": 0,
-            "media_format": "jpeg",
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 1469,
-              "file_size": 8324,
-              "crc": 1742129314,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/_rels/document.xml.rels",
-            "content_type": "application/vnd.openxmlformats-package.relationships+xml",
-            "size": 2297,
-            "sha256": "90da19b5668e8efc95c86c723167e27d9d511b114031586079987be89b8c12d2",
-            "kind": "relationships",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 443,
-              "file_size": 2297,
-              "crc": 621179554,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/comments.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
-            "size": 591,
-            "sha256": "c4cf0d5bf9a196bcc3a53dc2fee73ab0584f6761a2a36f8081591dbecbb86b5c",
-            "kind": "comments",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 252,
-              "file_size": 591,
-              "crc": 3422444314,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/document.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
-            "size": 4201,
-            "sha256": "86adb3740f46935402648f5327629d460560c9dc0f9fdc2839c677451ef5a1c0",
-            "kind": "document",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 1217,
-              "file_size": 4201,
-              "crc": 2087319993,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/embeddings/oleObject1.bin",
-            "content_type": "application/vnd.openxmlformats-officedocument.oleObject",
-            "size": 42,
-            "sha256": "7b39d6152dd6f703e52ee3ddfd86cb3aaad9e5dadd2f97f1715315027592e6fb",
-            "kind": "embedding",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 44,
-              "file_size": 42,
-              "crc": 3271509619,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/endnotes.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml",
-            "size": 370,
-            "sha256": "69be07e95c480679d56fcfc20fb89caeffb44fb85bac42c796987b09791261cb",
-            "kind": "story",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 216,
-              "file_size": 370,
-              "crc": 919169444,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/fontTable.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml",
-            "size": 2811,
-            "sha256": "79385fb7f60247507ecaffc292e9ebd52ea0657b8634f629ba6fccc54011d6bb",
-            "kind": "font_table",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 611,
-              "file_size": 2811,
-              "crc": 1939880443,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/footer1.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
-            "size": 1341,
-            "sha256": "7ad5d60c64286f9b4b99d982b89e74c6b40b1b6ba1739b15e8497df062d54ab0",
-            "kind": "story",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 409,
-              "file_size": 1341,
-              "crc": 2926501178,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/footnotes.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml",
-            "size": 380,
-            "sha256": "ee21a3d7ae2950b6be696e2638c2df13815d0282e5679efad7908d1b864dc785",
-            "kind": "story",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 218,
-              "file_size": 380,
-              "crc": 3662883796,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/header1.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
-            "size": 1341,
-            "sha256": "50ba3e5a816c36b2fe218a735d5699963fef6c555f122b9ec1f4c32740b6e7a3",
-            "kind": "story",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 410,
-              "file_size": 1341,
-              "crc": 1674672227,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/numbering.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml",
-            "size": 5513,
-            "sha256": "70976f19cbcd896e51890859fe6ecb3467a5a7ad0c040160fedc5a1993cb09ce",
-            "kind": "numbering",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 875,
-              "file_size": 5513,
-              "crc": 2307379344,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/settings.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
-            "size": 2652,
-            "sha256": "a776643567f4efe6427e8c65fb49e15a02bd8d65a25670d962053237cf043dc9",
-            "kind": "settings",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 952,
-              "file_size": 2652,
-              "crc": 3002473768,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/styles.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
-            "size": 349458,
-            "sha256": "02d71a68ddb92c055e84526d6a9e45700be3872781ababf759241694bc30e384",
-            "kind": "styles",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 12147,
-              "file_size": 349458,
-              "crc": 2578437127,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/stylesWithEffects.xml",
-            "content_type": "application/vnd.ms-word.stylesWithEffects+xml",
-            "size": 438131,
-            "sha256": "463ae0928cf0d84775dbf8cf18d6c3029f6707c81bf590f6d6dd8757a5e93f15",
-            "kind": "styles",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 13625,
-              "file_size": 438131,
-              "crc": 3548543328,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/theme/theme1.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.theme+xml",
-            "size": 10939,
-            "sha256": "e3a8ab7db9ca7afca56f5f2820a56e8b660016c647773555b060b0a02ac76941",
-            "kind": "theme",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 1734,
-              "file_size": 10939,
-              "crc": 3089252756,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          },
-          {
-            "name": "word/webSettings.xml",
-            "content_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml",
-            "size": 438,
-            "sha256": "349d36de7434d09f86987ff671d8814964a0588c1e630c06e562cda7e75e9f95",
-            "kind": "web_settings",
-            "nested_depth": 0,
-            "media_format": null,
-            "zip": {
-              "date_time": [
-                2020,
-                1,
-                1,
-                0,
-                0,
-                0
-              ],
-              "create_system": 3,
-              "create_version": 20,
-              "extract_version": 20,
-              "compress_type": 8,
-              "compress_size": 256,
-              "file_size": 438,
-              "crc": 1407539944,
-              "external_attr": 25165824,
-              "extra_bytes": 0,
-              "comment_bytes": 0,
-              "flag_bits": 0
-            },
-            "text_excerpt": null,
-            "export_path": null
-          }
-        ],
-        "part_count": 23,
-        "total_bytes": 834949,
-        "nested_packages": [
-          "word/embeddings/oleObject1.bin"
-        ],
-        "parts_truncated": false
+    "timeline": [
+      {
+        "actor": null,
+        "count": 1,
+        "id": "tev_0005",
+        "kind": "zip_entry",
+        "precision": "second",
+        "source": "container.zip_entry_metadata",
+        "ts_iso": "2020-01-01T00:00:00",
+        "ts_raw": "2020-01-01T00:00:00",
+        "tz_known": false
       },
-      "post": null
+      {
+        "actor": null,
+        "count": 1,
+        "id": "tev_0001",
+        "kind": "created",
+        "precision": "second",
+        "source": "docprops.core.created",
+        "ts_iso": "2020-01-01T00:00:00+00:00",
+        "ts_raw": "2020-01-01T00:00:00Z",
+        "tz_known": true
+      },
+      {
+        "actor": null,
+        "count": 1,
+        "id": "tev_0002",
+        "kind": "modified",
+        "precision": "second",
+        "source": "docprops.core.modified",
+        "ts_iso": "2020-01-01T00:00:00+00:00",
+        "ts_raw": "2020-01-01T00:00:00Z",
+        "tz_known": true
+      },
+      {
+        "actor": "PriorAuthor",
+        "count": 2,
+        "id": "tev_0003",
+        "kind": "revision",
+        "precision": "second",
+        "source": "story.track_changes",
+        "ts_iso": "2020-01-01T00:00:00+00:00",
+        "ts_raw": "2020-01-01T00:00:00Z",
+        "tz_known": true
+      },
+      {
+        "actor": "Tester",
+        "count": 3,
+        "id": "tev_0004",
+        "kind": "comment",
+        "precision": "second",
+        "source": "container.comments_visible",
+        "ts_iso": "2020-01-01T00:00:00+00:00",
+        "ts_raw": "2020-01-01T00:00:00Z",
+        "tz_known": true
+      }
+    ],
+    "warnings": []
+  },
+  "inventory_version": 2,
+  "summary": {
+    "file_extension": "docx",
+    "file_name": "ks.docx",
+    "input_sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4",
+    "metadata_preset": "custom",
+    "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "report_type": "metadata_only",
+    "scrub_datetime": "2026-09-19T16:27:45.869533Z",
+    "size_bytes": 39726,
+    "total_cleaned": 0,
+    "total_observed": 88,
+    "total_preserved": 0,
+    "total_unchanged": 0
+  },
+  "warnings": [
+    {
+      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
+      "details": "/word/styles.xml/styles: 349402 chars > 20000 chars",
+      "message": "A metadata text/XML preview was truncated before report retention."
     },
-    "diff": null,
-    "integrity": null,
-    "residuals": [],
-    "residual_scan": {
-      "performed": false,
-      "phase": "P7"
+    {
+      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
+      "details": "/word/stylesWithEffects.xml/styles: 438074 chars > 20000 chars",
+      "message": "A metadata text/XML preview was truncated before report retention."
     },
-    "warnings": [],
-    "forensic_findings": [],
-    "budgets": {
-      "max_observations": 5000,
-      "max_samples": 20,
-      "max_residuals": 500,
-      "max_timeline": 2000,
-      "max_parts": 2000,
-      "max_excerpt_chars": 2000,
-      "max_bytes": 4194304,
-      "max_string_chars": 20000,
-      "max_list_items": 200
+    {
+      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
+      "details": "/word/styles.xml/styles: 349402 chars > 20000 chars",
+      "message": "A metadata text/XML preview was truncated before report retention."
+    },
+    {
+      "code": "METADATA_CAPTURE_TEXT_TRUNCATED",
+      "details": "/word/stylesWithEffects.xml/styles: 438074 chars > 20000 chars",
+      "message": "A metadata text/XML preview was truncated before report retention."
+    },
+    {
+      "code": "FORENSIC_BINARY_EXPORTS_DISABLED",
+      "message": "Embedded binary export is disabled by default. Enable forensic export mode to write binary artifacts."
+    },
+    {
+      "code": "DEEP_EXPLORER_DISABLED",
+      "message": "Forensic package expansion is disabled by default. Enable forensic export mode to include copied package parts and raw text indexes."
     }
-  }
+  ]
 }
