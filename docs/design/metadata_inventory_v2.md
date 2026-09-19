@@ -1,6 +1,8 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1 and P2 implemented.** P1: the OPC package layer
+Status: **Phases P1, S1, P2 and S2 implemented; the S2 review (F1-F9, O1, O2, O4)
+is closed** -- every finding fixed with its own test, see the S2 sections below
+for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 71
 `MetadataCleaningSettings` fields, the plan/stream restructure of
@@ -416,7 +418,7 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
 | `MetadataExplorerView.swift` | `NavigationSplitView`, toolbar search/filters/snapshot/actions |
 | `Sections/*` | Overview, Observations (+ `.inspector`), Warnings, Residuals & Integrity, and the placeholder |
 | `Components/*` | `SeverityBadge`, `ActionBadge`, `KeyValueGrid` |
-| `Security/*` | `ReportPathContainment` and `ReportBurner`, extracted from `ReportViewer` and shared with it |
+| `Security/*` | `ReportPathContainment` and `ReportBurner`, extracted from `ReportViewer` and shared with it -- including `ReportBurner.collectBinaryExportURLs`, moved there in the S2 review so the explorer's burn and `ReportViewer.burnReport` erase the exact same set of files (the `binary_exports`/`large_exports` paths a report JSON names, not just its HTML/JSON pair and `forensic_explorer/`); the two burns are byte-for-byte identical now, which was not true before that fix |
 | `MetadataExplorerLauncher.swift` | The `DocumentRedactionViewModel` extension that opens the window and supplies every outward action |
 
 `MetadataSettingField`/`MetadataCleaningSettings.fieldRegistry` (71 entries:
@@ -469,6 +471,45 @@ directory. Untrusted document metadata reaches the screen only as a Swift
   Python field and no sheet row; it is never encoded, which is what the coverage
   test asserts.
 
+## S2 review closure (2026-09-19)
+
+Every finding from the S2 code review fixed, each with its own test:
+
+- **F1** the explorer's burn now erases `binary_exports`/`large_exports` paths too
+  (`ReportBurner.collectBinaryExportURLs`, moved from `ReportViewer`).
+- **F2** `ReportBurner.secureEraseFile`/`secureEraseDirectory` unlink a symlink
+  instead of following/descending into it; `ReportPathContainment.isContained`
+  resolves symlinks before comparing paths.
+- **F3** `severityRank` on both `InventoryObservation` and `InventoryResidual`
+  was negating an already-descending-severity order, sorting least-severe
+  first; both now pass `severity.order` through unchanged.
+- **F4** the four facet menus follow the current snapshot, not every
+  observation in the inventory; `reveal(observationID:)` is a no-op returning
+  `false` for an observation no snapshot can show.
+- **F5** the facets and the Observations table's sorted rows are memoized on
+  `MetadataExplorerViewModel`'s existing generation-keyed cache instead of
+  recomputing on every SwiftUI body evaluation.
+- **F6** the explorer window's dedupe/close key is a synthetic
+  `MetadataInventoryStore.RecordID.representedURL`, not the record's
+  (sometimes-`nil`-until-loaded) `jsonURL`.
+- **F7** the source-grep security-invariant tests now also scan the explorer's
+  entry points in `ContentView.swift`/`MarcutApp.swift` (via marker comments),
+  and assert the precise invariant: `NSWorkspace.shared.open` never appears,
+  `activateFileViewerSelecting` may.
+- **F8** (this document) `groups` is emptied to `{}`, not stripped; the
+  Verification section now carries the current `swift test` count.
+- **F9** a second "Jump to setting" while the metadata sheet is open now
+  re-focuses: `MetadataCleaningSheet` observes `initialFocusKey` with
+  `.onChange`, not only `.onAppear`.
+- **O1** `MetadataInventoryStore.generations` entries are pruned on
+  `evict`/`clearAll`, backed by a single monotonic counter so pruning cannot
+  reintroduce the N2 race it looks similar to.
+- **O2** `PythonKitBridge`'s two `extraEnv` literals build their inventory-v2
+  keys from `ProcessRunner.inventoryV2EnvironmentKeys` instead of duplicating
+  the strings.
+- **O4** the `clearAll` race test asserts the specific `StoreError.unknownRecord`
+  case instead of catching any error.
+
 ## Verification
 
 ```bash
@@ -477,7 +518,10 @@ PYTHONPATH=src/python python3 -m pytest -q
 
 Regenerating the two committed Swift fixtures (from the repo root, with the
 project venv; the synthetic kitchen sink only, never `sample-files/`, and with
-`MARCUT_ENABLE_DEEP_EXPLORER` unset, then `groups`/`deep_explorer` stripped):
+`MARCUT_ENABLE_DEEP_EXPLORER` unset, so `deep_explorer` is stripped and the
+legacy `groups` table is emptied to `{}` rather than stripped -- `pipeline.py`
+always writes the key, just with no entries when the explorer that populates
+it did not run):
 
 ```
 tests.docx_io_golden.fixtures.build_kitchen_sink_docx -> ks.docx
@@ -504,6 +548,8 @@ S1:
 ```bash
 swift test --package-path src/swift/MarcutApp
 ```
+
+263 tests, 4 skipped, 0 failures as of the S2 review closure (2026-09-19).
 
 The `Metadata inventory v2` section of `MarcutAppTests.swift` decodes both
 committed fixtures whole (`Tests/MarcutAppTests/Fixtures/`, generated by
