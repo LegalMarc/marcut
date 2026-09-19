@@ -69,11 +69,12 @@ class TestParity:
     def test_settings_count_matches_the_shipped_fields(self):
         """71 settings shipped before the metadata-inventory-v2 work, plus
         the two P2 added (``normalize_container``,
-        ``anonymize_revision_authors``). A bare count is a weak test, but it
+        ``anonymize_revision_authors``) and the one P3 added
+        (``replace_unparseable_media``). A bare count is a weak test, but it
         is the one that catches a field added to the dataclass and nowhere
         else, so it is updated deliberately per phase rather than derived.
         """
-        assert len(SETTING_FIELDS) == 73
+        assert len(SETTING_FIELDS) == 74
 
 
 class TestParityFailsLoudly:
@@ -230,9 +231,14 @@ class TestLookups:
         probes = REGISTRY.by_setting("clean_author")
         assert [p.spec.id for p in probes] == ["docprops.core.creator"]
 
-    def test_by_setting_includes_the_legacy_probe(self):
+    def test_image_metadata_is_owned_by_the_media_probe_alone(self):
+        """P3: image scrubbing moved out of ``LegacyZipProbe`` entirely, so
+        the media probe is now the *only* claimant of ``clean_image_exif``
+        -- the transitional map shrank, which is what ADR 0001 requires of
+        every phase."""
         ids = {p.spec.id for p in REGISTRY.by_setting("clean_image_exif")}
-        assert {"media.image_metadata", LegacyZipProbe.id} <= ids
+        assert ids == {"media.image_metadata"}
+        assert "clean_image_exif" not in LEGACY_ZIP_SETTINGS
 
     def test_by_scope(self):
         assert all(

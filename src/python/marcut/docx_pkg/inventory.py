@@ -364,6 +364,12 @@ def _derive_action(
         return Action.REPORT_ONLY
     if scrub_action is not None and scrub_action.action is Action.FAILED:
         return Action.FAILED
+    if scrub_action is not None and scrub_action.action is Action.UNSUPPORTED:
+        # P3: a fail-closed binary parser refused this part, so the bytes are
+        # untouched *by design*. Before and after are therefore equal, which
+        # would otherwise read as PRESERVED and fire a misleading
+        # SCRUB_NO_EFFECT warning; UNSUPPORTED is the honest answer.
+        return Action.UNSUPPORTED
     if before is None:
         return Action.INTRODUCED
     if after is None:

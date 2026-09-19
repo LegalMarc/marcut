@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import struct
 import zlib
+from dataclasses import dataclass
+from dataclasses import field as dc_field
 from typing import Callable, Dict, List, Optional
 
 from . import gif, icc, jpeg, png, tiff, webp
+from ...inventory_schema import SEVERITY_ORDER
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
 __all__ = [
@@ -27,6 +30,8 @@ __all__ = [
     "BinaryParseError",
     "Format",
     "GPS_KINDS",
+    "MediaExamination",
+    "examine",
     "PLACEHOLDER_IMAGE_TEXT",
     "PLACEHOLDER_RUN_KINDS",
     "Severity",
@@ -116,6 +121,54 @@ def strip_media(data: bytes, fmt: Optional[Format] = None) -> StripResult:
     if result.changed and result.data == data:  # pragma: no cover - defensive
         result.changed = False
     return result
+
+
+@dataclass
+class MediaExamination:
+    """What one pass over a media part learned.
+
+    ``unsupported`` is set when the format is recognized but could not be
+    parsed (so a scrub would fail closed), or when the magic bytes match no
+    format this package handles. ``observations`` is empty in both cases.
+    """
+
+    format: Format
+    observations: List[BinaryObservation] = dc_field(default_factory=list)
+    unsupported: Optional[str] = None
+
+    @property
+    def parseable(self) -> bool:
+        return self.unsupported is None
+
+    @property
+    def has_gps(self) -> bool:
+        return has_gps(self.observations)
+
+    @property
+    def top_severity(self) -> Severity:
+        if not self.observations:
+            return default_severity(self.format)
+        return min(
+            (o.severity for o in self.observations),
+            key=lambda severity: SEVERITY_ORDER.get(severity.value, 99),
+        )
+
+
+def examine(data: bytes) -> MediaExamination:
+    """Sniff, inspect, and find out whether a strip would succeed.
+
+    The parseability answer costs a second pass over the bytes (the strip is
+    attempted and its output dropped), which is what makes an ``unsupported``
+    observation trustworthy: it means the scrub really would refuse this
+    part, not merely that inspection found nothing.
+    """
+    fmt = sniff(data)
+    if fmt is Format.UNKNOWN:
+        return MediaExamination(fmt, [], "unrecognized media format")
+    result = strip_media(data, fmt)
+    if result.unsupported is not None:
+        return MediaExamination(fmt, [], result.unsupported)
+    return MediaExamination(fmt, inspect_media(data, fmt))
 
 
 def has_gps(observations: List[BinaryObservation]) -> bool:

@@ -2,7 +2,7 @@
 
 Slice 3 of the docx_io package split (docs/design/docx_io_package_split.md,
 Section 4). Extracted from ``DocxMap._rewrite_docx_zip`` in ``docx_io.py``:
-relationship-target sanitization, JPEG/PNG binary metadata stripping,
+relationship-target sanitization,
 namespace/element pruning, custom-style renaming, chart-label redaction,
 ``.rels``/``[Content_Types].xml`` rewriting, and the orphan-detection +
 ZIP-rewrite loop.
@@ -90,68 +90,6 @@ def _sanitize_target(target: str, r_type: str, settings: MetadataCleaningSetting
     if settings.clean_external_links and _is_file_path(target):
         return "urn:marcut:redacted"
     return target
-
-
-#: JPEG application markers treated as metadata (APP1 Exif/XMP, APP13 IPTC).
-#: Shared with ``probes/media.py``'s sniffing inspect so detection and removal
-#: can never disagree about what counts as image metadata.
-JPEG_METADATA_MARKERS = (0xE1, 0xED)
-
-#: PNG ancillary chunks treated as metadata. Shared with ``probes/media.py``.
-PNG_METADATA_CHUNKS = (b"tEXt", b"iTXt", b"zTXt", b"eXIf")
-
-
-def _strip_jpeg_metadata(data: bytes) -> Tuple[bytes, bool]:
-    if not data.startswith(b"\xFF\xD8"):
-        return data, False
-    out = bytearray(b"\xFF\xD8")
-    i = 2
-    changed = False
-    while i + 1 < len(data):
-        if data[i] != 0xFF:
-            out.extend(data[i:])
-            break
-        # Skip fill bytes
-        while i < len(data) and data[i] == 0xFF:
-            i += 1
-        if i >= len(data):
-            break
-        marker = data[i]
-        i += 1
-        if marker == 0xDA:  # SOS
-            out.extend(b"\xFF\xDA")
-            out.extend(data[i:])
-            break
-        if i + 1 >= len(data):
-            break
-        length = (data[i] << 8) + data[i + 1]
-        segment_end = min(i + length, len(data))
-        if marker in JPEG_METADATA_MARKERS:  # APP1/APP13
-            changed = True
-        else:
-            out.extend(b"\xFF" + bytes([marker]))
-            out.extend(data[i:segment_end])
-        i = segment_end
-    return bytes(out), changed
-
-
-def _strip_png_metadata(data: bytes) -> Tuple[bytes, bool]:
-    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-        return data, False
-    out = bytearray(data[:8])
-    i = 8
-    changed = False
-    while i + 8 <= len(data):
-        length = int.from_bytes(data[i:i + 4], "big")
-        chunk_type = data[i + 4:i + 8]
-        chunk_end = i + 12 + length
-        chunk = data[i:chunk_end]
-        if chunk_type in PNG_METADATA_CHUNKS:
-            changed = True
-        else:
-            out.extend(chunk)
-        i = chunk_end
-    return bytes(out), changed
 
 
 def _remove_lang_elements(root: etree._Element) -> bool:
@@ -521,15 +459,6 @@ def _transform_entry(
         updated, changed = _update_content_types(data, plan.removed_parts)
         return (updated if changed else data), changed
 
-    if settings.clean_image_exif and name.startswith("word/media/"):
-        lower = name.lower()
-        if lower.endswith((".jpg", ".jpeg")):
-            updated, changed = _strip_jpeg_metadata(data)
-            return (updated if changed else data), changed
-        if lower.endswith(".png"):
-            updated, changed = _strip_png_metadata(data)
-            return (updated if changed else data), changed
-
     if settings.clean_embedded_fonts and name == "word/fontTable.xml":
         root = _safe_fromstring(data)
         changed = False
@@ -638,7 +567,6 @@ LEGACY_ZIP_SETTINGS: Tuple[str, ...] = (
     "clean_user_paths",
     "clean_internal_urls",
     "clean_external_links",
-    "clean_image_exif",
     "clean_style_names",
     "clean_language_settings",
     "clean_chart_labels",
@@ -694,8 +622,6 @@ def _legacy_setting_attribution(
         hits.append("clean_orphaned_parts")
     if settings.clean_style_names and name == "word/styles.xml":
         hits.append("clean_style_names")
-    if settings.clean_image_exif and lname.startswith("word/media/"):
-        hits.append("clean_image_exif")
     if settings.clean_chart_labels and "chart" in lname:
         hits.append("clean_chart_labels")
     if settings.clean_external_links and name.endswith(".rels"):
@@ -865,6 +791,9 @@ def rewrite_docx_zip(
                 plan.orphaned_parts.update(produced.orphaned_parts)
                 plan.style_id_map.update(produced.style_id_map)
                 plan.style_name_map.update(produced.style_name_map)
+                plan.quarantined_media.update(produced.quarantined_media)
+                for part_name, rel_ids in produced.quarantine_refs.items():
+                    plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
         if plan is None:
             from .probes.base import RemovalPlan
 

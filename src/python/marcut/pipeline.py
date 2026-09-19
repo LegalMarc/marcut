@@ -11,7 +11,9 @@ import logging
 from dataclasses import fields
 from typing import List, Dict, Any, Tuple, Optional, Callable, TypedDict, Set
 from .version import __version__
+from .docx_pkg import binary as _binary_media
 from .docx_pkg.document import DocxMap
+from .docx_pkg.probes.media import MAX_MEDIA_BYTES as _MEDIA_INSPECT_MAX_BYTES
 from .docx_pkg.settings import MetadataCleaningSettings
 from .docx_revisions import accept_revisions_in_docx_bytes
 from .chunker import make_chunks
@@ -3871,22 +3873,24 @@ def _read_metadata_values(dm) -> dict:
                 })
         values['external_links'] = external_targets
 
-        # ========== IMAGE EXIF DETECTION ==========
+        # ========== IMAGE METADATA DETECTION ==========
+        # P3: the same parsers the scrub uses (``docx_pkg/binary``) rather
+        # than a substring sniff for ``Exif``/``eXIf`` in two formats, so the
+        # legacy report and the v2 inventory cannot disagree about which
+        # images carry metadata. Any part whose magic bytes name a format we
+        # parse is examined, wherever it lives in the package.
         exif_images = []
         for part in dm.doc.part.package.parts:
             name = str(part.partname)
-            if not name.startswith("/word/media/"):
-                continue
             data = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if data is None:
+            if not data:
                 continue
-            has_exif = False
-            if name.lower().endswith((".jpg", ".jpeg")) and b"Exif" in data[:4096]:
-                has_exif = True
-            if name.lower().endswith(".png") and b"eXIf" in data:
-                has_exif = True
-            if has_exif:
-                exif_images.append(name)
+            if len(data) > _MEDIA_INSPECT_MAX_BYTES:
+                continue
+            examination = _binary_media.examine(data)
+            if examination.observations or not examination.parseable:
+                if examination.format is not _binary_media.Format.UNKNOWN:
+                    exif_images.append(name)
         values['image_exif'] = exif_images
 
         # ========== STYLE NAMES ==========

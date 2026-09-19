@@ -25,9 +25,10 @@ import hashlib
 import random
 import shutil
 import zipfile
+from collections import Counter
 from dataclasses import fields
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 from xml.etree import ElementTree as ET
 
 import pytest
@@ -35,6 +36,7 @@ import pytest
 from marcut.docx_pkg.opc.reltypes import is_hyperlink_relationship_type
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg import zip_postprocess as NEW
+from tests import binary_fixtures as bfx
 from tests.docx_io_golden import fixtures as fx
 from tests.legacy import zip_postprocess_pre_p1 as OLD
 
@@ -47,7 +49,9 @@ from tests.legacy import zip_postprocess_pre_p1 as OLD
 #: ``tests/test_docx_revisions_gaps.py``). Note also that
 #: ``normalize_container`` never reaches ``rewrite_docx_zip`` at all -- it
 #: runs in ``DocxMap._finalize_container``, outside this gate by design.
-POST_P1_SETTINGS = frozenset({"normalize_container", "anonymize_revision_authors"})
+POST_P1_SETTINGS = frozenset({
+    "normalize_container", "anonymize_revision_authors", "replace_unparseable_media",
+})
 
 FIELDS: Tuple[str, ...] = tuple(
     f.name for f in fields(MetadataCleaningSettings) if f.name not in POST_P1_SETTINGS
@@ -110,10 +114,12 @@ def _build_synthetic_docx(path: Path, *, duplicate_entry: bool, malformed_rels: 
         z.writestr("word/ink/ink1.xml", _INK)
         if malformed_rels:
             z.writestr("word/_rels/header9.xml.rels", _BAD_RELS)
-        z.writestr(
-            "word/media/image1.png",
-            b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x04tEXtabcd\x00\x00\x00\x00",
-        )
+        # A real, CRC-valid PNG (P3): the previous stand-in had a deliberately
+        # bogus CRC, which the new chunk-walking parser correctly refuses --
+        # it would have compared "old stripped a chunk" against "new failed
+        # closed and kept it", which is not the media difference this gate is
+        # meant to reason about.
+        z.writestr("word/media/image1.png", bfx.build_png())
 
 
 def _zip_identity(path: Path) -> List[Tuple[str, tuple, int, int, int, int, str]]:
@@ -168,7 +174,8 @@ def _parse_relationships(data: bytes) -> Dict[str, Tuple[str, str, str]]:
 
 
 def _is_expected_b1_difference(
-    kw: Dict[str, bool], old_rows, new_rows, old_path: Path, new_path: Path
+    kw: Dict[str, bool], old_rows, new_rows, old_path: Path, new_path: Path,
+    differing: Optional[List[str]] = None,
 ) -> bool:
     """The one documented exception. ``clean_hyperlink_urls`` never governs
     relationship removal inside ``zip_postprocess.py`` at all (in either
@@ -201,7 +208,8 @@ def _is_expected_b1_difference(
     new_by_name = {row[0]: row for row in new_rows}
     if set(old_by_name) != set(new_by_name):
         return False
-    differing = [name for name in old_by_name if old_by_name[name] != new_by_name[name]]
+    if differing is None:
+        differing = [name for name in old_by_name if old_by_name[name] != new_by_name[name]]
     if differing != ["word/_rels/document.xml.rels"]:
         return False
 
@@ -213,6 +221,101 @@ def _is_expected_b1_difference(
         return {rid: rel for rid, rel in rels.items() if not is_hyperlink_relationship_type(rel[0])}
 
     return _sans_hyperlinks(old_rels) == _sans_hyperlinks(new_rels)
+
+
+_MEDIA_PREFIXES = ("word/media/", "docProps/thumbnail")
+
+
+def _png_chunk_types(data: bytes) -> Counter:
+    """Chunk types in a PNG, counted. A deliberately independent walker: the
+    gate must not be validated by the parser it is gating."""
+    counts: Counter = Counter()
+    index = 8
+    while index + 12 <= len(data):
+        length = int.from_bytes(data[index:index + 4], "big")
+        counts[data[index + 4:index + 8]] += 1
+        index += 12 + length
+    return counts
+
+
+def _png_idat(data: bytes) -> bytes:
+    payloads = []
+    index = 8
+    while index + 12 <= len(data):
+        length = int.from_bytes(data[index:index + 4], "big")
+        if data[index + 4:index + 8] == b"IDAT":
+            payloads.append(data[index + 8:index + 8 + length])
+        index += 12 + length
+    return b"".join(payloads)
+
+
+def _jpeg_segments(data: bytes) -> Tuple[Counter, bytes]:
+    """``(marker counts, entropy-coded scan bytes)`` -- independent walker."""
+    counts: Counter = Counter()
+    scan = b""
+    index = 2
+    while index + 1 < len(data):
+        if data[index] != 0xFF:
+            break
+        marker = data[index + 1]
+        index += 2
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
+            counts[marker] += 1
+            if marker == 0xD9:
+                break
+            continue
+        length = int.from_bytes(data[index:index + 2], "big")
+        counts[marker] += 1
+        index += length
+        if marker == 0xDA:
+            end = data.find(b"\xff\xd9", index)
+            end = len(data) if end < 0 else end
+            scan = data[index:end]
+            index = end
+    return counts, scan
+
+
+def _media_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
+    """One media entry's difference is the P3 deepening and nothing else.
+
+    ``clean_image_exif`` no longer means "JPEG APP1/APP13 and four PNG text
+    chunks in ``word/media/``"; it means every raster format, everywhere a
+    picture lives, with the ICC profile scrubbed in place
+    (``docx_pkg/binary/``, ADR 0003). The new pass therefore removes a strict
+    superset of what the frozen pre-P1 code removed. That is allowed here
+    only when the new side's segment/chunk types are a **subset** of the old
+    side's -- nothing new may appear -- and the pixel payload is byte
+    identical. Any other media difference, and any difference in a non-media
+    part, still fails the gate.
+    """
+    if old_bytes.startswith(b"\x89PNG") and new_bytes.startswith(b"\x89PNG"):
+        old_types, new_types = _png_chunk_types(old_bytes), _png_chunk_types(new_bytes)
+        return (
+            all(new_types[t] <= old_types[t] for t in new_types)
+            and _png_idat(old_bytes) == _png_idat(new_bytes)
+        )
+    if old_bytes.startswith(b"\xff\xd8") and new_bytes.startswith(b"\xff\xd8"):
+        old_markers, old_scan = _jpeg_segments(old_bytes)
+        new_markers, new_scan = _jpeg_segments(new_bytes)
+        return (
+            all(new_markers[m] <= old_markers[m] for m in new_markers)
+            and old_scan == new_scan
+        )
+    return False
+
+
+def _media_differences_explained(
+    kw: Dict[str, bool], names: List[str], old_path: Path, new_path: Path
+) -> bool:
+    if not names:
+        return True
+    if not kw.get("clean_image_exif"):
+        return False
+    with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
+        return all(
+            _media_difference_explained(zold.read(name), znew.read(name))
+            for name in names
+        )
 
 
 def _run_both(src: Path, tmp_path: Path, kw: Dict[str, bool]):
@@ -242,7 +345,20 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
     old_rows, new_rows = _zip_identity(a), _zip_identity(b)
     if old_rows == new_rows:
         return
-    assert _is_expected_b1_difference(kw, old_rows, new_rows, a, b), (
+    old_by_name = {row[0]: row for row in old_rows}
+    new_by_name = {row[0]: row for row in new_rows}
+    differing = (
+        sorted(n for n in old_by_name if old_by_name[n] != new_by_name.get(n))
+        if set(old_by_name) == set(new_by_name) else None
+    )
+    if differing is not None:
+        media = [n for n in differing if n.startswith(_MEDIA_PREFIXES)]
+        rest = [n for n in differing if n not in media]
+        if _media_differences_explained(kw, media, a, b) and (
+            not rest or _is_expected_b1_difference(kw, old_rows, new_rows, a, b, rest)
+        ):
+            return
+    raise AssertionError(
         f"[{label}/{name}] byte-identity regression with settings {kw}: "
         f"old={old_rows} new={new_rows}"
     )

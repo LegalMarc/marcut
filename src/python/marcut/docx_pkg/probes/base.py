@@ -172,6 +172,13 @@ class RemovalPlan:
 
     removed_parts: set = field(default_factory=set)
     orphaned_parts: set = field(default_factory=set)
+    #: Media parts a recognized-format parser refused, which
+    #: ``replace_unparseable_media`` drops rather than ship unscrubbed.
+    quarantined_media: set = field(default_factory=set)
+    #: ``{story part -> relationship ids}`` pointing at a quarantined part,
+    #: resolved in the plan phase from the ``.rels`` parts alone so the
+    #: stream phase never has to look a relationship up.
+    quarantine_refs: Dict[str, set] = field(default_factory=dict)
     style_id_map: Dict[str, str] = field(default_factory=dict)
     style_name_map: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)

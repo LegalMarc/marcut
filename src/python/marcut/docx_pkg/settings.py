@@ -143,6 +143,11 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     # from the disabling one rather than assuming that prefix.
     ("--no-normalize-container", "normalize_container"),
     ("--no-anonymize-revision-authors", "anonymize_revision_authors"),
+    # Media (metadata inventory v2, phase P3). Off in every preset: it drops
+    # a picture rather than shipping one Marcut could not parse, so it is an
+    # opt-in trade of fidelity for certainty. Same naming caveat as the two
+    # above -- ``positive_flag_for`` derives ``--replace-unparseable-media``.
+    ("--no-replace-unparseable-media", "replace_unparseable_media"),
 ]
 
 
@@ -373,6 +378,14 @@ class MetadataCleaningSettings:
     #: comment that survives a scrub (``clean_track_changes`` off, or
     #: comments retained).
     anonymize_revision_authors: bool = True
+
+    # Media (metadata inventory v2, phase P3)
+    #: Replace an image Marcut recognized but could not parse with a
+    #: ``[REDACTED IMAGE]`` run: the part, its relationship and its
+    #: ``Override`` are removed. Off in every preset -- a fail-closed parser
+    #: leaves such an image untouched by default, which keeps the document
+    #: intact at the cost of shipping that one image's metadata.
+    replace_unparseable_media: bool = False
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
