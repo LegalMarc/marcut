@@ -265,6 +265,42 @@ struct InventoryTimestamp: Decodable, Hashable, CustomStringConvertible {
     }
 }
 
+/// A reference to the inspected (or produced) document. The contract is moving
+/// from a bare absolute-path string to an object carrying `file_name` and
+/// `sha256` -- an absolute path is itself a location leak -- so this decodes
+/// either shape and exposes both views.
+struct InventoryDocumentRef: Decodable, Hashable {
+    /// The whole string, when Python wrote the pre-object shape.
+    let path: String?
+    let fileName: String?
+    let sha256: String?
+
+    enum CodingKeys: String, CodingKey {
+        case fileName = "file_name"
+        case sha256
+        case path
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            path = raw
+            fileName = (raw as NSString).lastPathComponent
+            sha256 = nil
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decodeIfPresent(String.self, forKey: .path)
+        fileName = try container.decodeIfPresent(String.self, forKey: .fileName)
+        sha256 = try container.decodeIfPresent(String.self, forKey: .sha256)
+    }
+
+    /// What the explorer shows: the file name when one is known, else whatever
+    /// string the report carried.
+    var displayName: String {
+        fileName ?? path ?? ""
+    }
+}
+
 // MARK: - Leaf models
 
 struct InventoryLocator: Decodable, Hashable {
@@ -392,6 +428,9 @@ struct InventoryTimelineEvent: Decodable, Identifiable {
     let kind: InventoryTimelineKind
     let actor: String?
     let source: String
+    /// How many identical events were folded into this one. Absent in the first
+    /// v2 output, where every event stood for exactly one occurrence.
+    let count: Int
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -402,6 +441,7 @@ struct InventoryTimelineEvent: Decodable, Identifiable {
         case kind
         case actor
         case source
+        case count
     }
 
     init(from decoder: Decoder) throws {
@@ -414,6 +454,7 @@ struct InventoryTimelineEvent: Decodable, Identifiable {
         kind = try container.decodeIfPresent(InventoryTimelineKind.self, forKey: .kind) ?? .other
         actor = try container.decodeIfPresent(String.self, forKey: .actor)
         source = try container.decodeIfPresent(String.self, forKey: .source) ?? ""
+        count = try container.decodeIfPresent(Int.self, forKey: .count) ?? 1
     }
 
     /// The best `Date` available: the parsed ISO form, else a parse of the raw
@@ -452,6 +493,8 @@ struct InventoryLocation: Decodable, Identifiable {
 struct InventorySoftwareFingerprint: Decodable {
     let application: String?
     let appVersion: String?
+    /// An OOXML compatibility level. Written as a string in the first v2 output
+    /// and as an integer afterwards; either decodes.
     let compatMode: String?
     let mcIgnorable: [String: String]
     /// `Dict[str, Any]` in the contract -- deliberately open, so it stays `JSONValue`.
@@ -463,7 +506,10 @@ struct InventorySoftwareFingerprint: Decodable {
     let embeddedFonts: Int?
     let osGuess: String?
     let producerGuess: String?
-    /// `Optional[str]` in the contract, not an enum -- mirrored as written.
+    /// Kept as the raw string rather than an enum: the contract has written both
+    /// a derivation label (`derived`/`none`) and a confidence level
+    /// (`high`/`medium`/`low`) here, and neither set is worth losing to an
+    /// `.unknown` case.
     let confidence: String?
     let evidence: [String]
 
@@ -505,7 +551,13 @@ struct InventorySoftwareFingerprint: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         application = try container.decodeIfPresent(String.self, forKey: .application)
         appVersion = try container.decodeIfPresent(String.self, forKey: .appVersion)
-        compatMode = try container.decodeIfPresent(String.self, forKey: .compatMode)
+        if let raw = try? container.decodeIfPresent(String.self, forKey: .compatMode) {
+            compatMode = raw
+        } else if let number = try container.decodeIfPresent(Int.self, forKey: .compatMode) {
+            compatMode = String(number)
+        } else {
+            compatMode = nil
+        }
         mcIgnorable = try container.decodeIfPresent([String: String].self, forKey: .mcIgnorable) ?? [:]
         zipProducer = try container.decodeIfPresent([String: JSONValue].self, forKey: .zipProducer) ?? [:]
         xmlDeclarations = try container.decodeIfPresent([String: String].self, forKey: .xmlDeclarations) ?? [:]
@@ -880,8 +932,8 @@ struct InventoryForensicFinding: Decodable, Identifiable {
 }
 
 struct InventoryDocumentInfo: Decodable {
-    let input: String
-    let output: String?
+    let input: InventoryDocumentRef?
+    let output: InventoryDocumentRef?
     let preset: String?
     let settings: [String: Bool]
     let generatedAt: InventoryTimestamp?
@@ -898,8 +950,8 @@ struct InventoryDocumentInfo: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        input = try container.decodeIfPresent(String.self, forKey: .input) ?? ""
-        output = try container.decodeIfPresent(String.self, forKey: .output)
+        input = try container.decodeIfPresent(InventoryDocumentRef.self, forKey: .input)
+        output = try container.decodeIfPresent(InventoryDocumentRef.self, forKey: .output)
         preset = try container.decodeIfPresent(String.self, forKey: .preset)
         settings = try container.decodeIfPresent([String: Bool].self, forKey: .settings) ?? [:]
         generatedAt = try container.decodeIfPresent(InventoryTimestamp.self, forKey: .generatedAt)

@@ -2646,6 +2646,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNotNil(inventory.package?.post, "a scrub run inventories both package sides")
         XCTAssertEqual(inventory.document?.preset, "maximum")
         XCTAssertNotNil(inventory.document?.output)
+        XCTAssertEqual(inventory.document?.input?.displayName, "ks.docx")
         XCTAssertTrue(
             inventory.observations.contains { $0.action == .removed },
             "a maximum-preset scrub of the kitchen sink must record removals"
@@ -2950,6 +2951,49 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(payload.inventory?.mode, .inspect)
         XCTAssertEqual(payload.summary.reportType, "metadata_only")
         XCTAssertEqual(payload.summary.totalObserved, 88)
+    }
+
+    /// Four contract fields are being reshaped on the Python side after review:
+    /// `document.input`/`output` from a path string to an object, `compat_mode`
+    /// from a string to an integer, `software_fingerprint.confidence` from a
+    /// derivation label to a level, and `timeline[].count` added. Both shapes must
+    /// decode, so the Swift side never has to land in lockstep with Python.
+    func testInventoryDecodesBothDocumentRefAndCompatModeShapes() throws {
+        let objectShape = """
+        {"inventory_version": 2, "inventory": {"inventory_version": 2, "mode": "scrub",
+          "document": {
+            "input": {"file_name": "ks.docx", "sha256": "abc123"},
+            "output": {"file_name": "ks_scrubbed.docx", "sha256": "def456"},
+            "generated_at": "2026-09-19T12:00:00+00:00"
+          },
+          "software_fingerprint": {"compat_mode": 15, "confidence": "high"},
+          "timeline": [{"id": "tl_1", "ts_raw": "2026-09-19T12:00:00Z", "kind": "created", "count": 3}]
+        }}
+        """
+        let object = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(objectShape.data(using: .utf8))))
+        XCTAssertEqual(object.document?.input?.fileName, "ks.docx")
+        XCTAssertEqual(object.document?.input?.sha256, "abc123")
+        XCTAssertEqual(object.document?.input?.displayName, "ks.docx")
+        XCTAssertNil(object.document?.input?.path)
+        XCTAssertEqual(object.softwareFingerprint.compatMode, "15")
+        XCTAssertEqual(object.softwareFingerprint.confidence, "high")
+        XCTAssertEqual(object.timeline.first?.count, 3)
+
+        let stringShape = """
+        {"inventory_version": 2, "inventory": {"inventory_version": 2, "mode": "scrub",
+          "document": {"input": "/tmp/ks.docx", "output": "/tmp/out/ks.docx",
+                       "generated_at": "2026-09-19T12:00:00+00:00"},
+          "software_fingerprint": {"compat_mode": "14", "confidence": "derived"},
+          "timeline": [{"id": "tl_1", "ts_raw": "2026-09-19T12:00:00Z", "kind": "created"}]
+        }}
+        """
+        let string = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(stringShape.data(using: .utf8))))
+        XCTAssertEqual(string.document?.input?.path, "/tmp/ks.docx")
+        XCTAssertEqual(string.document?.input?.displayName, "ks.docx")
+        XCTAssertNil(string.document?.input?.sha256)
+        XCTAssertEqual(string.softwareFingerprint.compatMode, "14")
+        XCTAssertEqual(string.softwareFingerprint.confidence, "derived")
+        XCTAssertEqual(string.timeline.first?.count, 1, "an absent count means one occurrence")
     }
 
     /// `MARCUT_INVENTORY_MAX_OBSERVATIONS` is 5000, so the largest inventory the
