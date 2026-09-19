@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from docx import Document
 
 from .hardening import MetadataHardener
+from .probes.base import ScrubAction
 from .revision_writer import RevisionWriter
 from .scan import DocumentIndex
 from .settings import MetadataCleaningSettings
@@ -58,6 +59,10 @@ class DocxMap:
         self._hardening = MetadataHardener(
             self.doc, self.warnings, self._index._iter_part_elements
         )
+        # Raw-ZIP scrub actions, filled by ``_postprocess_zip``. Paired with
+        # the hardener's own trail by ``scrub_actions`` below and consumed by
+        # the inventory builder to decide each observation's action.
+        self._zip_actions: List[ScrubAction] = []
         self._revisions = RevisionWriter(
             self.doc,
             self.index,
@@ -113,6 +118,11 @@ class DocxMap:
         self.doc.save(path)
         self._postprocess_zip(path)
 
+    @property
+    def scrub_actions(self) -> List[ScrubAction]:
+        """Every scrub action performed on this document, object graph first."""
+        return list(self._hardening.actions) + list(self._zip_actions)
+
     def _postprocess_zip(self, path: str):
         settings = getattr(self, "_metadata_settings", None)
         if settings is None:
@@ -138,7 +148,10 @@ class DocxMap:
         ``DocxMap._rewrite_docx_zip(None, path, settings)`` -- keep working
         unchanged; it does not use ``self``.
         """
-        _rewrite_docx_zip_impl(path, settings)
+        # ``self`` is None when called unbound (see the docstring above), so
+        # the action list is fetched defensively rather than attribute-accessed.
+        actions = getattr(self, "_zip_actions", None)
+        _rewrite_docx_zip_impl(path, settings, actions=actions)
 
     def _iter_part_elements(self) -> Iterable[Any]:
         """Extracted to marcut/docx_pkg/scan.py (docx_io package split,

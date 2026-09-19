@@ -23,6 +23,7 @@ from .model_enhanced import (
     LLMChunkExtractionFailed,
 )
 from .cluster import ClusterTable
+from .inventory_schema import INVENTORY_VERSION, MetadataInventory
 from .confidence import combine, low_conf
 from .report import write_report, write_json_file, make_private_file
 from .report_schema import (
@@ -1890,6 +1891,15 @@ def _finalize_and_write(
                 warnings=warnings,
                 content_path=output_temp_path,
             )
+            _attach_inventory(
+                report,
+                input_path=input_path,
+                output_path=output_temp_path,
+                settings=metadata_settings,
+                mode="scrub",
+                warnings=warnings,
+                actions=getattr(dm, "scrub_actions", None),
+            )
             # Validate the in-memory shape before it ever reaches the T7
             # temp write -- a schema-invalid report must never be staged
             # for atomic promotion. See report_schema.ScrubReport.
@@ -2733,6 +2743,52 @@ def _final_output_file_info(temp_path: str, final_path: str) -> Dict[str, Any]:
         else:
             info.pop(key, None)
     return info
+
+
+def _attach_inventory(
+    report: dict,
+    *,
+    input_path: str,
+    output_path: Optional[str],
+    settings,
+    mode: str,
+    warnings: Optional[List[Dict[str, Any]]] = None,
+    actions: Optional[List[Any]] = None,
+) -> None:
+    """Attach the v2 metadata inventory to a scrub/metadata report.
+
+    ``inventory_version`` is always stamped so a reader can tell a v2-capable
+    build from an older one; the inventory itself is emitted only when
+    ``MARCUT_INVENTORY_V2`` is set (docs/design/metadata_inventory_v2.md).
+    Building it must never fail a redaction: any error becomes a warning on
+    the report, and the report is written without the inventory.
+    """
+    from .docx_pkg.inventory import build_inventory, inventory_enabled
+
+    report["inventory_version"] = INVENTORY_VERSION
+    if not inventory_enabled():
+        return
+    try:
+        inventory = build_inventory(
+            input_path,
+            output_path,
+            settings,
+            mode=mode,
+            warnings=list(warnings or []),
+            actions=list(actions or []),
+            preset=os.environ.get("MARCUT_METADATA_PRESET") or None,
+        )
+        payload = inventory.model_dump(mode="json")
+        # Re-validate the serialized form: the report writer only ever sees
+        # this dict, so this is the boundary that must be schema-clean.
+        MetadataInventory.model_validate(payload)
+        report["inventory"] = payload
+    except Exception as exc:
+        report.setdefault("warnings", []).append({
+            "code": "INVENTORY_BUILD_FAILED",
+            "message": "The detailed metadata inventory could not be built for this document.",
+            "details": str(exc),
+        })
 
 
 def _read_metadata_values(dm) -> dict:
@@ -4765,6 +4821,15 @@ def scrub_metadata_only(
             warnings=getattr(dm, "warnings", []) or None,
         )
         report["summary"]["report_type"] = "scrub"
+        _attach_inventory(
+            report,
+            input_path=input_path,
+            output_path=output_path,
+            settings=metadata_settings,
+            mode="scrub",
+            warnings=getattr(dm, "warnings", []),
+            actions=getattr(dm, "scrub_actions", None),
+        )
 
         # Validate the tuple payload before it crosses the PythonKit bridge --
         # see report_schema.MetadataScrubPayload and step 3 of
@@ -4784,11 +4849,15 @@ def metadata_report_only(
     input_path: str,
     report_path: str,
     debug: bool = False,
+    *,
+    generate_html: bool = True,
 ) -> Tuple[bool, str, dict, str, str]:
     """
     Generate a read-only metadata report without modifying the document.
 
-    Returns (success, error, report_dict, json_path, html_path).
+    Returns (success, error, report_dict, json_path, html_path). With
+    ``generate_html=False`` (``marcut inspect --no-html``) the HTML render is
+    skipped and ``html_path`` comes back empty; the tuple arity is unchanged.
     """
     del debug
     try:
@@ -4818,6 +4887,14 @@ def metadata_report_only(
         report["summary"]["total_unchanged"] = 0
         report["summary"]["total_observed"] = total_observed
         report["summary"]["report_type"] = "metadata_only"
+        _attach_inventory(
+            report,
+            input_path=input_path,
+            output_path=None,
+            settings=metadata_settings,
+            mode="inspect",
+            warnings=getattr(dm, "warnings", []),
+        )
 
         for grp in report.get("groups", {}).values():
             for field in grp:
@@ -4831,6 +4908,9 @@ def metadata_report_only(
         # ScrubReport check in run_redaction().
         MetadataReportPayload.model_validate(report)
         write_json_file(report_path, report)
+
+        if not generate_html:
+            return True, "", report, report_path, ""
 
         try:
             from .report_html import generate_report_from_json_file

@@ -1,12 +1,15 @@
 import argparse
-import sys
 import json
 import os
 import shlex
-from .unified_redactor import run_unified_redaction
+import sys
+from collections import Counter
+
+from .docx_pkg.inventory import INVENTORY_ENV_FLAG
+from .docx_pkg.settings import CLI_ARG_PAIRS
 from .preflight import ensure_ollama_ready
 from .progress import create_progress_callback, ProgressEvent
-from .docx_pkg.settings import CLI_ARG_PAIRS
+from .unified_redactor import run_unified_redaction
 from .model_config import default_model_id, default_temperature, default_skip_confidence
 
 
@@ -20,6 +23,125 @@ def _parse_mode(value: str) -> str:
             "constrained_overrides, or llm_overrides."
         )
     return normalized
+
+
+def _add_metadata_flags(parser: argparse.ArgumentParser) -> None:
+    """Register the metadata preset/settings/override flags on a subcommand.
+
+    Shared by ``redact`` and ``inspect`` so ``CLI_ARG_PAIRS`` is turned into
+    argparse flags in exactly one place -- a new setting reaches both
+    subcommands by appearing in that table, and nowhere else.
+    """
+    parser.add_argument(
+        "--metadata-preset",
+        choices=["maximum", "balanced", "none", "custom"],
+        default=None,
+        help="Metadata cleaning preset for scrub behavior."
+    )
+    parser.add_argument(
+        "--metadata-settings-json",
+        default=None,
+        help="Full metadata settings JSON payload (field->bool) for exact checkbox parity."
+    )
+    parser.add_argument(
+        "--metadata-args",
+        default=None,
+        help="Raw metadata override flags string (e.g. '--no-clean-headers-footers --clean-created-date')."
+    )
+    parser.add_argument(
+        "--no-clean-review-comments",
+        dest="metadata_overrides",
+        action="append_const",
+        const="--no-clean-review-comments",
+        help=argparse.SUPPRESS
+    )
+    parser.add_argument(
+        "--clean-review-comments",
+        dest="metadata_overrides",
+        action="append_const",
+        const="--clean-review-comments",
+        help=argparse.SUPPRESS
+    )
+    for no_clean_flag, _field in CLI_ARG_PAIRS:
+        clean_flag = no_clean_flag.replace("--no-clean-", "--clean-", 1)
+        parser.add_argument(
+            no_clean_flag,
+            dest="metadata_overrides",
+            action="append_const",
+            const=no_clean_flag,
+            help=argparse.SUPPRESS
+        )
+        parser.add_argument(
+            clean_flag,
+            dest="metadata_overrides",
+            action="append_const",
+            const=clean_flag,
+            help=argparse.SUPPRESS
+        )
+
+
+def _apply_metadata_env(args: argparse.Namespace) -> None:
+    """Translate the metadata flags into the MARCUT_* env the pipeline reads."""
+    metadata_overrides = list(getattr(args, "metadata_overrides", []) or [])
+    raw_metadata_args = getattr(args, "metadata_args", None)
+    if raw_metadata_args:
+        metadata_overrides.extend(shlex.split(raw_metadata_args))
+    metadata_args_value = " ".join(metadata_overrides).strip()
+    if metadata_args_value:
+        os.environ["MARCUT_METADATA_ARGS"] = metadata_args_value
+    else:
+        os.environ.pop("MARCUT_METADATA_ARGS", None)
+
+    if getattr(args, "metadata_preset", None):
+        os.environ["MARCUT_METADATA_PRESET"] = args.metadata_preset
+    else:
+        os.environ.pop("MARCUT_METADATA_PRESET", None)
+
+    if getattr(args, "metadata_settings_json", None):
+        os.environ["MARCUT_METADATA_SETTINGS_JSON"] = args.metadata_settings_json
+    else:
+        os.environ.pop("MARCUT_METADATA_SETTINGS_JSON", None)
+
+
+def run_inspect(args: argparse.Namespace) -> int:
+    """``marcut inspect``: write a metadata report without touching the document.
+
+    Returns the process exit code: 0 on success, 2 on failure.
+    """
+    from . import pipeline
+
+    _apply_metadata_env(args)
+    # The inspect subcommand exists to surface the v2 inventory, so it opts in
+    # for the caller rather than making them remember the env var.
+    os.environ[INVENTORY_ENV_FLAG] = "1"
+
+    ok, error, report, json_path, html_path = pipeline.metadata_report_only(
+        args.inp,
+        args.report,
+        getattr(args, "debug", False),
+        generate_html=not args.no_html,
+    )
+    if not ok:
+        print(f"Metadata inspection failed: {error}", file=sys.stderr)
+        return 2
+
+    inventory = report.get("inventory") or {}
+    observations = inventory.get("observations") or []
+    print(f"Inspected: {args.inp}")
+    print(f"JSON report: {json_path}")
+    if html_path:
+        print(f"HTML report: {html_path}")
+    print(f"Observations: {len(observations)}")
+    counts = Counter(str(obs.get("severity", "unknown")) for obs in observations)
+    for severity in ("critical", "high", "medium", "low", "info"):
+        if counts.get(severity):
+            print(f"  {severity:<8} {counts[severity]}")
+    identities = inventory.get("identities") or []
+    if identities:
+        print(f"Identities: {len(identities)}")
+    for warning in report.get("warnings") or []:
+        print(f"  warning: {warning.get('code')}: {warning.get('message')}", file=sys.stderr)
+    return 0
 
 
 def build():
@@ -62,57 +184,23 @@ def build():
     r.add_argument("--debug", action="store_true")
     r.add_argument("--timing", action="store_true", help="Show detailed phase timing breakdown")
     r.add_argument("--llm-detail", action="store_true", help="Show detailed LLM sub-phase timing (implies --timing)")
-    r.add_argument(
-        "--metadata-preset",
-        choices=["maximum", "balanced", "none", "custom"],
-        default=None,
-        help="Metadata cleaning preset for scrub behavior."
-    )
-    r.add_argument(
-        "--metadata-settings-json",
-        default=None,
-        help="Full metadata settings JSON payload (field->bool) for exact checkbox parity."
-    )
-    r.add_argument(
-        "--metadata-args",
-        default=None,
-        help="Raw metadata override flags string (e.g. '--no-clean-headers-footers --clean-created-date')."
-    )
-    r.add_argument(
-        "--no-clean-review-comments",
-        dest="metadata_overrides",
-        action="append_const",
-        const="--no-clean-review-comments",
-        help=argparse.SUPPRESS
-    )
-    r.add_argument(
-        "--clean-review-comments",
-        dest="metadata_overrides",
-        action="append_const",
-        const="--clean-review-comments",
-        help=argparse.SUPPRESS
-    )
-    for no_clean_flag, _ in CLI_ARG_PAIRS:
-        clean_flag = no_clean_flag.replace("--no-clean-", "--clean-", 1)
-        r.add_argument(
-            no_clean_flag,
-            dest="metadata_overrides",
-            action="append_const",
-            const=no_clean_flag,
-            help=argparse.SUPPRESS
-        )
-        r.add_argument(
-            clean_flag,
-            dest="metadata_overrides",
-            action="append_const",
-            const=clean_flag,
-            help=argparse.SUPPRESS
-        )
+    _add_metadata_flags(r)
+
+    i = sp.add_parser("inspect", help="Report a DOCX file's metadata without modifying it")
+    i.add_argument("--in", dest="inp", required=True)
+    i.add_argument("--report", dest="report", required=True)
+    i.add_argument("--no-html", action="store_true", help="Write only the JSON report.")
+    i.add_argument("--debug", action="store_true")
+    _add_metadata_flags(i)
+
     return p
 
 
 def main():
     a = build().parse_args()
+
+    if a.cmd == "inspect":
+        sys.exit(run_inspect(a))
 
     format_schema = None
     if getattr(a, "format_schema", None):
@@ -126,25 +214,7 @@ def main():
             except json.JSONDecodeError as exc:
                 raise SystemExit(f"--format-schema must be a JSON file path or inline JSON: {exc}") from exc
 
-    metadata_overrides = list(getattr(a, "metadata_overrides", []) or [])
-    raw_metadata_args = getattr(a, "metadata_args", None)
-    if raw_metadata_args:
-        metadata_overrides.extend(shlex.split(raw_metadata_args))
-    metadata_args_value = " ".join(metadata_overrides).strip()
-    if metadata_args_value:
-        os.environ["MARCUT_METADATA_ARGS"] = metadata_args_value
-    else:
-        os.environ.pop("MARCUT_METADATA_ARGS", None)
-
-    if getattr(a, "metadata_preset", None):
-        os.environ["MARCUT_METADATA_PRESET"] = a.metadata_preset
-    else:
-        os.environ.pop("MARCUT_METADATA_PRESET", None)
-
-    if getattr(a, "metadata_settings_json", None):
-        os.environ["MARCUT_METADATA_SETTINGS_JSON"] = a.metadata_settings_json
-    else:
-        os.environ.pop("MARCUT_METADATA_SETTINGS_JSON", None)
+    _apply_metadata_env(a)
 
     # Create CLI progress callback that outputs messages for SwiftUI parsing.
     # The single progress_callback registered for a run (bridge schema
