@@ -11,8 +11,6 @@ import SwiftUI
 struct TimelineSectionView: View {
     @ObservedObject var viewModel: MetadataExplorerViewModel
 
-    @State private var hoveredPointID: String?
-
     private var model: TimelineAnalyzer.Model {
         viewModel.timeline
     }
@@ -72,15 +70,144 @@ struct TimelineSectionView: View {
                 // Over five years of history, a fixed-width chart puts every event
                 // in one column; scrolling keeps the marks separable.
                 ScrollView(.horizontal) {
-                    chart.frame(width: max(900, CGFloat(points.count) * 40))
+                    timelineChart.frame(width: max(900, CGFloat(points.count) * 40))
                 }
             } else {
-                chart
+                timelineChart
             }
         }
     }
 
-    private var chart: some View {
+    // F8: the chart and its hover state live in their own child view
+    // (`TimelineChartView`) rather than inline here. `hoveredPointID` used to be
+    // `@State` on this whole section, so every mouse move re-evaluated the
+    // section's entire `body` -- including `anomalyList` and `unplacedTable`,
+    // neither of which the hover touches -- instead of only the chart that
+    // actually redraws.
+    private var timelineChart: some View {
+        TimelineChartView(
+            model: model,
+            points: points,
+            revealObservation: viewModel.revealObservation,
+            copy: viewModel.actions.copy
+        )
+    }
+
+    // MARK: Anomalies
+
+    private var anomalyList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Anomalies").font(.system(size: 13, weight: .semibold))
+            Text("Indicators, not proof. A wrong clock on the producing machine, a file restored from backup "
+                + "or text pasted from another document each produce these without anything being amiss.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(model.anomalies) { anomaly in
+                anomalyRow(anomaly)
+            }
+        }
+    }
+
+    private func anomalyRow(_ anomaly: TimelineAnalyzer.Anomaly) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                SeverityBadge(severity: anomaly.severity)
+                Text(anomaly.title).font(.system(size: 12, weight: .semibold))
+                if anomaly.origin == .pythonFinding {
+                    Text("engine finding")
+                        .font(.system(size: 9, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                }
+                if anomaly.isOutOfSnapshot {
+                    Text("not in this snapshot")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().stroke(Color.secondary.opacity(0.3)))
+                        .help("Every event this anomaly cites is backed only by an observation the current "
+                            + "snapshot does not include.")
+                }
+                Spacer()
+                if let observationID = observationID(for: anomaly) {
+                    Button("Reveal") { viewModel.revealObservation(id: observationID) }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                }
+            }
+            Text(anomaly.detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(anomaly.severity.color.opacity(0.08)))
+        .accessibilityIdentifier("explorer.timeline.anomaly.\(anomaly.code)")
+    }
+
+    private func observationID(for anomaly: TimelineAnalyzer.Anomaly) -> String? {
+        for eventID in anomaly.eventIDs {
+            if let point = model.points.first(where: { $0.id == eventID }), let first = point.observationIDs.first {
+                return first
+            }
+        }
+        return nil
+    }
+
+    // MARK: Unplaceable
+
+    private var unplacedTable: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Could not place on axis").font(.system(size: 13, weight: .semibold))
+            Text("The document carries these timestamps, but none of them parses as a date. An unparseable "
+                + "timestamp is itself worth reading — it is shown exactly as written.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Table(unplaced) {
+                TableColumn("Kind") { event in
+                    Text(event.kindTitle).font(.system(size: 11))
+                }
+                .width(min: 90, ideal: 110)
+                TableColumn("Raw value") { event in
+                    Text(event.tsRaw)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .lineLimit(1)
+                }
+                TableColumn("Actor") { event in
+                    Text(event.actor ?? "—").font(.system(size: 11))
+                }
+                .width(min: 80, ideal: 110)
+                TableColumn("Source") { event in
+                    Text(event.source).font(.system(size: 11, design: .monospaced)).lineLimit(1)
+                }
+            }
+            .frame(height: min(220, CGFloat(unplaced.count) * 28 + 40))
+            .accessibilityIdentifier("explorer.timeline.unplaced")
+        }
+    }
+}
+
+/// The Swift Charts plot and its hover popover, split out of `TimelineSectionView`
+/// (F8) so `hoveredPointID` is `@State` on this small view alone. Before the split,
+/// it lived on the whole section: `onContinuousHover` fires on every mouse move
+/// over the plot, and each firing re-evaluated the section's entire `body` --
+/// recomputing the anomaly list and the "Could not place on axis" table on every
+/// pixel of mouse movement, even though neither reads `hoveredPointID`.
+private struct TimelineChartView: View {
+    let model: TimelineAnalyzer.Model
+    let points: [TimelineAnalyzer.Point]
+    let revealObservation: (String) -> Void
+    let copy: (String) -> Void
+
+    @State private var hoveredPointID: String?
+
+    var body: some View {
         Chart {
             ForEach(model.anomalies.filter { $0.start != nil && $0.end != nil }) { anomaly in
                 RectangleMark(
@@ -206,11 +333,11 @@ struct TimelineSectionView: View {
                 ] + (point.isNormalizedSentinel
                     ? [KeyValueRow(label: "Note", value: "1980-01-01 — normalized by Marcut")]
                     : []),
-                onCopy: viewModel.actions.copy
+                onCopy: copy
             )
             if let observationID = point.observationIDs.first {
                 Button {
-                    viewModel.revealObservation(id: observationID)
+                    revealObservation(observationID)
                 } label: {
                     Label("Reveal observation", systemImage: "arrow.right.circle")
                 }
@@ -220,104 +347,5 @@ struct TimelineSectionView: View {
         }
         .padding(14)
         .frame(width: 320)
-    }
-
-    // MARK: Anomalies
-
-    private var anomalyList: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Anomalies").font(.system(size: 13, weight: .semibold))
-            Text("Indicators, not proof. A wrong clock on the producing machine, a file restored from backup "
-                + "or text pasted from another document each produce these without anything being amiss.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            ForEach(model.anomalies) { anomaly in
-                anomalyRow(anomaly)
-            }
-        }
-    }
-
-    private func anomalyRow(_ anomaly: TimelineAnalyzer.Anomaly) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                SeverityBadge(severity: anomaly.severity)
-                Text(anomaly.title).font(.system(size: 12, weight: .semibold))
-                if anomaly.origin == .pythonFinding {
-                    Text("engine finding")
-                        .font(.system(size: 9, weight: .medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                }
-                if anomaly.isOutOfSnapshot {
-                    Text("not in this snapshot")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Capsule().stroke(Color.secondary.opacity(0.3)))
-                        .help("Every event this anomaly cites is backed only by an observation the current "
-                            + "snapshot does not include.")
-                }
-                Spacer()
-                if let observationID = observationID(for: anomaly) {
-                    Button("Reveal") { viewModel.revealObservation(id: observationID) }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 11))
-                }
-            }
-            Text(anomaly.detail)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(anomaly.severity.color.opacity(0.08)))
-        .accessibilityIdentifier("explorer.timeline.anomaly.\(anomaly.code)")
-    }
-
-    private func observationID(for anomaly: TimelineAnalyzer.Anomaly) -> String? {
-        for eventID in anomaly.eventIDs {
-            if let point = model.points.first(where: { $0.id == eventID }), let first = point.observationIDs.first {
-                return first
-            }
-        }
-        return nil
-    }
-
-    // MARK: Unplaceable
-
-    private var unplacedTable: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Could not place on axis").font(.system(size: 13, weight: .semibold))
-            Text("The document carries these timestamps, but none of them parses as a date. An unparseable "
-                + "timestamp is itself worth reading — it is shown exactly as written.")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Table(unplaced) {
-                TableColumn("Kind") { event in
-                    Text(event.kindTitle).font(.system(size: 11))
-                }
-                .width(min: 90, ideal: 110)
-                TableColumn("Raw value") { event in
-                    Text(event.tsRaw)
-                        .font(.system(size: 11, design: .monospaced))
-                        .textSelection(.enabled)
-                        .lineLimit(1)
-                }
-                TableColumn("Actor") { event in
-                    Text(event.actor ?? "—").font(.system(size: 11))
-                }
-                .width(min: 80, ideal: 110)
-                TableColumn("Source") { event in
-                    Text(event.source).font(.system(size: 11, design: .monospaced)).lineLimit(1)
-                }
-            }
-            .frame(height: min(220, CGFloat(unplaced.count) * 28 + 40))
-            .accessibilityIdentifier("explorer.timeline.unplaced")
-        }
     }
 }

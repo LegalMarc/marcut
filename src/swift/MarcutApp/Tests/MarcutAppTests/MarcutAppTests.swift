@@ -5800,6 +5800,35 @@ final class MarcutAppTests: XCTestCase {
     }
 
     /// R10: untrusted document metadata is never handed to a web engine.
+    /// F8: `hoveredPointID` must live on the small `TimelineChartView` child, not
+    /// on `TimelineSectionView` itself -- state on the section would re-evaluate
+    /// the anomaly list and the "Could not place on axis" table on every mouse
+    /// move over the chart, even though neither reads it. Asserted by reading the
+    /// source, the same technique the security invariants below use, since this
+    /// suite hosts no live SwiftUI hierarchy to hover over.
+    func testTimelineHoverStateIsScopedToItsChartChildView() throws {
+        let file = try explorerSourceFiles().first { $0.name == "TimelineSectionView.swift" }
+        let text = try XCTUnwrap(file?.text, "expected TimelineSectionView.swift among the explorer sources")
+
+        guard let sectionStart = text.range(of: "struct TimelineSectionView: View {"),
+              let chartViewStart = text.range(of: "struct TimelineChartView: View {")
+        else {
+            XCTFail("expected both TimelineSectionView and its TimelineChartView child")
+            return
+        }
+        let sectionBody = text[sectionStart.upperBound ..< chartViewStart.lowerBound]
+        XCTAssertFalse(
+            sectionBody.contains("@State"),
+            "TimelineSectionView must hold no @State of its own -- hover belongs on TimelineChartView"
+        )
+
+        let chartViewBody = text[chartViewStart.upperBound...]
+        XCTAssertTrue(
+            chartViewBody.contains("@State private var hoveredPointID"),
+            "TimelineChartView must own the hover state that used to live on the whole section"
+        )
+    }
+
     func testExplorerContainsNoWebView() throws {
         for file in try explorerSourceFiles() {
             XCTAssertFalse(file.text.contains("WKWebView"), "\(file.name) references WKWebView")
