@@ -205,7 +205,20 @@ Cleans identifying metadata while preserving document formatting and functionali
 - Glossary (building blocks)
 
 ### None
-No metadata cleaning. Document preserved as-is.
+No metadata cleaning. Document preserved as-is. Note that the output
+container is still finalized -- see the table below -- so a `none`-preset
+save never stamps the redaction wall clock on its ZIP entries either; it
+puts the *input's* entry metadata back instead.
+
+### Container & Revisions
+
+Two settings do not clean a document *field*, so they sit outside the
+tiers above.
+
+| Setting | Maximum | Balanced | None | Effect | CLI |
+|---|---|---|---|---|---|
+| `normalize_container` | ON | ON | OFF | Rewrites the output package into one canonical shape: fixed entry order, 1980-01-01 timestamps, `create_system` 0, no ZIP extra fields or comments, sorted and pruned `[Content_Types].xml`, XML re-serialized behind Word's declaration, `[trash]`/`__MACOSX`/directory entries dropped, case-variant part names renamed to the spelling their own relationship uses. Off restores the input's per-entry ZIP metadata instead. Either way the redaction time never reaches the file. See `docs/adr/0002-deterministic-container-normalization.md`. | `--no-normalize-container` / `--normalize-container` |
+| `anonymize_revision_authors` | ON | ON | OFF | For tracked changes and comments that are *retained*: `w:author` becomes "Author", `w:initials` becomes "A", `w:date` and `w16cex:dateUtc` are removed, and `w16cid:durableId` is renumbered consistently across the whole comments family. Marcut's own redaction revisions keep their author so redlines stay attributable in Word's review pane. | `--no-anonymize-revision-authors` / `--anonymize-revision-authors` |
 
 ## Image EXIF Stripping
 
@@ -298,7 +311,13 @@ Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-exif`, `--no-clean-thumbnails`
 - `--no-clean-ext-links`, `--no-clean-unc-paths`
 - `--no-clean-style-names`, `--no-clean-chart-labels`
+- `--no-normalize-container`, `--no-anonymize-revision-authors` (the two settings that do not clean a field; note the flag name is `--no-<verb>-...`, not `--no-clean-...`)
 - And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 104 settings)
+
+The enabling counterpart of any disabling flag is that flag with `no-`
+removed, derived once by `docx_pkg/settings.py::positive_flag_for` so a flag
+outside the `--no-clean-` convention cannot register its positive form as a
+duplicate of its negative one.
 
 ## Metadata & Report Size Budgets (T9 Remediation)
 

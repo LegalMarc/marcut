@@ -32,6 +32,14 @@ onto ``self`` here -- so ``hasattr(dm, "_metadata_settings")`` stays False
 until ``scrub_metadata()`` has actually run, exactly as before, and
 ``_postprocess_zip()``/``save()``/``_rewrite_docx_zip`` are untouched thin
 methods living directly on this class as they did pre-split.
+
+``save()`` gained one step after ``_postprocess_zip()``:
+``_finalize_container()`` (P2, ``docs/adr/0002-deterministic-container-normalization.md``).
+Unlike ``_postprocess_zip``, it runs whether or not ``scrub_metadata()`` has
+set ``_metadata_settings`` -- ``python-docx`` stamps the wall clock on every
+entry it writes, so a bare ``save()`` is exactly the case that must not skip
+it. The order-dependency contract above is unaffected: what is gated on
+``_metadata_settings`` is still only ``_rewrite_docx_zip``.
 """
 
 from io import BytesIO

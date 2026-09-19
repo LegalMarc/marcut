@@ -1,6 +1,6 @@
 # Metadata inventory v2
 
-Status: **Phases P1 and S1 implemented.** P1: the OPC package layer
+Status: **Phases P1, S1 and P2 implemented.** P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 71
 `MetadataCleaningSettings` fields, the plan/stream restructure of
@@ -8,7 +8,15 @@ registry (`docx_pkg/probes/`) with a spec for all 71
 `marcut inspect` subcommand, the B1 ink-relationship fix and the F16 docProps
 warnings. S1: the Swift data layer -- `MetadataInventory.swift`,
 `MetadataInventoryStore.swift`, the bridge rename and typed result, and the
-env gates. Phases P2-P9 and S2-S7 remain (see the plan,
+env gates. P2: deterministic container finalization (`opc/finalize.py`,
+the `normalize_container` setting and `DocxMap._finalize_container`), the
+package-integrity validator (`opc/validate.py`) wired fail-closed into
+`run_redaction`/`scrub_metadata_only` against an input baseline, the F9
+tracked-revision gaps in `docx_revisions.py`, and the
+`anonymize_revision_authors` setting with its own probe
+(`probes/revisions.py`) -- see
+`docs/adr/0002-deterministic-container-normalization.md`. Phases P3-P9 and
+S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -61,6 +69,8 @@ absence, of scrub code.
 | `refs.py` | `iter_r_references(root)` over `r:id r:embed r:link r:pict r:href r:dm r:lo r:qs r:cs` |
 | `package.py` | `OpcPackage` (parts, content types, `RelGraph`, `story_parts()`, `nested_candidates()`, `PartKind`), lazy `OpcPart` with a bounded XML cache |
 | `diff.py` | `diff_packages(pre, post) -> {added, removed, changed}` |
+| `finalize.py` (P2) | `normalize_container()` / `restore_entry_metadata()` / `snapshot_entry_metadata()` -- the restore-or-normalize contract of ADR 0002 |
+| `validate.py` (P2) | `validate_package() -> IntegrityResult`, its error/warning code tables, and `IntegrityResult.new_errors`/`as_inventory_dict` for baseline comparison |
 
 Two invariants, both tested: **no `python-docx` import anywhere under
 `opc/`**, and **media bytes are never cached** (`OpcPart.read()` returns
@@ -75,7 +85,7 @@ total caps are retained).
 `LocatorKind` from `inventory_schema` so a probe and the JSON contract
 cannot disagree. `registry.py` assembles `REGISTRY` from the per-surface
 modules (`docprops`, `settings_part`, `story`, `container`, `styles`,
-`media`) plus the transitional `LegacyZipProbe`.
+`media`, `revisions`) plus the transitional `LegacyZipProbe`.
 
 `assert_parity()` enforces, and `tests/test_probe_registry.py` runs:
 
@@ -138,7 +148,10 @@ Sections: `document`, `observations` (+`observations_truncated`),
 `integrity`, `residuals`, `residual_scan`, `warnings`, `forensic_findings`,
 `budgets`. P1 populates all of them except `sessions` (P7), `residuals`
 (P7), `integrity` (P2), `content_leakage` (P7) and `correlation_ids` (P7),
-which are present and empty so the shape is stable from the start.
+which are present and empty so the shape is stable from the start. P2 fills
+`integrity`: `build_inventory(..., integrity=...)` carries what the
+pipeline's validation pass produced, since the pipeline -- not the builder
+-- is what knows the input baseline and what to do about a new error.
 
 `report_schema.ScrubReport` gains `inventory_version: Optional[int]` and
 `inventory: Optional[MetadataInventory]`. Reports written without them --
@@ -311,11 +324,65 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   (#91). It is deleted rather than re-typed; the log line now reports
   cleaned/preserved/unchanged from `LegacySummary`.
 
+## Deviations from the plan (P2)
+
+- **`anonymize_revision_authors` exempts Marcut's own redaction author.**
+  The plan says every retained revision's author becomes "Author". Applied
+  literally, that also anonymizes the `w:ins`/`w:del` marks Marcut writes
+  for the redactions themselves, which is what tells a reviewer in Word
+  which changes are redactions and which are the document author's own
+  edits. `rewrite_docx_zip` gained `preserve_authors=`, threaded from
+  `DocxMap.author_name`, and the probe skips those elements.
+- **Table-cell revisions are accepted as markers, not structurally.**
+  `w:cellDel` means "this cell was deleted"; Word's own accept-all removes
+  the cell and rebuilds the row's grid. `accept_revisions_in_xml_bytes`
+  drops the marker element and leaves the cell, because rewriting a table
+  grid from outside the object graph risks a package Word refuses to open
+  and the privacy goal (no surviving author or date) is met without it. The
+  same applies to `w:del` inside `w:pPr/w:rPr`: the deleted paragraph mark's
+  authorship goes, the paragraph merge Word would perform does not happen.
+- **`external_attr` is zeroed after `writestr`, not before.**
+  `ZipFile._open_to_write` substitutes `0o600 << 16` for a zero value, so
+  the plan's `external_attr=0` is unreachable on the way in. The field lives
+  only in the central directory, which `ZipFile.close()` writes from the
+  very `ZipInfo` objects passed to `writestr`, so zeroing it afterwards
+  produces exactly the intended output.
+- **`docProps/*` precedes `word/_rels/document.xml.rels`.** The plan's order
+  list reads "...docProps/*, word/_rels/document.xml.rels,
+  word/document.xml...", which is what `_ordered_entries` implements;
+  spelled out here because the main document is the one part whose `.rels`
+  comes *before* it while every other part's comes after.
+- **`validate_package(path, baseline=...)` ignores `baseline`.** The plan
+  gives it that parameter, but comparison is the caller's decision -- the
+  pipeline raises on a new error, the inventory flags pre-existing ones, and
+  the matrix harness wants everything. The parameter is kept so every call
+  site reads the same; `IntegrityResult.new_errors(baseline)` and
+  `.as_inventory_dict(baseline)` do the comparing.
+- **Baseline identity excludes an issue's detail text**, so a pre-existing
+  dangling reference whose message shifts across the scrub stays
+  pre-existing rather than failing the run.
+- **`tests/test_settings_swift_parity.py` gained `PENDING_SWIFT_MIRROR`.**
+  Python's phases run ahead of Swift's, so a Python-only setting is expected
+  -- but it must be declared, and it must be a window: each entry names the
+  phase that closes it (S6 for both P2 settings), and a companion test fails
+  once the Swift key exists, so the entry cannot outlive its purpose.
+- **The P1 byte-identity differential gate pins the two P2 settings off.**
+  The frozen pre-P1 module predates them and will never implement them, so
+  there is nothing to compare; `normalize_container` additionally never
+  enters `rewrite_docx_zip` at all.
+- **`tests/scripts/run_metadata_matrix.py::validate_docx` now delegates**
+  to `validate_package` rather than being replaced by it, so the harness's
+  CSV column keeps its string-per-issue shape.
+
 ## Verification
 
 ```bash
 PYTHONPATH=src/python python3 -m pytest -q
 ```
+
+Suites added in P2: `tests/test_container_normalization.py`,
+`tests/test_package_validator.py`, `tests/test_docx_revisions_gaps.py`, and
+`test_large_docx_performance.py::test_container_finalization_peak_memory_bounded`.
 
 Suites added in P1: `tests/test_opc_package.py`,
 `tests/test_inventory_schema.py`, `tests/test_probe_registry.py`,
