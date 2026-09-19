@@ -653,6 +653,7 @@ struct ContentView: View {
             // Explore the inventory of the one document that has one. Deliberately
             // sized to its label rather than sharing the two action buttons' flexible
             // width: it is a navigation affordance, not a third thing to run.
+            // MARK: Metadata Explorer entry point begin
             Button(action: { viewModel.soleExplorableItem.map { viewModel.openMetadataExplorer($0) } }) {
                 HStack(spacing: 8) {
                     Image(systemName: "rectangle.3.group.bubble")
@@ -669,6 +670,7 @@ struct ContentView: View {
                 ? "Extract metadata for exactly one document to explore its inventory"
                 : "Open the Metadata Explorer")
             .accessibilityIdentifier("content.exploreMetadata")
+            // MARK: Metadata Explorer entry point end
 
             // Process/Stop Button (right side)
             if isPreparing {
@@ -1553,6 +1555,7 @@ struct DocumentRow: View {
                         accessibilityId: "document.openScrubReport.\(item.id.uuidString)"
                     )
 
+                    // MARK: Metadata Explorer entry point begin
                     if canExploreMetadata {
                         TooltipButton(
                             action: {
@@ -1567,6 +1570,7 @@ struct DocumentRow: View {
                             accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
                         )
                     }
+                    // MARK: Metadata Explorer entry point end
 
                     TooltipButton(
                         action: {
@@ -1596,6 +1600,7 @@ struct DocumentRow: View {
                             isEnabled: metadataReportAvailable,
                             accessibilityId: "document.openMetadataReport.\(item.id.uuidString)"
                         )
+                        // MARK: Metadata Explorer entry point begin
                         if canExploreMetadata {
                             TooltipButton(
                                 action: {
@@ -1610,6 +1615,7 @@ struct DocumentRow: View {
                                 accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
                             )
                         }
+                        // MARK: Metadata Explorer entry point end
 
                         TooltipButton(
                             action: {

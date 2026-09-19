@@ -686,6 +686,7 @@ struct MarcutAppScene: App {
             }
 
             // Metadata menu
+            // MARK: Metadata Explorer entry point begin
             CommandMenu("Metadata") {
                 Button("Explore Metadata…") {
                     viewModel.soleExplorableItem.map { viewModel.openMetadataExplorer($0) }
@@ -694,6 +695,7 @@ struct MarcutAppScene: App {
                 .disabled(viewModel.soleExplorableItem == nil)
                 .accessibilityIdentifier("menu.exploreMetadata")
             }
+            // MARK: Metadata Explorer entry point end
 
             // Help menu
             CommandGroup(replacing: .help) {
