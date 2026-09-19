@@ -14,16 +14,41 @@ env gates. Phases P2-P9 and S2-S7 remain (see the plan,
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
 This document is the condensed contract a reader needs to work on the code.
 
+**Deferred surfaces (F14): not inspected in P1.** The probe registry has a
+spec for all 71 settings, but several surfaces those settings govern are
+scrubbed today by legacy code with no probe giving them an observation yet
+-- a reader must not infer "inspected" from "has a setting". Deferred to
+P4-P7 per the phasing table: `people.xml`/`presenceInfo` (`clean_people_identities`,
+P6), `commentsExtended`/`commentsIds`/`commentsExtensible` beyond the
+resolved/hidden-state probes P1 does have (`clean_review_comments_*`, refined
+in P5/P7), `word/glossary/*` content (`clean_glossary`, P5), `word/webextensions/*`/
+`taskpanes.xml`/`intelligence*.xml` (`clean_web_extensions`, P6),
+`docMetadata/LabelInfo.xml` (`clean_sensitivity_labels`, P6), `w:numbering`'s
+`nsid`/`tmpl` identity (`clean_numbering_ids`, P6), theme identity beyond the
+bare `name` attribute -- `thm15:themeFamily`, theme `extLst`, custom color
+names (`clean_theme_identity`, P6) -- and everything under `binary/` (raster
+EXIF/ICC detail beyond the existing marker-sniffed observation, SVG, EMF/WMF,
+CFB/OLE property sets, PDF Info/XMP; P3-P4). `container.py`'s part-presence
+probes report *whether* these parts exist and their gross size today; they
+do not yet report the identity-bearing content inside them.
+
 ## Why
 
 Three parallel inventories had been drifting: what the report shows
 (`pipeline._read_metadata_values`), what the object-graph scrub does
 (`docx_pkg/hardening.py`), and what the raw-ZIP scrub does
-(`docx_pkg/zip_postprocess.py`). Ten report rows mapped to settings with no
-scrub code at all, so they could only ever read "unchanged". The fix is
-structural: one probe per metadata surface, owning both directions, with a
-parity test that fails when a setting loses its probe or a delegate goes
-stale.
+(`docx_pkg/zip_postprocess.py`). All 71 `MetadataCleaningSettings` fields
+are read by *some* scrub code; the actual gap was narrower and easy to
+misstate as "settings with no scrub code" (F15 correction): a handful of
+specific docProps fields -- `dc:rights` and the other Dublin Core extras,
+`HeadingPairs`/`TitlesOfParts`, `HLinks`, `attachedTemplate`,
+`documentProtection` -- were reported in the legacy `groups` table and
+attributed to a setting whose actual scrub code never touched them, so
+toggling that setting could show "cleaned" for a field nothing cleaned. The
+fix is structural regardless: one probe per metadata surface, owning both
+directions, with a parity test that fails when a setting loses its probe or
+a delegate goes stale -- but the motivating defect was misattribution, not
+absence, of scrub code.
 
 ## Architecture
 
@@ -181,13 +206,19 @@ and `MARCUT_ENABLE_DEEP_EXPLORER=1` for every metadata run; both, plus
 | `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual cap (P7) |
 | `MARCUT_INVENTORY_MAX_TIMELINE` | 2000 | Timeline-event cap |
 | `MARCUT_INVENTORY_MAX_PARTS` | 2000 | Package part-list cap |
-| `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap |
-| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order: per-part `zip` metadata, then samples, then observations below `medium` |
+| `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
+| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `paragraph_refs` (inert until P7 -- `sessions` is always `None` in P1, but the slot in the order is fixed now); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
+| `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20000 | Shared with the legacy report budget |
 | `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 | Shared with the legacy report budget |
 
 Every truncation emits a warning, so a short inventory is never silently
 short.
+
+`marcut inspect` setting `MARCUT_INVENTORY_V2=1` for its own run is correct
+and unchanged (Q4): the subcommand exists specifically to surface the v2
+inventory, so there is no reason for it to require the caller to also set
+the flag.
 
 ## CLI
 

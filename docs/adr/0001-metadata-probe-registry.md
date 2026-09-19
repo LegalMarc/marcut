@@ -14,12 +14,19 @@ can leak, each maintained by hand:
 - `docx_pkg/hardening.py` -- what the object-graph scrub removes.
 - `docx_pkg/zip_postprocess.py` -- what the raw-ZIP pass removes.
 
-Nothing tied them together, and they had drifted. Ten rows in the report's
-group table named settings with no scrub code anywhere, so those rows could
-only ever report "unchanged" no matter what the user toggled -- a silent
-lie in a forensic report. Adding a setting meant remembering four places
-(field, preset, CLI pair, report row) and two scrub paths, with no test that
-noticed when one was missed.
+Nothing tied them together, and they had drifted. Every one of the 71
+`MetadataCleaningSettings` fields is in fact read by some scrub code
+somewhere -- "settings with no scrub code anywhere" overstated the gap
+(F15 correction). What actually drifted was narrower and more insidious: a
+handful of specific docProps fields the report's group table displayed --
+`dc:rights` and the other Dublin Core extras, `HeadingPairs`/
+`TitlesOfParts`, `HLinks`, `attachedTemplate`, `documentProtection` -- were
+attributed to a setting whose real scrub code never touched them. Those
+rows could only ever report "unchanged" no matter what the user toggled --
+a silent lie in a forensic report, just a misattribution rather than an
+absence. Adding a setting meant remembering four places (field, preset, CLI
+pair, report row) and two scrub paths, with no test that noticed when one
+was missed or wired to the wrong code.
 
 The 2026-09-10 plan (`docs/plans/2026-09-10-metadata-inventory-v2.md`) adds
 22 settings, a typed inventory contract and a native explorer on top of this
