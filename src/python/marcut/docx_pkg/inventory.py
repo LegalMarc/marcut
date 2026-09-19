@@ -476,6 +476,38 @@ def _warn_oversized_parts(pkg: OpcPackage, warn) -> None:
         )
 
 
+def _forensic_findings_for_inventory(
+    forensic_findings: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """N11: ``pipeline._perform_forensic_analysis`` writes findings to the
+    legacy report root (``report["forensic_findings"]["findings"]``) with
+    ``severity``/``title``/``detail``/``evidence`` and, since N11, a stable
+    ``code`` per heuristic; ``inventory_schema.ForensicFinding`` requires
+    that same ``code``. This just carries the list through -- a finding
+    from before the code was added (or from any other future caller) that
+    lacks one falls back to a slug of its title rather than being dropped
+    or failing validation.
+    """
+    if not forensic_findings:
+        return []
+    carried: List[Dict[str, Any]] = []
+    for finding in forensic_findings:
+        if not isinstance(finding, dict):
+            continue
+        code = finding.get("code")
+        if not code:
+            title = str(finding.get("title") or "finding")
+            code = re.sub(r"[^A-Z0-9]+", "_", title.upper()).strip("_") or "UNKNOWN"
+        carried.append({
+            "code": code,
+            "severity": finding.get("severity") or "medium",
+            "title": finding.get("title") or "",
+            "detail": finding.get("detail") or "",
+            "evidence": list(finding.get("evidence") or []),
+        })
+    return carried
+
+
 def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
     """What the package says about the software that wrote it."""
     fingerprint = SoftwareFingerprint()
@@ -687,7 +719,12 @@ def build_inventory(
     observations: List[Observation] = []
     deep_explorer_enabled = _env_enabled("MARCUT_ENABLE_DEEP_EXPLORER")
 
-    with OpcPackage.open(input_path) as pre_pkg:
+    with OpcPackage.open(input_path) as pre_pkg, pre_pkg.pinned_parts(pre_pkg.memoizable_parts()):
+        # N4: pinning the story/settings/styles parts for the whole pass
+        # means every probe's ``xml_of`` call, plus the software-fingerprint
+        # scan's, reuses the one parse of a part like ``document.xml``
+        # instead of re-decompressing and re-parsing it on every single
+        # call once it exceeds the 2 MiB default part-cache cap.
         before_findings = _inspect_all(pre_pkg, registry, ctx)
         package_pre = _package_side(pre_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
         fingerprint = _software_fingerprint(pre_pkg)
@@ -700,10 +737,13 @@ def build_inventory(
         try:
             if inventory_mode is InventoryMode.SCRUB and output_path and os.path.exists(output_path):
                 post_pkg = OpcPackage.open(output_path)
-                after_findings = _inspect_all(post_pkg, registry, ctx)
-                package_post = _package_side(post_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
-                diff = diff_packages(pre_pkg, post_pkg)
-                _warn_oversized_parts(post_pkg, warn)
+                with post_pkg.pinned_parts(post_pkg.memoizable_parts()):
+                    after_findings = _inspect_all(post_pkg, registry, ctx)
+                    package_post = _package_side(
+                        post_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled
+                    )
+                    diff = diff_packages(pre_pkg, post_pkg)
+                    _warn_oversized_parts(post_pkg, warn)
 
             observations = _build_observations(
                 registry=registry,
@@ -772,7 +812,7 @@ def build_inventory(
         residuals=[],
         residual_scan={"performed": False, "phase": "P7"},
         warnings=inventory_warnings,
-        forensic_findings=[],
+        forensic_findings=_forensic_findings_for_inventory(forensic_findings),
         budgets=budgets.as_dict(),
     )
     _apply_byte_budget(inventory, budgets)
@@ -1052,6 +1092,13 @@ def _cheap_size_estimate(inventory: MetadataInventory) -> int:
     for side in (inventory.package.pre, inventory.package.post):
         if side is not None:
             parts += len(side.parts)
+            # N5: a flat 150 bytes/part ignores ``text_excerpt`` -- under
+            # the deep explorer it can hold up to ``max_excerpt_chars``
+            # (2000) characters per part, on both sides, which the flat
+            # guess undercounts by orders of magnitude on a part-heavy
+            # document.
+            for part in side.parts:
+                total += _len(part.text_excerpt)
     total += (
         parts * 150
         + len(inventory.timeline) * 150
@@ -1065,10 +1112,11 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     """Shrink the inventory until it fits ``MARCUT_INVENTORY_MAX_BYTES``.
 
     Drop order (least to most informative, per the design doc's Q3
-    resolution): per-part ZIP metadata; samples on observations below
-    ``medium`` severity; session ``paragraph_refs`` (a no-op until sessions
-    ship in P7, but the order is fixed here once); observations below
-    ``medium`` severity, entirely; and finally every remaining sample. If
+    resolution): per-part ZIP metadata and text excerpts (N5); samples on
+    observations below ``medium`` severity; session ``paragraph_refs`` (a
+    no-op until sessions ship in P7, but the order is fixed here once);
+    observations below ``medium`` severity, entirely; and finally every
+    remaining sample. If
     the inventory is still over budget after all of that, F13 says so with
     a distinct terminal warning rather than silently shipping it oversized.
 
@@ -1091,15 +1139,18 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
-    # 1. Per-part ZIP metadata.
+    # 1. Per-part ZIP metadata and text excerpts (N5: excerpts can carry
+    #    far more bytes than the ZIP metadata they are dropped alongside).
     for side in (inventory.package.pre, inventory.package.post):
         if side is None:
             continue
         for part in side.parts:
             part.zip = {}
+            part.text_excerpt = None
     warn(
         "INVENTORY_BUDGET_DROPPED_ZIP_METADATA",
-        "Per-part ZIP metadata was dropped to keep the inventory within its byte budget.",
+        "Per-part ZIP metadata and text excerpts were dropped to keep the inventory "
+        "within its byte budget.",
     )
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return

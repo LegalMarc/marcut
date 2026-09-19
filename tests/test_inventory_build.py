@@ -34,6 +34,7 @@ from marcut.inventory_schema import (
     MetadataInventory,
     Observation,
     PackageInventory,
+    PackagePart,
     PackageSide,
     Severity,
 )
@@ -380,6 +381,97 @@ class TestGating:
         MetadataInventory.model_validate(inventory)
         assert json.loads(report_path.read_text())["inventory"]["inventory_version"] == 2
 
+    def test_legacy_capture_skipped_for_oversized_story_part(self, tmp_path, monkeypatch):
+        """N7: ``metadata_report_only`` used to run ``DocxMap.load()`` (a
+        full, unbounded python-docx parse) plus ``_read_metadata_values``
+        before ``build_inventory`` ever applied its own bound -- so the
+        "bounded by MARCUT_OPC_XML_PARSE_MAX_BYTES" story only ever covered
+        half the ``marcut inspect`` path. With a document.xml over the
+        parse cap, the legacy capture must be skipped (warned about) while
+        the v2 inventory is still produced.
+        """
+        from marcut import pipeline
+        from marcut.docx_pkg.inventory import INVENTORY_ENV_FLAG
+
+        docx_path = tmp_path / "oversized.docx"
+        chunk = "Lorem ipsum dolor sit amet. "
+        text = chunk * ((20 * 1024 * 1024) // len(chunk) + 1)
+        document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body><w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+            "<w:sectPr/></w:body></w:document>"
+        ).encode("utf-8")
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType='
+            '"application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/word/document.xml" ContentType='
+            '"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            "</Types>"
+        ).encode("utf-8")
+        root_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/></Relationships>'
+        ).encode("utf-8")
+        import zipfile
+        with zipfile.ZipFile(docx_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types)
+            zf.writestr("_rels/.rels", root_rels)
+            zf.writestr("word/document.xml", document)
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        report_path = tmp_path / "report.json"
+        ok, error, report, _json_path, _html = pipeline.metadata_report_only(
+            str(docx_path), str(report_path), generate_html=False
+        )
+        assert ok, error
+        codes = {w.get("code") for w in report.get("warnings", [])}
+        assert "LEGACY_CAPTURE_SKIPPED_OVERSIZED" in codes
+        # The v2 inventory is unaffected -- still produced from the OPC layer.
+        assert "inventory" in report
+        assert report["inventory"]["mode"] == "inspect"
+
+    def test_forensic_findings_reach_the_inventory_with_stable_codes(
+        self, kitchen_sink, tmp_path, monkeypatch,
+    ):
+        """N11: ``inventory.forensic_findings`` used to be hardcoded to
+        ``[]`` -- the forensic heuristics in
+        ``pipeline._perform_forensic_analysis`` only ever reached
+        ``report["forensic_findings"]["findings"]`` at the report root,
+        with no ``code`` field at all. The kitchen-sink fixture's core
+        author ("Golden Fixture Author") differs from its pre-existing
+        tracked-change author ("PriorAuthor"), which reliably fires the
+        author-mismatch heuristic. The same list (same codes) must now
+        reach both places, and each heuristic's code must be unique.
+        """
+        from marcut import pipeline
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        report_path = tmp_path / "report.json"
+        ok, error, report, _json_path, _html = pipeline.metadata_report_only(
+            kitchen_sink, str(report_path), generate_html=False
+        )
+        assert ok, error
+
+        root_findings = report["forensic_findings"]["findings"]
+        assert root_findings, "the kitchen-sink fixture must trigger at least one heuristic"
+        root_codes = [f["code"] for f in root_findings]
+        assert "AUTHOR_MISMATCH" in root_codes
+        assert len(root_codes) == len(set(root_codes)), "each heuristic's code must be unique"
+
+        inventory_findings = report["inventory"]["forensic_findings"]
+        assert [f["code"] for f in inventory_findings] == root_codes
+        for root, inv in zip(root_findings, inventory_findings):
+            assert inv["severity"] == root["severity"]
+            assert inv["title"] == root["title"]
+            assert inv["detail"] == root["detail"]
+
     def test_scrub_only_report_includes_inventory_when_set(self, kitchen_sink, tmp_path, monkeypatch):
         from marcut import pipeline
 
@@ -650,6 +742,47 @@ class TestCheapSizeEstimate:
 
         codes = [w["code"] for w in inventory.warnings]
         assert "INVENTORY_OVER_BUDGET" in codes
+
+    def test_text_excerpts_count_toward_the_estimate_and_are_dropped_first(self):
+        """N5: ``_cheap_size_estimate`` used to count every ``PackagePart``
+        at a flat 150 bytes, ignoring ``text_excerpt`` -- under the deep
+        explorer that can carry up to ``max_excerpt_chars`` (2000) per
+        part, on both the pre and post sides, which the flat guess
+        undercounts by orders of magnitude on a part-heavy document. A
+        tiny budget with large excerpts present must trigger the drop
+        step, and excerpts must be cleared (alongside ZIP metadata) at
+        step 1 rather than surviving until the sample-dropping steps.
+        """
+        from marcut.docx_pkg.inventory import _apply_byte_budget, _cheap_size_estimate
+
+        big_excerpt = "y" * 2000
+        parts = [
+            PackagePart(name=f"word/part{i}.xml", size=100, zip={"date_time": [2026, 1, 1, 0, 0, 0]},
+                        text_excerpt=big_excerpt)
+            for i in range(50)
+        ]
+        inventory = MetadataInventory(
+            mode=InventoryMode.INSPECT,
+            document=DocumentInfo(
+                input=FileRef(file_name="doc.docx", sha256="0" * 64),
+                generated_at="2026-01-01T00:00:00+00:00",
+            ),
+            observations=[],
+            package=PackageInventory(pre=PackageSide(parts=parts, part_count=len(parts))),
+        )
+        # 50 parts * 2000 chars = 100,000 bytes of excerpt alone; the old
+        # flat 150 bytes/part estimate (7,500 bytes total) would never have
+        # cleared the "nowhere near the budget" fast path below.
+        assert _cheap_size_estimate(inventory) >= 100_000
+
+        budgets = Budgets()
+        budgets.max_bytes = 50_000
+        _apply_byte_budget(inventory, budgets)
+
+        codes = [w["code"] for w in inventory.warnings]
+        assert "INVENTORY_BUDGET_DROPPED_ZIP_METADATA" in codes
+        assert all(part.text_excerpt is None for part in inventory.package.pre.parts)
+        assert all(part.zip == {} for part in inventory.package.pre.parts)
 
 
 class TestPreferFailedActionOverFirstMatch:

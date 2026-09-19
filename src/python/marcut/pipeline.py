@@ -2819,6 +2819,31 @@ def _final_output_file_info(temp_path: str, final_path: str) -> Dict[str, Any]:
     return info
 
 
+def _legacy_capture_oversized(path: str) -> bool:
+    """N7: True iff any story part's raw ``ZipInfo.file_size`` exceeds the
+    OPC layer's XML parse cap.
+
+    ``metadata_report_only`` used to run ``DocxMap.load()`` (a full,
+    unbounded ``python-docx`` parse) plus ``_read_metadata_values`` before
+    ``build_inventory`` ever got a chance to apply its own bound -- so the
+    "bounded by ``MARCUT_OPC_XML_PARSE_MAX_BYTES``" story only ever covered
+    half the ``marcut inspect`` path. A 50 MB ``document.xml`` made
+    ``DocxMap.load`` alone exceed 300 s. Tolerates every failure (an
+    unreadable/corrupt package should fail later, at the point that already
+    handles it, not here).
+    """
+    try:
+        from .docx_pkg.opc.package import OpcPackage
+
+        with OpcPackage.open(path) as pkg:
+            cap = pkg.xml_parse_max_bytes
+            if not cap:
+                return False
+            return any(part.size > cap for part in pkg.story_parts())
+    except Exception:
+        return False
+
+
 def _package_validation_baseline(path: str):
     """Validate an input document, tolerating every failure.
 
@@ -2918,6 +2943,12 @@ def _attach_inventory(
     if not inventory_enabled():
         return
     try:
+        # N11: ``report["forensic_findings"]["findings"]`` is populated by
+        # ``_build_scrub_report`` (the forensic-heuristics pass) before this
+        # function runs at every one of its three call sites (run_redaction,
+        # scrub_metadata_only, metadata_report_only) -- route the same list
+        # into the typed inventory instead of leaving it hardcoded to [].
+        forensic_findings = (report.get("forensic_findings") or {}).get("findings") or []
         inventory = build_inventory(
             input_path,
             output_path,
@@ -2929,12 +2960,29 @@ def _attach_inventory(
             marcut_version=__version__,
             output_display_path=output_display_path or output_path,
             integrity=integrity,
+            forensic_findings=forensic_findings,
         )
         payload = inventory.model_dump(mode="json")
         # Re-validate the serialized form: the report writer only ever sees
         # this dict, so this is the boundary that must be schema-clean.
         MetadataInventory.model_validate(payload)
         report["inventory"] = payload
+        # N6: ``build_inventory`` only ever appended to its own *copy* of
+        # ``warnings`` (passed in as ``list(warnings or [])`` above), so a
+        # warning it raises itself -- INVENTORY_PART_TOO_LARGE,
+        # INVENTORY_OVER_BUDGET, SCRUB_ACTION_UNMATCHED, any of the
+        # truncation warnings -- previously never reached
+        # ``report["warnings"]``, only ``report["inventory"]["warnings"]``.
+        # ``marcut inspect`` (cli.py) prints only the former, so those
+        # warnings were silently invisible on the CLI. Merge them back,
+        # deduplicated against what is already there.
+        report_level = report.setdefault("warnings", [])
+        seen = {(w.get("code"), w.get("message"), w.get("details")) for w in report_level}
+        for w in payload.get("warnings", []):
+            key = (w.get("code"), w.get("message"), w.get("details"))
+            if key not in seen:
+                report_level.append(w)
+                seen.add(key)
     except Exception as exc:
         report.setdefault("warnings", []).append({
             "code": "INVENTORY_BUILD_FAILED",
@@ -4095,8 +4143,18 @@ def _build_scrub_report(
         local_tz = now_local.tzinfo
         local_tz_label = local_tz.tzname(now_local) if local_tz else "local"
 
-        def _add(severity: str, title: str, detail: str, evidence: Optional[List[str]] = None):
+        def _add(
+            code: str, severity: str, title: str, detail: str,
+            evidence: Optional[List[str]] = None,
+        ):
+            # N11: a stable ``code`` per heuristic (in addition to the
+            # free-text ``title``, kept for backward compatibility) so
+            # ``inventory.forensic_findings`` -- which requires one -- and
+            # the report root can identify the same finding by the same
+            # key, and so a consumer can match on something more durable
+            # than a title string.
             findings.append({
+                "code": code,
                 "severity": severity,
                 "title": title,
                 "detail": detail,
@@ -4147,6 +4205,7 @@ def _build_scrub_report(
             minutes_per_rev = edit_minutes / max(revision, 1)
             if edit_minutes <= 1 or minutes_per_rev < 0.1 or (revision >= 50 and edit_minutes < 5):
                 _add(
+                    "REVISION_TIME_MISMATCH",
                     "high",
                     "Possible revision/edit time mismatch",
                     f"Revision count {revision} with total edit time {edit_minutes} minute(s) (~{minutes_per_rev:.2f} min/rev).",
@@ -4194,6 +4253,7 @@ def _build_scrub_report(
             if content_order_unknown:
                 evidence.append("No timestamps available; author order reflects XML order.")
             _add(
+                "AUTHOR_MISMATCH",
                 "medium",
                 "Author mismatch",
                 f"Document creator '{core_author}' differs from first content author '{content_author}'.",
@@ -4204,6 +4264,7 @@ def _build_scrub_report(
             if content_order_unknown:
                 evidence.append("No timestamps available; author order reflects XML order.")
             _add(
+                "LAST_MODIFIED_BY_MISMATCH",
                 "medium",
                 "Last Modified By mismatch",
                 f"Last modified by '{last_modified_by}' differs from first content author '{content_author}'.",
@@ -4219,6 +4280,7 @@ def _build_scrub_report(
         if created_dt and modified_dt and modified_dt < created_dt:
             evidence = [tz_note] if created_local or modified_local else None
             _add(
+                "MODIFIED_BEFORE_CREATED",
                 "medium",
                 "Timestamp anomaly",
                 f"Modified date {modified_dt.isoformat()} is before created date {created_dt.isoformat()}.",
@@ -4227,6 +4289,7 @@ def _build_scrub_report(
         if modified_dt and printed_dt and printed_dt < modified_dt - datetime.timedelta(minutes=5):
             evidence = [tz_note] if printed_local or modified_local else None
             _add(
+                "PRINTED_BEFORE_MODIFIED",
                 "info",
                 "Print before modification",
                 f"Last printed {printed_dt.isoformat()} is before last modified {modified_dt.isoformat()}.",
@@ -4240,6 +4303,7 @@ def _build_scrub_report(
             if dt_val and dt_val > now_local + datetime.timedelta(days=1):
                 evidence = [tz_note] if dt_local else None
                 _add(
+                    "FUTURE_TIMESTAMP",
                     "high",
                     "Future timestamp detected",
                     f"{label} timestamp {dt_val.isoformat()} is in the future relative to system clock.",
@@ -4252,6 +4316,7 @@ def _build_scrub_report(
         if application:
             if any(sig in application for sig in ("apache poi", "aspose", "libreoffice", "openxmlsdk")):
                 _add(
+                    "AUTOMATED_AUTHORING",
                     "info",
                     "Automated authoring software (informational)",
                     f"Application string '{before_values.get('application')}' suggests automated generation.",
@@ -4259,6 +4324,7 @@ def _build_scrub_report(
                 )
             elif "microsoft" in application and app_version and app_version.startswith("1."):
                 _add(
+                    "SUSPICIOUS_APP_VERSION",
                     "low",
                     "Suspicious application version",
                     f"Application '{before_values.get('application')}' reports unusually low version '{app_version}'.",
@@ -5043,9 +5109,26 @@ def metadata_report_only(
     try:
         metadata_settings, metadata_args, metadata_args_str = _metadata_settings_from_env()
 
-        # Load original document for read-only metadata extraction
-        dm = DocxMap.load(input_path)
-        before_values = _read_metadata_values(dm)
+        # N7: skip the legacy (unbounded python-docx) capture for a
+        # document whose story parts are too large to parse safely, and
+        # still produce the v2 inventory below -- see
+        # ``_legacy_capture_oversized``.
+        legacy_warnings: List[Dict[str, Any]] = []
+        if _legacy_capture_oversized(input_path):
+            legacy_warnings.append({
+                "code": "LEGACY_CAPTURE_SKIPPED_OVERSIZED",
+                "message": (
+                    "A story part exceeds the XML parse size limit; the legacy "
+                    "metadata capture was skipped for this document. The v2 "
+                    "inventory (if enabled) is unaffected."
+                ),
+            })
+            before_values: dict = {}
+        else:
+            # Load original document for read-only metadata extraction
+            dm = DocxMap.load(input_path)
+            before_values = _read_metadata_values(dm)
+            legacy_warnings = list(getattr(dm, "warnings", []) or [])
         input_file_info = _safe_report_file_info(input_path)
         # Inspect mode writes nothing, so there is no "new error" to fail on:
         # every issue here belongs to the document as received, and is
@@ -5082,9 +5165,19 @@ def metadata_report_only(
             output_path=None,
             settings=metadata_settings,
             mode="inspect",
-            warnings=getattr(dm, "warnings", []),
+            warnings=legacy_warnings,
             integrity=input_integrity,
         )
+        # Guaranteed regardless of MARCUT_INVENTORY_V2: LEGACY_CAPTURE_SKIPPED_OVERSIZED
+        # (N7) must reach report["warnings"] even when the v2 inventory build
+        # above is disabled and never runs its own warning merge.
+        report_level_warnings = report.setdefault("warnings", [])
+        existing_keys = {(w.get("code"), w.get("message")) for w in report_level_warnings}
+        for w in legacy_warnings:
+            key = (w.get("code"), w.get("message"))
+            if key not in existing_keys and w.get("code") == "LEGACY_CAPTURE_SKIPPED_OVERSIZED":
+                report_level_warnings.append(w)
+                existing_keys.add(key)
 
         for grp in report.get("groups", {}).values():
             for field in grp:
