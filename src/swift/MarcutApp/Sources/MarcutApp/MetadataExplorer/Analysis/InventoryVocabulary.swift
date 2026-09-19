@@ -88,3 +88,20 @@ extension InventorySeverity {
         }
     }
 }
+
+extension InventoryCategory {
+    /// The insight section that owns this category, when one does. An Overview card
+    /// for a category with a dedicated section goes there; the rest fall back to the
+    /// Observations table filtered to the category.
+    var insightSection: ExplorerSection? {
+        switch self {
+        case .identity, .organization: .identities
+        case .timestamps: .timeline
+        case .locationsPaths: .locations
+        case .softwareDevice: .software
+        case .contentLeakage: .contentLeakage
+        case .correlationIDs: .correlation
+        case .container, .unknown: nil
+        }
+    }
+}

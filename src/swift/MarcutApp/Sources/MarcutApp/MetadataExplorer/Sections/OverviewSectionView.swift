@@ -161,7 +161,10 @@ struct OverviewSectionView: View {
             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 12) {
                 ForEach(overview.categoryCards) { card in
                     Button {
-                        viewModel.reveal(category: card.category)
+                        // Straight to the insight section that owns the category
+                        // (Identities, Timeline, ...) when there is one with
+                        // content; otherwise the Observations table filtered to it.
+                        viewModel.revealCategory(card.category)
                     } label: {
                         categoryCard(card)
                     }

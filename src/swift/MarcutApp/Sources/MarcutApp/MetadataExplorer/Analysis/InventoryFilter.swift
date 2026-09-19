@@ -179,6 +179,66 @@ enum InventoryFilter {
         return haystacks.contains { $0.lowercased().contains(needle) }
     }
 
+    // MARK: - Insight sections
+
+    /// The explorer's single search box applies to the insight sections too, but
+    /// only over the fields a reader would actually search those sections by. The
+    /// observation facets (severity/category/action/part) deliberately do not:
+    /// an identity is not an observation, and a severity facet meant for the
+    /// Observations table silently emptying the Identities list would be a bug, not
+    /// a feature.
+    static func identities(_ all: [InventoryIdentity], query: String) -> [InventoryIdentity] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { identity in
+            contains([identity.value, identity.normalized, identity.kind.rawValue, identity.kind.title]
+                + identity.roles + identity.sources, needle)
+        }
+    }
+
+    static func locations(_ all: [InventoryLocation], query: String) -> [InventoryLocation] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { location in
+            contains([
+                location.value, location.kind.rawValue, location.kind.title,
+                location.derivedUsername ?? "", location.derivedHost ?? "",
+            ] + location.sources, needle)
+        }
+    }
+
+    /// Timeline search is by kind and actor (plus the raw timestamp and the source
+    /// probe, which read the same way): "who touched it" and "what kind of event".
+    static func timelineEvents(_ all: [InventoryTimelineEvent], query: String) -> [InventoryTimelineEvent] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { event in
+            contains([event.kind.rawValue, event.kind.title, event.actor ?? "", event.source, event.tsRaw], needle)
+        }
+    }
+
+    static func correlationIDs(_ all: [InventoryCorrelationID], query: String) -> [InventoryCorrelationID] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { contains([$0.kind, $0.value] + $0.sources, needle) }
+    }
+
+    static func contentLeaks(_ all: [InventoryContentLeak], query: String) -> [InventoryContentLeak] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { leak in
+            contains([leak.kind, leak.part ?? "", leak.excerpt ?? "", leak.source], needle)
+        }
+    }
+
+    private static func normalize(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    private static func contains(_ haystacks: [String], _ needle: String) -> Bool {
+        haystacks.contains { $0.lowercased().contains(needle) }
+    }
+
     // MARK: - Facets
 
     /// The part names present in an inventory's observations, sorted, for the Part

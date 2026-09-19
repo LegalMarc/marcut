@@ -29,9 +29,10 @@ enum ExplorerSectionGroup: String, CaseIterable, Identifiable, Hashable {
 ///
 /// Every section exists from S2 so the sidebar is complete and stable; the ones
 /// `isImplemented` is false for render a placeholder with their real counts and a
-/// "coming in a later phase" note (Identities/Timeline/Locations/Software/Content
-/// Leakage/Correlation land in S3, Sessions in S5, Package in S4 -- see the phasing
-/// table in `docs/plans/2026-09-10-metadata-inventory-v2.md`).
+/// "coming in a later phase" note. Identities, Timeline, Locations, Software,
+/// Content Leakage and Correlation landed in S3; Package lands in S4 and Editing
+/// Sessions in S5 (see the phasing table in
+/// `docs/plans/2026-09-10-metadata-inventory-v2.md`).
 enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
     case overview
     case observations
@@ -94,20 +95,22 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// False for the sections whose real views land in S3/S4/S5. The placeholder
-    /// still shows the section's count, so an empty section and an unimplemented one
-    /// are never confused.
+    /// False for the sections whose real views land in S4/S5. The placeholder still
+    /// shows the section's count, so an empty section and an unimplemented one are
+    /// never confused.
     var isImplemented: Bool {
         switch self {
-        case .overview, .observations, .residualsIntegrity, .warnings: true
-        case .identities, .timeline, .locations, .software, .sessions, .contentLeakage, .correlation, .package: false
+        case .overview, .observations, .identities, .timeline, .locations, .software,
+             .contentLeakage, .correlation, .residualsIntegrity, .warnings:
+            true
+        case .sessions, .package:
+            false
         }
     }
 
     /// The phase that implements this section, for the placeholder's note.
     var plannedPhase: String? {
         switch self {
-        case .identities, .timeline, .locations, .software, .contentLeakage, .correlation: "S3"
         case .package: "S4"
         case .sessions: "S5"
         default: nil

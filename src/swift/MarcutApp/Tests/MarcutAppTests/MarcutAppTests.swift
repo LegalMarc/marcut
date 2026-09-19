@@ -4775,6 +4775,595 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .scrub)
     }
 
+
+    // MARK: - Metadata Explorer: S3 insight sections
+
+    /// Builds a minimal v2 inventory from literal contract JSON.
+    ///
+    /// The committed fixtures are real engine output over the synthetic kitchen
+    /// sink and stay that way (they are what proves the decode mirror matches
+    /// Python); the analyzer rules need shapes that document does not contain --
+    /// a future timestamp, a 1980 sentinel, a username and an email -- so those are
+    /// written as contract JSON here rather than by regenerating a fixture from a
+    /// real document.
+    private func makeInventoryJSON(
+        mode: String = "inspect",
+        identities: [[String: Any]] = [],
+        timeline: [[String: Any]] = [],
+        observations: [[String: Any]] = [],
+        locations: [[String: Any]] = [],
+        correlationIDs: [[String: Any]] = [],
+        contentLeakage: [[String: Any]] = [],
+        forensicFindings: [[String: Any]] = [],
+        softwareFingerprint: [String: Any] = [:]
+    ) throws -> MetadataInventory {
+        let body: [String: Any] = [
+            "inventory_version": 2,
+            "mode": mode,
+            "identities": identities,
+            "timeline": timeline,
+            "observations": observations,
+            "locations": locations,
+            "correlation_ids": correlationIDs,
+            "content_leakage": contentLeakage,
+            "forensic_findings": forensicFindings,
+            "software_fingerprint": softwareFingerprint,
+        ]
+        let data = try JSONSerialization.data(withJSONObject: body)
+        return try JSONDecoder().decode(MetadataInventory.self, from: data)
+    }
+
+    private func timelineEventJSON(
+        id: String,
+        kind: String,
+        ts: String,
+        actor: String? = nil,
+        source: String = "docprops.core",
+        count: Int = 1
+    ) -> [String: Any] {
+        var event: [String: Any] = [
+            "id": id, "kind": kind, "ts_raw": ts, "source": source, "count": count,
+            "tz_known": true, "precision": "second",
+        ]
+        // An unparseable raw value carries no ts_iso, exactly as Python writes it.
+        if InventoryTimestamp.parse(ts) != nil {
+            event["ts_iso"] = ts
+        }
+        if let actor {
+            event["actor"] = actor
+        }
+        return event
+    }
+
+    private func observationJSON(
+        id: String,
+        severity: String = "high",
+        part: String = "docProps/core.xml",
+        identityRefs: [String] = [],
+        timelineRefs: [String] = [],
+        locationRefs: [String] = []
+    ) -> [String: Any] {
+        [
+            "id": id, "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": severity, "part": part, "action": "report_only",
+            "identity_refs": identityRefs, "timeline_refs": timelineRefs, "location_refs": locationRefs,
+        ]
+    }
+
+    private func identityJSON(
+        id: String,
+        kind: String,
+        value: String,
+        normalized: String? = nil,
+        roles: [String] = [],
+        confidence: String = "exact"
+    ) -> [String: Any] {
+        [
+            "id": id, "kind": kind, "value": value, "normalized": normalized ?? value.lowercased(),
+            "roles": roles, "sources": ["probe.surface"], "confidence": confidence,
+        ]
+    }
+
+    // MARK: IdentityLinker
+
+    /// The graph joins identities to parts through the contract's `identity_refs`,
+    /// and nothing else.
+    func testIdentityLinkerBuildsGraphFromTheInspectFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+
+        XCTAssertEqual(graph.nodes.count, inventory.identities.count)
+        let creator = try XCTUnwrap(graph.nodes.first { $0.id == "idn_0001" })
+        XCTAssertEqual(creator.value, "Golden Fixture Author")
+        XCTAssertEqual(creator.parts, ["docProps/core.xml"])
+        XCTAssertEqual(creator.severity, .critical, "a node takes its most severe referencing observation")
+        XCTAssertFalse(creator.isUnlinked)
+
+        XCTAssertEqual(graph.parts(forIdentity: "idn_0003"), ["word/comments.xml"])
+        XCTAssertEqual(graph.identityIDs(forPart: "word/document.xml"), ["idn_0002"])
+        XCTAssertEqual(graph.links.count, 3)
+        XCTAssertTrue(graph.heuristicLinks.isEmpty, "no username/email pair in this document")
+
+        // Every kind group is non-empty and in contract order.
+        XCTAssertEqual(graph.nodesByKind.map(\.kind), [.person])
+    }
+
+    /// An identity no observation references is kept, but marked so the diagram can
+    /// say "listed, never observed" instead of drawing a link to nothing.
+    func testIdentityLinkerMarksUnreferencedIdentities() throws {
+        let graph = IdentityLinker.build(
+            identities: [
+                try XCTUnwrap(decodeIdentity(identityJSON(id: "idn_1", kind: "person", value: "Nobody"))),
+            ],
+            observations: []
+        )
+        let node = try XCTUnwrap(graph.nodes.first)
+        XCTAssertTrue(node.isUnlinked)
+        XCTAssertEqual(node.severity, .info)
+        XCTAssertTrue(graph.links.isEmpty)
+        XCTAssertTrue(graph.groups.isEmpty)
+    }
+
+    /// The one Swift-side inference: username joins the email whose local part is
+    /// the same string.
+    func testIdentityLinkerJoinsUsernameToMatchingEmailLocalPart() throws {
+        let inventory = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "MJones"),
+            identityJSON(id: "idn_e", kind: "email", value: "mjones@example.com"),
+        ])
+        let links = IdentityLinker.heuristicLinks(identities: inventory.identities)
+
+        XCTAssertEqual(links.count, 1)
+        XCTAssertEqual(links.first?.fromIdentityID, "idn_u")
+        XCTAssertEqual(links.first?.toIdentityID, "idn_e")
+        XCTAssertTrue(try XCTUnwrap(links.first?.rationale).contains("mjones@example.com"))
+    }
+
+    /// The match is on the local part only. A username that happens to equal an
+    /// email's *domain* label says nothing about who wrote the document, and a
+    /// different local part at the same domain is a different person.
+    func testIdentityLinkerDoesNotJoinAcrossDomainsOrDomainLabels() throws {
+        let inventory = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "example"),
+            identityJSON(id: "idn_e1", kind: "email", value: "someone@example.com"),
+            identityJSON(id: "idn_e2", kind: "email", value: "other@acme.example"),
+        ])
+        XCTAssertTrue(
+            IdentityLinker.heuristicLinks(identities: inventory.identities).isEmpty,
+            "a username matching a domain label must not be joined to that address"
+        )
+
+        let sameLocalPart = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "mjones"),
+            identityJSON(id: "idn_e1", kind: "email", value: "mjones@one.example"),
+            identityJSON(id: "idn_e2", kind: "email", value: "mjones@two.example"),
+        ])
+        XCTAssertEqual(
+            IdentityLinker.heuristicLinks(identities: sameLocalPart.identities).map(\.toIdentityID),
+            ["idn_e1", "idn_e2"],
+            "the same local part at two domains is two candidate addresses, both offered as guesses"
+        )
+    }
+
+    func testIdentityLinkerEmailLocalPart() {
+        XCTAssertEqual(IdentityLinker.emailLocalPart("a.b@c.example"), "a.b")
+        XCTAssertNil(IdentityLinker.emailLocalPart("@leading.example"))
+        XCTAssertNil(IdentityLinker.emailLocalPart("not-an-address"))
+    }
+
+    private func decodeIdentity(_ json: [String: Any]) throws -> InventoryIdentity {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventoryIdentity.self, from: data)
+    }
+
+    // MARK: TimelineAnalyzer
+
+    func testTimelineAnalyzerBuildsPointsFromTheInspectFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.points.count, inventory.timeline.count)
+        XCTAssertTrue(model.unplaced.isEmpty)
+        XCTAssertEqual(Set(model.points.map(\.kind)), [.created, .modified, .revision, .comment, .zipEntry])
+        XCTAssertEqual(model.kinds, [.created, .modified, .revision, .comment, .zipEntry], "contract y order")
+
+        let revision = try XCTUnwrap(model.points.first { $0.kind == .revision })
+        XCTAssertEqual(revision.count, 2, "a folded event keeps its count for the ×N label")
+        XCTAssertEqual(revision.actor, "PriorAuthor")
+        XCTAssertEqual(revision.severity, .critical, "colored by its most severe linked observation")
+
+        let zipEntry = try XCTUnwrap(model.points.first { $0.kind == .zipEntry })
+        XCTAssertEqual(zipEntry.severity, .medium)
+        XCTAssertNotNil(model.created)
+        XCTAssertNotNil(model.modified)
+        XCTAssertTrue(model.anomalies.isEmpty, "the kitchen sink's timeline is internally consistent")
+    }
+
+    /// An unparseable timestamp is listed verbatim, never dropped and never guessed.
+    func testTimelineAnalyzerListsUnparseableTimestamps() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "tev_1", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "tev_2", kind: "revision", ts: "not a date at all", actor: "Ghost"),
+        ])
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.points.map(\.id), ["tev_1"])
+        XCTAssertEqual(model.unplaced.map(\.id), ["tev_2"])
+        XCTAssertEqual(model.unplaced.first?.tsRaw, "not a date at all")
+        XCTAssertEqual(model.unplaced.first?.actor, "Ghost")
+    }
+
+    private func anomalyCodes(_ timeline: [[String: Any]], now: Date = Date()) throws -> [String] {
+        let inventory = try makeInventoryJSON(timeline: timeline)
+        return TimelineAnalyzer.build(inventory: inventory, now: now).anomalies.map(\.code)
+    }
+
+    func testTimelineRuleCreatedAfterModified() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_CREATED_AFTER_MODIFIED"])
+
+        let consistent = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-06-01T10:00:00Z"),
+        ])
+        XCTAssertTrue(consistent.isEmpty)
+    }
+
+    func testTimelineRulePrintedAfterModified() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T10:00:00Z"),
+            timelineEventJSON(id: "p", kind: "printed", ts: "2020-03-01T10:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_PRINTED_AFTER_MODIFIED"])
+
+        let printedBefore = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-04-01T10:00:00Z"),
+            timelineEventJSON(id: "p", kind: "printed", ts: "2020-03-01T10:00:00Z"),
+        ])
+        XCTAssertTrue(printedBefore.isEmpty)
+    }
+
+    func testTimelineRuleImageCaptureAfterCreated() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T10:00:00Z"),
+            timelineEventJSON(
+                id: "x", kind: "other", ts: "2020-06-01T10:00:00Z", source: "media.exif.DateTimeOriginal"
+            ),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_CAPTURE_AFTER_CREATED"])
+
+        let notAnExifSource = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T10:00:00Z"),
+            timelineEventJSON(id: "x", kind: "other", ts: "2020-06-01T10:00:00Z", source: "container.zip_entry"),
+        ])
+        XCTAssertTrue(notAnExifSource.isEmpty, "only EXIF-sourced events are capture times")
+    }
+
+    func testTimelineRuleRevisionOrCommentOutsideDocumentLifetime() throws {
+        let base = [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-06-01T10:00:00Z"),
+        ]
+        let before = try anomalyCodes(base + [
+            timelineEventJSON(id: "r", kind: "revision", ts: "2019-01-01T10:00:00Z", actor: "Older"),
+        ])
+        XCTAssertEqual(before, ["TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME"])
+
+        let after = try anomalyCodes(base + [
+            timelineEventJSON(id: "k", kind: "comment", ts: "2020-09-01T10:00:00Z", actor: "Later"),
+        ])
+        XCTAssertEqual(after, ["TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME"])
+
+        let inside = try anomalyCodes(base + [
+            timelineEventJSON(id: "r", kind: "revision", ts: "2020-03-01T10:00:00Z", actor: "Fine"),
+        ])
+        XCTAssertTrue(inside.isEmpty)
+    }
+
+    func testTimelineRuleFutureTimestampUsesTheInjectedClock() throws {
+        let now = try XCTUnwrap(InventoryTimestamp.parse("2020-01-01T00:00:00Z"))
+        let future = try anomalyCodes(
+            [timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-05T00:00:00Z")], now: now
+        )
+        XCTAssertEqual(future, ["TIMELINE_FUTURE_TIMESTAMP"])
+
+        // Inside the one-day tolerance that absorbs time-zone skew.
+        let withinTolerance = try anomalyCodes(
+            [timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T06:00:00Z")], now: now
+        )
+        XCTAssertTrue(withinTolerance.isEmpty)
+    }
+
+    func testTimelineRuleImplausiblyOldTimestamp() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "1972-01-01T00:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_IMPLAUSIBLY_OLD"])
+    }
+
+    /// The 1980-01-01 ZIP epoch is Marcut's own container normalization, not an
+    /// anomaly: it must be labelled and excluded from every rule, or every scrubbed
+    /// document would accuse itself.
+    func testTimelineSentinelIsLabelledNotFlagged() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "z", kind: "zip_entry", ts: "1980-01-01T00:00:00Z", source: "container.zip"),
+            timelineEventJSON(id: "c", kind: "created", ts: "2021-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-02-01T00:00:00Z"),
+        ])
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        let sentinel = try XCTUnwrap(model.points.first { $0.id == "z" })
+        XCTAssertTrue(sentinel.isNormalizedSentinel)
+        XCTAssertFalse(try XCTUnwrap(model.points.first { $0.id == "c" }).isNormalizedSentinel)
+        XCTAssertTrue(
+            model.anomalies.isEmpty,
+            "the normalized epoch must not fire the implausibly-old rule"
+        )
+    }
+
+    /// A Python finding with the same code wins; the Swift duplicate is dropped so
+    /// the same anomaly is never listed twice under two labels.
+    func testTimelineMergesPythonForensicFindingsByCode() throws {
+        let inventory = try makeInventoryJSON(
+            timeline: [
+                timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+                timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+            ],
+            forensicFindings: [[
+                "code": "TIMELINE_CREATED_AFTER_MODIFIED",
+                "severity": "critical",
+                "title": "Timestamp anomaly",
+                "detail": "Modified before created.",
+                "evidence": [],
+            ]]
+        )
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.anomalies.count, 1, "no duplicate of the engine's own finding")
+        let anomaly = try XCTUnwrap(model.anomalies.first)
+        XCTAssertEqual(anomaly.origin, .pythonFinding)
+        XCTAssertEqual(anomaly.severity, .critical)
+        XCTAssertEqual(anomaly.title, "Timestamp anomaly")
+
+        // An unrelated Python finding is listed alongside the Swift rule, not
+        // instead of it.
+        let unrelated = try makeInventoryJSON(
+            timeline: [
+                timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+                timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+            ],
+            forensicFindings: [[
+                "code": "RESIDUAL_AFTER_SCRUB", "severity": "high", "title": "Residual", "detail": "",
+                "evidence": [],
+            ]]
+        )
+        let merged = TimelineAnalyzer.build(inventory: unrelated).anomalies
+        XCTAssertEqual(merged.map(\.code), ["RESIDUAL_AFTER_SCRUB", "TIMELINE_CREATED_AFTER_MODIFIED"])
+    }
+
+    /// A span over five years scrolls rather than squeezing every mark into one
+    /// column, and the x domain is padded so the extremes are never on the axis.
+    func testTimelineDomainPaddingAndScrollThreshold() throws {
+        let short = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T00:00:00Z"),
+        ])
+        let shortModel = TimelineAnalyzer.build(inventory: short)
+        XCTAssertFalse(shortModel.isScrollable)
+        let domain = try XCTUnwrap(shortModel.paddedDomain)
+        XCTAssertLessThan(domain.lowerBound, try XCTUnwrap(shortModel.start))
+        XCTAssertGreaterThan(domain.upperBound, try XCTUnwrap(shortModel.end))
+
+        let long = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2005-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T00:00:00Z"),
+        ])
+        XCTAssertTrue(TimelineAnalyzer.build(inventory: long).isScrollable)
+    }
+
+    // MARK: Locations, software, correlation, leakage
+
+    func testExplorerLocationGroupingAndSummary() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredLocations.count, 2)
+        XCTAssertEqual(viewModel.locationsByKind.map(\.kind), [.url, .templatePath], "contract kind order")
+        XCTAssertEqual(viewModel.locationSummary.hosts, ["example.com"])
+        XCTAssertTrue(viewModel.locationSummary.usernames.isEmpty)
+
+        viewModel.criteria.query = "normal.dotm"
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_0001"], "search matches the value")
+
+        viewModel.criteria.query = "url"
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_0002"], "search matches the kind")
+    }
+
+    func testExplorerSoftwareModelFromTheFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let facts = Dictionary(uniqueKeysWithValues: viewModel.softwareFacts.map { ($0.label, $0.value) })
+        XCTAssertEqual(facts["Application"], "Microsoft Macintosh Word")
+        XCTAssertEqual(facts["App version"], "14.0000")
+        XCTAssertEqual(facts["Compatibility mode"], "14", "an integer compat mode decodes as its digits")
+        XCTAssertEqual(facts["OS guess"], "unix")
+        XCTAssertEqual(facts["Theme family"], "Office Theme")
+
+        let zip = Dictionary(uniqueKeysWithValues: viewModel.zipProducerFacts.map { ($0.label, $0.value) })
+        XCTAssertEqual(zip["Create systems"], "3")
+        XCTAssertEqual(zip["Entry dates"], "2020-01-01")
+
+        XCTAssertEqual(
+            viewModel.count(for: .software),
+            MetadataExplorerViewModel.softwareFactCount(inventory.softwareFingerprint)
+        )
+        XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
+    }
+
+    func testExplorerCorrelationAndContentLeakageModels() throws {
+        let inventory = try makeInventoryJSON(
+            correlationIDs: [
+                ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],
+                ["id": "cor_2", "kind": "rsid", "value": "00AB12", "sources": ["settings.xml", "document.xml"]],
+            ],
+            contentLeakage: [[
+                "id": "leak_1", "kind": "smartart_text", "part": "word/diagrams/data1.xml",
+                "excerpt": "Board chart: Jane Roe", "chars": 21, "scanned_by_redaction": false,
+                "action": "preserved", "source": "charts_diagrams",
+            ]]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.id), ["cor_1", "cor_2"])
+        XCTAssertEqual(viewModel.count(for: .correlation), 2)
+        viewModel.criteria.query = "rsid"
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.id), ["cor_2"])
+        viewModel.criteria.query = ""
+
+        let leak = try XCTUnwrap(viewModel.filteredContentLeaks.first)
+        XCTAssertFalse(leak.scannedByRedaction, "the flag this whole section exists for")
+        XCTAssertEqual(leak.action, .preserved)
+        XCTAssertEqual(viewModel.count(for: .contentLeakage), 1)
+    }
+
+    /// The current engine emits no content leakage at all, so the section is empty
+    /// on real output today and must say why rather than reading as "clean".
+    func testContentLeakageIsEmptyOnCurrentEngineOutput() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        XCTAssertTrue(inventory.contentLeakage.isEmpty)
+    }
+
+    // MARK: Section counts and navigation
+
+    func testExplorerSectionCountsCoverTheS3Sections() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.count(for: .identities), inventory.identities.count)
+        XCTAssertEqual(viewModel.count(for: .timeline), inventory.timeline.count)
+        XCTAssertEqual(viewModel.count(for: .locations), inventory.locations.count)
+        XCTAssertEqual(viewModel.count(for: .correlation), inventory.correlationIDs.count)
+        XCTAssertEqual(viewModel.count(for: .contentLeakage), inventory.contentLeakage.count)
+        XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
+
+        for section in ExplorerSection.allCases where section != .sessions && section != .package {
+            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S3 or earlier")
+            XCTAssertNil(section.plannedPhase)
+        }
+        XCTAssertEqual(ExplorerSection.package.plannedPhase, "S4")
+        XCTAssertEqual(ExplorerSection.sessions.plannedPhase, "S5")
+    }
+
+    /// `reveal(identityID:)` lands on Identities with that identity selected, and
+    /// clears a search that would have hidden it.
+    func testExplorerRevealIdentityTransitions() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.section = .warnings
+        viewModel.criteria.query = "no-such-identity"
+
+        XCTAssertTrue(viewModel.reveal(identityID: "idn_0002"))
+
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0002"])
+        XCTAssertNil(viewModel.selectedSourcePart)
+        XCTAssertTrue(viewModel.criteria.isEmpty, "a reveal must not land on an empty list")
+
+        XCTAssertFalse(viewModel.reveal(identityID: "idn_missing"), "an unknown identity changes nothing")
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0002"])
+    }
+
+    /// Selecting a source part lights the identities observed there.
+    func testExplorerRevealSourcePartSelectsItsIdentities() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.reveal(sourcePart: "word/comments.xml")
+
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertEqual(viewModel.selectedSourcePart, "word/comments.xml")
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0003"])
+    }
+
+    /// An Overview category card goes to the insight section that owns the category
+    /// when it has content, and falls back to the filtered Observations table
+    /// otherwise.
+    func testExplorerCategoryCardsRouteToInsightSections() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.revealCategory(.identity)
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertTrue(viewModel.criteria.isEmpty)
+
+        viewModel.revealCategory(.timestamps)
+        XCTAssertEqual(viewModel.section, .timeline)
+
+        viewModel.revealCategory(.locationsPaths)
+        XCTAssertEqual(viewModel.section, .locations)
+
+        // `container` owns no insight section, so the card still scopes the
+        // Observations table -- what every card did in S2.
+        viewModel.revealCategory(.container)
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.criteria.categories, [.container])
+
+        // A category whose section is empty also falls back rather than landing on
+        // an empty insight view.
+        XCTAssertEqual(InventoryCategory.correlationIDs.insightSection, .correlation)
+        viewModel.revealCategory(.correlationIDs)
+        XCTAssertEqual(viewModel.section, .observations, "correlation_ids is empty in this inventory")
+    }
+
+    /// Search reaches the insight sections by the fields those sections are read
+    /// by, and the timeline analyzer still sees every event (its rules compare
+    /// events against each other, so filtering its input would invent anomalies).
+    func testExplorerSearchFiltersInsightSections() throws {
+        let inventory = try makeInventoryJSON(
+            identities: [
+                identityJSON(id: "idn_1", kind: "person", value: "Jane Roe", roles: ["creator"]),
+                identityJSON(id: "idn_2", kind: "email", value: "mjones@example.com"),
+            ],
+            timeline: [
+                timelineEventJSON(id: "tev_1", kind: "created", ts: "2020-01-01T00:00:00Z"),
+                timelineEventJSON(id: "tev_2", kind: "revision", ts: "2020-02-01T00:00:00Z", actor: "PriorAuthor"),
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.criteria.query = "jane"
+        XCTAssertEqual(viewModel.identityGraph.nodes.map(\.id), ["idn_1"], "identity search by value")
+
+        viewModel.criteria.query = "email"
+        XCTAssertEqual(viewModel.identityGraph.nodes.map(\.id), ["idn_2"], "identity search by kind")
+
+        viewModel.criteria.query = "priorauthor"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["tev_2"], "timeline search by actor")
+        XCTAssertEqual(viewModel.timeline.points.count, 2, "the analyzer still sees the whole timeline")
+
+        viewModel.criteria.query = "revision"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["tev_2"], "timeline search by kind")
+
+        viewModel.criteria.query = ""
+        XCTAssertEqual(viewModel.filteredTimelinePoints.count, 2)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

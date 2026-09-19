@@ -139,6 +139,14 @@ final class MetadataExplorerViewModel: ObservableObject {
     @Published var criteria = InventoryFilter.Criteria()
     @Published var selectedObservationIDs: Set<String> = []
     @Published var selectedResidualIDs: Set<String> = []
+    /// The identity highlighted in the Identities section, driving which bipartite
+    /// links and which source parts are lit. Selection (not hover) lives here
+    /// because it survives a re-render and is what the table and the diagram share.
+    @Published var selectedIdentityIDs: Set<String> = []
+    /// The source part selected on the right-hand column, the mirror of the above.
+    @Published var selectedSourcePart: String?
+    @Published var selectedLocationIDs: Set<String> = []
+    @Published var selectedTimelineEventID: String?
 
     /// Set when a jump names a setting this build does not have; the view shows it
     /// as an alert and clears it.
@@ -234,6 +242,10 @@ final class MetadataExplorerViewModel: ObservableObject {
         }
         section = .overview
         selectedObservationIDs = []
+        selectedIdentityIDs = []
+        selectedSourcePart = nil
+        selectedLocationIDs = []
+        selectedTimelineEventID = nil
     }
 
     func fail(_ message: String) {
@@ -258,6 +270,11 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedAvailableCategories: [InventoryCategory] = []
     private var cachedAvailableActions: [InventoryAction] = []
     private var cachedAvailableSeverities: [InventorySeverity] = []
+    private var cachedIdentityGraph = IdentityLinker.Graph.empty
+    private var cachedTimeline = TimelineAnalyzer.Model.empty
+    private var cachedLocations: [InventoryLocation] = []
+    private var cachedCorrelationIDs: [InventoryCorrelationID] = []
+    private var cachedContentLeaks: [InventoryContentLeak] = []
 
     /// Bumped once per actual recomputation (a cache miss), not per access.
     /// Internal (not private) so a test can assert that repeated access with an
@@ -278,6 +295,11 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedAvailableCategories = []
             cachedAvailableActions = []
             cachedAvailableSeverities = []
+            cachedIdentityGraph = .empty
+            cachedTimeline = .empty
+            cachedLocations = []
+            cachedCorrelationIDs = []
+            cachedContentLeaks = []
             return
         }
         cachedFiltered = InventoryFilter.observations(
@@ -297,6 +319,145 @@ final class MetadataExplorerViewModel: ObservableObject {
         cachedAvailableActions = InventoryFilter.availableActions(snapshotObservations)
         let presentSeverities = Set(snapshotObservations.map(\.severity))
         cachedAvailableSeverities = InventorySeverity.displayOrder.filter(presentSeverities.contains)
+
+        // The insight sections follow the search box only (see
+        // `InventoryFilter.identities(_:query:)` for why not the observation
+        // facets), but they are derived on this same generation-keyed cycle so a
+        // section view's `body` never rebuilds a graph or re-runs the timeline
+        // rules on every render.
+        let query = criteria.query
+        cachedIdentityGraph = IdentityLinker.build(
+            identities: InventoryFilter.identities(inventory.identities, query: query),
+            observations: inventory.observations
+        )
+        cachedTimeline = TimelineAnalyzer.build(inventory: inventory, now: now())
+        cachedLocations = InventoryFilter.locations(inventory.locations, query: query)
+        cachedCorrelationIDs = InventoryFilter.correlationIDs(inventory.correlationIDs, query: query)
+        cachedContentLeaks = InventoryFilter.contentLeaks(inventory.contentLeakage, query: query)
+    }
+
+    /// The clock the timeline rules read. Injectable so "is this timestamp in the
+    /// future" is a test, not a thing that depends on the day the suite runs.
+    var now: () -> Date = Date.init
+
+    /// The identity graph for the current search, memoized per generation.
+    var identityGraph: IdentityLinker.Graph {
+        recomputeIfNeeded()
+        return cachedIdentityGraph
+    }
+
+    /// The timeline model: points, unplaceable events and merged anomalies.
+    ///
+    /// Deliberately *not* filtered by the search box. The anomaly rules compare
+    /// events against each other (created vs modified, a revision against the
+    /// document's lifetime), so running them over a subset would invent anomalies
+    /// that do not exist; the section filters its visible points instead
+    /// (`filteredTimelinePoints`).
+    var timeline: TimelineAnalyzer.Model {
+        recomputeIfNeeded()
+        return cachedTimeline
+    }
+
+    /// The points the chart draws: the analyzed model restricted to the events the
+    /// search box matches (by kind and actor).
+    var filteredTimelinePoints: [TimelineAnalyzer.Point] {
+        let model = timeline
+        guard let inventory, !criteria.query.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return model.points
+        }
+        let allowed = Set(
+            InventoryFilter.timelineEvents(inventory.timeline, query: criteria.query).map(\.id)
+        )
+        return model.points.filter { allowed.contains($0.id) }
+    }
+
+    var filteredUnplacedTimelineEvents: [TimelineAnalyzer.UnplacedEvent] {
+        let model = timeline
+        guard let inventory, !criteria.query.trimmingCharacters(in: .whitespaces).isEmpty else {
+            return model.unplaced
+        }
+        let allowed = Set(
+            InventoryFilter.timelineEvents(inventory.timeline, query: criteria.query).map(\.id)
+        )
+        return model.unplaced.filter { allowed.contains($0.id) }
+    }
+
+    var filteredLocations: [InventoryLocation] {
+        recomputeIfNeeded()
+        return cachedLocations
+    }
+
+    /// Locations grouped by kind in contract order -- how the section stacks them.
+    var locationsByKind: [(kind: InventoryLocationKind, locations: [InventoryLocation])] {
+        let locations = filteredLocations
+        return InventoryLocationKind.displayOrder.compactMap { kind in
+            let members = locations.filter { $0.kind == kind }
+            return members.isEmpty ? nil : (kind, members)
+        }
+    }
+
+    /// Distinct hosts and usernames the paths gave away -- the Locations summary.
+    var locationSummary: (hosts: [String], usernames: [String]) {
+        let locations = filteredLocations
+        return (
+            Array(Set(locations.compactMap(\.derivedHost).filter { !$0.isEmpty })).sorted(),
+            Array(Set(locations.compactMap(\.derivedUsername).filter { !$0.isEmpty })).sorted()
+        )
+    }
+
+    var filteredCorrelationIDs: [InventoryCorrelationID] {
+        recomputeIfNeeded()
+        return cachedCorrelationIDs
+    }
+
+    var filteredContentLeaks: [InventoryContentLeak] {
+        recomputeIfNeeded()
+        return cachedContentLeaks
+    }
+
+    /// The software fingerprint's headline facts, in reading order. `nil` values are
+    /// rendered as an em dash by `KeyValueGrid` rather than dropped, so a reader can
+    /// tell "not present" from "not inspected".
+    var softwareFacts: [KeyValueRow] {
+        guard let fingerprint = inventory?.softwareFingerprint else { return [] }
+        return [
+            KeyValueRow(label: "Application", value: fingerprint.application ?? "", isCopyable: true),
+            KeyValueRow(label: "App version", value: fingerprint.appVersion ?? ""),
+            KeyValueRow(label: "Compatibility mode", value: fingerprint.compatMode ?? ""),
+            KeyValueRow(label: "Producer guess", value: fingerprint.producerGuess ?? ""),
+            KeyValueRow(label: "OS guess", value: fingerprint.osGuess ?? ""),
+            KeyValueRow(label: "Confidence", value: fingerprint.confidence ?? ""),
+            KeyValueRow(label: "Theme family", value: fingerprint.themeFamily ?? ""),
+            KeyValueRow(
+                label: "Latent styles",
+                value: fingerprint.latentStylesCount.map(String.init) ?? ""
+            ),
+            KeyValueRow(label: "Font table bytes", value: fingerprint.fontTableSize.map(String.init) ?? ""),
+            KeyValueRow(label: "Embedded fonts", value: fingerprint.embeddedFonts.map(String.init) ?? ""),
+        ]
+    }
+
+    /// `zip_producer` is an open `Dict[str, Any]` (create systems, create versions,
+    /// entry dates today; more later), so it is flattened generically rather than
+    /// against a fixed key list that a Python phase could outgrow silently.
+    var zipProducerFacts: [KeyValueRow] {
+        guard let fingerprint = inventory?.softwareFingerprint else { return [] }
+        return fingerprint.zipProducer.keys.sorted().map { key in
+            KeyValueRow(
+                label: Self.humanizedKey(key),
+                value: fingerprint.zipProducer[key]?.displayText ?? "",
+                isMonospaced: true
+            )
+        }
+    }
+
+    /// `create_systems` -> `Create systems`: sentence case, not title case, because
+    /// these are contract keys rather than proper nouns and title-casing them reads
+    /// as a heading per row.
+    static func humanizedKey(_ key: String) -> String {
+        let spaced = key.replacingOccurrences(of: "_", with: " ")
+        guard let first = spaced.first else { return spaced }
+        return first.uppercased() + spaced.dropFirst()
     }
 
     /// Observations after search, facets and snapshot. Every list, count and chart
@@ -456,6 +617,50 @@ final class MetadataExplorerViewModel: ObservableObject {
         selectedObservationIDs = []
     }
 
+    /// Selects one identity and shows the Identities section -- what an Overview
+    /// identity card and an observation's identity reference both do. Clears the
+    /// search when it would hide the identity, for the same reason
+    /// `reveal(observationID:)` clears conflicting facets: a reveal that lands on an
+    /// empty list is worse than no reveal.
+    @discardableResult
+    func reveal(identityID: String) -> Bool {
+        guard let identity = inventory?.identities.first(where: { $0.id == identityID }) else { return false }
+        if InventoryFilter.identities([identity], query: criteria.query).isEmpty {
+            criteria.clear()
+        }
+        section = .identities
+        selectedIdentityIDs = [identityID]
+        selectedSourcePart = nil
+        return true
+    }
+
+    /// Selects one source part in the Identities diagram (the right-hand column),
+    /// lighting the identities observed there.
+    func reveal(sourcePart part: String) {
+        section = .identities
+        selectedSourcePart = part
+        selectedIdentityIDs = identityGraph.identityIDs(forPart: part)
+    }
+
+    /// Plain navigation to a section, with no filter change -- what a sidebar click
+    /// and an Overview category card that maps onto an insight section do.
+    func reveal(section target: ExplorerSection) {
+        section = target
+    }
+
+    /// An Overview category card: straight to the insight section that owns the
+    /// category when there is one and it has content, else to the Observations
+    /// table filtered to that category (which is all S2 could do).
+    func revealCategory(_ category: InventoryCategory) {
+        if let target = category.insightSection, (count(for: target) ?? 0) > 0 {
+            criteria.clear()
+            selectedObservationIDs = []
+            reveal(section: target)
+            return
+        }
+        reveal(category: category)
+    }
+
     /// Routes a "Jump to setting" through `ExplorerActions`, reporting the
     /// unknown-key case rather than swallowing it.
     func jumpToSetting(_ pythonKey: String) {
@@ -523,6 +728,21 @@ final class MetadataExplorerViewModel: ObservableObject {
         )
     }
 
+    /// How many software-fingerprint facts the inventory actually carries.
+    static func softwareFactCount(_ fingerprint: InventorySoftwareFingerprint) -> Int {
+        let scalars: [String?] = [
+            fingerprint.application, fingerprint.appVersion, fingerprint.compatMode,
+            fingerprint.themeFamily, fingerprint.osGuess, fingerprint.producerGuess,
+            fingerprint.latentStylesCount.map(String.init),
+            fingerprint.fontTableSize.map(String.init),
+            fingerprint.embeddedFonts.map(String.init),
+        ]
+        return scalars.compactMap { $0 }.filter { !$0.isEmpty }.count
+            + fingerprint.zipProducer.count
+            + (fingerprint.mcIgnorable.isEmpty ? 0 : 1)
+            + (fingerprint.xmlDeclarations.isEmpty ? 0 : 1)
+    }
+
     static func makeSectionCounts(
         inventory: MetadataInventory,
         filtered: [InventoryObservation]
@@ -532,7 +752,10 @@ final class MetadataExplorerViewModel: ObservableObject {
             .identities: inventory.identities.count,
             .timeline: inventory.timeline.count,
             .locations: inventory.locations.count,
-            .software: inventory.softwareFingerprint.evidence.count,
+            // The fingerprint is one object, not a list: the count that means
+            // something to a reader is how many of its facts were actually
+            // determined, which is also what the section renders.
+            .software: Self.softwareFactCount(inventory.softwareFingerprint),
             .sessions: inventory.sessions?.sessions.count ?? 0,
             .contentLeakage: inventory.contentLeakage.count,
             .correlation: inventory.correlationIDs.count,

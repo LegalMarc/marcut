@@ -132,6 +132,18 @@ struct MetadataExplorerView: View {
                 residuals: inventory.residuals,
                 integrity: inventory.integrity
             )
+        case .identities:
+            IdentitiesSectionView(viewModel: viewModel)
+        case .timeline:
+            TimelineSectionView(viewModel: viewModel)
+        case .locations:
+            LocationsSectionView(viewModel: viewModel)
+        case .software:
+            SoftwareSectionView(viewModel: viewModel)
+        case .correlation:
+            CorrelationSectionView(viewModel: viewModel)
+        case .contentLeakage:
+            ContentLeakageSectionView(viewModel: viewModel)
         default:
             PlaceholderSectionView(
                 section: viewModel.section,
