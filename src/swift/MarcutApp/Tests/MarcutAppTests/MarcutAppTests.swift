@@ -3223,6 +3223,97 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(current.observations.count, freshInventory.observations.count)
     }
 
+    /// O1 (review): once a record's generation entry is pruned (on `evict`, since nothing
+    /// remains to compare against), a *later* re-registration of the SAME id must not be
+    /// mistaken for "nothing changed" by an in-flight load that captured the generation from
+    /// before the evict. Before O1, generations were never pruned at all (an unbounded growth
+    /// concern in a long batch session); this pins that pruning does not reintroduce the N2 bug
+    /// it looks similar to -- a per-id counter that restarted at the same starting value after
+    /// pruning could coincidentally match the captured generation and let the race through.
+    @MainActor
+    func testMetadataInventoryStoreDetectsChangeAcrossEvictAndReregisterRace() async throws {
+        actor LoadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var started = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForRelease() async {
+                if released { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let staleJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-stale.json")
+        let freshJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-fresh.json")
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: staleJSONURL
+        )
+
+        let gate = LoadGate()
+        store.loader = { url in
+            await gate.markStarted()
+            await gate.waitForRelease()
+            return url == freshJSONURL ? (freshInventory, 444) : (staleInventory, 111)
+        }
+
+        let loadTask = Task { try await store.inventory(for: documentID, kind: .inspect) }
+        await gate.waitUntilStarted()
+
+        // Evict (which prunes the generation entry, O1) and re-register the SAME id while the
+        // first load is still suspended.
+        store.evict(documentID: documentID)
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .scrub, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: freshJSONURL
+        )
+        await gate.release()
+
+        do {
+            _ = try await loadTask.value
+            XCTFail("a load that lost the race to an evict-then-reregister must throw, not cache its stale result")
+        } catch let error as MetadataInventoryStore.StoreError {
+            guard case .recordChanged = error else {
+                XCTFail("expected StoreError.recordChanged, got \(error)")
+                return
+            }
+        }
+
+        let current = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(current.observations.count, freshInventory.observations.count)
+    }
+
     /// N2: `clearAll()` must also invalidate every generation, so a load in flight when the
     /// cache is cleared (the same `marcutMetadataReportCacheCleared` path F4 already covers for
     /// a single eviction) does not populate the cache after the fact for a document the store no
@@ -3288,8 +3379,13 @@ final class MarcutAppTests: XCTestCase {
         do {
             _ = try await loadTask.value
             XCTFail("a load that lost the race to clearAll() must throw, not resurrect the record")
+        } catch let error as MetadataInventoryStore.StoreError {
+            guard case .unknownRecord = error else {
+                XCTFail("expected StoreError.unknownRecord (records is empty after clearAll), got \(error)")
+                return
+            }
         } catch {
-            // expected: StoreError.unknownRecord (records is empty after clearAll)
+            XCTFail("expected a StoreError, got \(error)")
         }
 
         XCTAssertTrue(store.records(for: documentID).isEmpty)
