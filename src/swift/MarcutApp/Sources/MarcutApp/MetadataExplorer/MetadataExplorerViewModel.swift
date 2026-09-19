@@ -241,15 +241,30 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedFiltered: [InventoryObservation] = []
     private var cachedOverview: ExplorerOverview?
     private var cachedSectionCounts: [ExplorerSection: Int] = [:]
+    private var cachedAvailableParts: [String] = []
+    private var cachedAvailableCategories: [InventoryCategory] = []
+    private var cachedAvailableActions: [InventoryAction] = []
+    private var cachedAvailableSeverities: [InventorySeverity] = []
+
+    /// Bumped once per actual recomputation (a cache miss), not per access.
+    /// Internal (not private) so a test can assert that repeated access with an
+    /// unchanged generation is a cache hit rather than re-deriving every value on
+    /// every SwiftUI body evaluation (F5).
+    private(set) var recomputeCount = 0
 
     private func recomputeIfNeeded() {
         let key = DerivedKey(generation: generation, criteria: criteria, snapshot: snapshot)
         guard derivedKey != key else { return }
         derivedKey = key
+        recomputeCount += 1
         guard let inventory else {
             cachedFiltered = []
             cachedOverview = nil
             cachedSectionCounts = [:]
+            cachedAvailableParts = []
+            cachedAvailableCategories = []
+            cachedAvailableActions = []
+            cachedAvailableSeverities = []
             return
         }
         cachedFiltered = InventoryFilter.observations(
@@ -257,6 +272,18 @@ final class MetadataExplorerViewModel: ObservableObject {
         )
         cachedOverview = Self.makeOverview(inventory: inventory, filtered: cachedFiltered)
         cachedSectionCounts = Self.makeSectionCounts(inventory: inventory, filtered: cachedFiltered)
+
+        // Facets follow the snapshot, not the full criteria (see the doc comment on
+        // `availableParts` etc.), so they are derived from snapshot-filtered
+        // observations rather than `cachedFiltered`, but still cached on the same
+        // generation-keyed cycle so a criteria-only change does not force every
+        // SwiftUI body evaluation to re-filter and re-sort the whole inventory.
+        let snapshotObservations = inventory.observations.filter { InventoryFilter.inSnapshot($0, snapshot) }
+        cachedAvailableParts = InventoryFilter.availableParts(snapshotObservations)
+        cachedAvailableCategories = InventoryFilter.availableCategories(snapshotObservations)
+        cachedAvailableActions = InventoryFilter.availableActions(snapshotObservations)
+        let presentSeverities = Set(snapshotObservations.map(\.severity))
+        cachedAvailableSeverities = InventorySeverity.displayOrder.filter(presentSeverities.contains)
     }
 
     /// Observations after search, facets and snapshot. Every list, count and chart
@@ -284,33 +311,51 @@ final class MetadataExplorerViewModel: ObservableObject {
         sectionCounts[section]
     }
 
-    // MARK: Facets
+    private var cachedSortedObservations: [InventoryObservation] = []
+    private var cachedSortOrder: [KeyPathComparator<InventoryObservation>] = []
+    private var cachedSortDerivedKey: DerivedKey?
 
-    /// Observations the current snapshot can actually show, before any facet
-    /// criteria narrow them further. Facet values are derived from this list, not
-    /// from every observation in the inventory: an inspect (or `.before`) snapshot
-    /// never shows an `introduced` observation, so offering "Introduced" as an
-    /// Action facet there, or "Not present" in either snapshot (no snapshot shows
-    /// it), let a user pick a value that always produces an empty table.
-    private var snapshotObservations: [InventoryObservation] {
-        (inventory?.observations ?? []).filter { InventoryFilter.inSnapshot($0, snapshot) }
+    /// `filteredObservations`, sorted, cached by (derivedKey, sortOrder) so the
+    /// Observations table's `Table` body -- re-evaluated on every SwiftUI render,
+    /// including ones the sort order and the filter did not change -- does not
+    /// re-sort the whole list every time (F5).
+    func sortedObservations(order: [KeyPathComparator<InventoryObservation>]) -> [InventoryObservation] {
+        recomputeIfNeeded()
+        if cachedSortDerivedKey == derivedKey, cachedSortOrder == order {
+            return cachedSortedObservations
+        }
+        cachedSortDerivedKey = derivedKey
+        cachedSortOrder = order
+        cachedSortedObservations = cachedFiltered.sorted(using: order)
+        return cachedSortedObservations
     }
 
+    // MARK: Facets
+
+    /// Facet values are derived from the current snapshot's observations, not from
+    /// every observation in the inventory: an inspect (or `.before`) snapshot never
+    /// shows an `introduced` observation, so offering "Introduced" as an Action
+    /// facet there, or "Not present" in either snapshot (no snapshot shows it), let
+    /// a user pick a value that always produces an empty table. Memoized by
+    /// `recomputeIfNeeded()` alongside `filteredObservations` (F5).
     var availableParts: [String] {
-        InventoryFilter.availableParts(snapshotObservations)
+        recomputeIfNeeded()
+        return cachedAvailableParts
     }
 
     var availableCategories: [InventoryCategory] {
-        InventoryFilter.availableCategories(snapshotObservations)
+        recomputeIfNeeded()
+        return cachedAvailableCategories
     }
 
     var availableActions: [InventoryAction] {
-        InventoryFilter.availableActions(snapshotObservations)
+        recomputeIfNeeded()
+        return cachedAvailableActions
     }
 
     var availableSeverities: [InventorySeverity] {
-        let present = Set(snapshotObservations.map(\.severity))
-        return InventorySeverity.displayOrder.filter(present.contains)
+        recomputeIfNeeded()
+        return cachedAvailableSeverities
     }
 
     // MARK: Navigation

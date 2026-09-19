@@ -3994,6 +3994,65 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// F5 (review): repeated access to the facets and `filteredObservations` with an
+    /// unchanged generation/criteria/snapshot must be a cache hit, not a
+    /// recomputation -- the Observations table's `Table` body and the toolbar's
+    /// filter menu both re-evaluate on every SwiftUI render, including ones nothing
+    /// relevant changed in.
+    func testExplorerFacetsAndFilteredObservationsAreMemoizedPerGeneration() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        _ = viewModel.filteredObservations
+        _ = viewModel.availableParts
+        _ = viewModel.availableCategories
+        _ = viewModel.availableActions
+        _ = viewModel.availableSeverities
+        let countAfterFirstAccess = viewModel.recomputeCount
+        XCTAssertEqual(countAfterFirstAccess, 1)
+
+        let firstParts = viewModel.availableParts
+        let firstFiltered = viewModel.filteredObservations
+        for _ in 0 ..< 5 {
+            _ = viewModel.filteredObservations
+            _ = viewModel.availableParts
+            _ = viewModel.availableCategories
+            _ = viewModel.availableActions
+            _ = viewModel.availableSeverities
+        }
+
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess, "unchanged generation must not recompute")
+        XCTAssertEqual(viewModel.availableParts, firstParts)
+        XCTAssertEqual(viewModel.filteredObservations.map(\.id), firstFiltered.map(\.id))
+
+        viewModel.criteria.severities = [.critical]
+        _ = viewModel.filteredObservations
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess + 1, "a criteria change is a cache miss")
+    }
+
+    /// F5 (review): sorted table rows are cached by (derivedKey, sortOrder) -- an
+    /// unchanged sort order and an unchanged generation/criteria/snapshot must
+    /// return the identical array without re-sorting.
+    func testExplorerSortedObservationsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let order = [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)]
+
+        let first = viewModel.sortedObservations(order: order)
+        let countAfterFirstSort = viewModel.recomputeCount
+        for _ in 0 ..< 5 {
+            _ = viewModel.sortedObservations(order: order)
+        }
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstSort, "same order, same generation: cache hit")
+        XCTAssertEqual(viewModel.sortedObservations(order: order).map(\.id), first.map(\.id))
+
+        let reversedOrder = [KeyPathComparator(\InventoryObservation.severityRank, order: .reverse)]
+        let reversed = viewModel.sortedObservations(order: reversedOrder)
+        XCTAssertNotEqual(reversed.map(\.id), first.map(\.id), "a different sort order actually re-sorts")
+    }
+
     /// A loaded inventory lands on the Overview with a derived overview model.
     func testExplorerViewModelLoadsIntoOverview() throws {
         let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))

@@ -12,7 +12,7 @@ struct ObservationsSectionView: View {
     @State private var showInspector = true
 
     private var rows: [InventoryObservation] {
-        viewModel.filteredObservations.sorted(using: sortOrder)
+        viewModel.sortedObservations(order: sortOrder)
     }
 
     var body: some View {
