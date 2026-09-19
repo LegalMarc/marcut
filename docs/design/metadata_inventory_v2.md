@@ -15,8 +15,33 @@ package-integrity validator (`opc/validate.py`) wired fail-closed into
 tracked-revision gaps in `docx_revisions.py`, and the
 `anonymize_revision_authors` setting with its own probe
 (`probes/revisions.py`) -- see
-`docs/adr/0002-deterministic-container-normalization.md`. Phases P3-P9 and
-S2-S7 remain (see the plan,
+`docs/adr/0002-deterministic-container-normalization.md`. **The P1
+re-review pass (N1-N10 plus the F11/N8, F2/N4, F5, N9 nits) is closed:**
+the byte-budget size estimate tracks real content instead of a fixed
+per-item guess that could skip shrinking a sample-heavy inventory (N1);
+`OpcPackage.xml_of` refuses to decompress a part past a new
+`MARCUT_OPC_XML_PARSE_MAX_BYTES` cap, and the software-fingerprint scan
+uses `read_head` instead of a full decompress for its bounded byte scan
+(N2); the large-DOCX performance gate uses an absolute peak-RSS bound plus
+a dedicated XML-heavy-part case instead of a proportional-to-file-size
+bound that caught nothing (N3); the B1 byte-identity exception is narrowed
+to hyperlink-only `.rels` drift rather than waving through any difference
+confined to that one part (N7); `_derive_action`'s dead `setting_enabled`
+parameter and its caller's unreachable `Action.NOT_PRESENT` guard are
+removed (F11/N8); every `*_CLEAN_FAILED` except-block in `hardening.py`
+records a `ScrubAction FAILED` under the setting's owning probe spec(s),
+`LegacyZipProbe` attributes its removals/transforms to the same, and
+`build_inventory` warns `SCRUB_ACTION_UNMATCHED` when a recorded action
+matches no spec (F2/N4); `assert_parity`'s delegate-reference check walks
+the AST for a real `settings.<name>` attribute load instead of scanning
+raw source text, which could match a docstring or conflate
+`clean_language` with `clean_language_settings` (F5); and
+`_build_observations` prefers a `FAILED` `ScrubAction` over an earlier
+non-`FAILED` one for the same spec/part (N9), alongside the nits (a
+duplicated sample payload in `story._count_findings`, locator-qualified
+fallback explanations so probes sharing one coarse surface stay
+distinguishable, and a corrected `CHANGELOG` combination count). Phases
+P3-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -262,6 +287,7 @@ either way it is entered.
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20000 | Shared with the legacy report budget |
 | `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 | Shared with the legacy report budget |
+| `MARCUT_OPC_XML_PARSE_MAX_BYTES` (N2) | 64 MiB | `OpcPackage.xml_of` refuses to decompress and parse a part whose uncompressed size (`ZipInfo.file_size`, read from the central directory -- never by inflating it) exceeds this. A part over the cap parses as `None`, exactly like an unparseable part, and its name is recorded on `oversized_xml_parts`; `build_inventory` surfaces every such part as an `INVENTORY_PART_TOO_LARGE` warning rather than every probe silently reading it as empty. Guards the decompression-amplification case a small, highly-compressible XML part can trigger (a 162 KB docx part inflating to ~492 MB was the motivating case) |
 
 Every truncation emits a warning, so a short inventory is never silently
 short.
