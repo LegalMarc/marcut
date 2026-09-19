@@ -159,9 +159,22 @@ final class RedactionCharacterizationTests: XCTestCase {
                 runner.runEnhancedScript = self.successRunScript(writeScrubReport: .atExpectedPath)
             },
             items: { _ in [makeValidItem()] }
-        ) { vm, _, dir, _, _ in
+        ) { vm, _, dir, _, recorder in
             vm.settings.mode = .rules
             await vm.processAllDocuments(to: dir)
+
+            // F1: the redact path must never carry MARCUT_INVENTORY_V2/MARCUT_ENABLE_DEEP_EXPLORER
+            // -- Python responds to the latter by writing a `forensic_explorer/pre_scrub/` byte
+            // copy of the unredacted source next to the redacted output, a privacy leak the redact
+            // path may not trigger. Asserted directly here (not only implicitly via the golden's
+            // `envAtCall`), since this is the fact the finding exists to pin down.
+            guard let runnerCall = recorder.events.first(where: { $0.method == "runEnhancedOllamaWithProgress" }) else {
+                XCTFail("the redact path must have called the runner")
+                return
+            }
+            for key in ProcessRunner.inventoryV2EnvironmentKeys {
+                XCTAssertNil(runnerCall.envAtCall[key], "\(key) must not be set on the redact path (F1)")
+            }
         }
     }
 
@@ -288,8 +301,39 @@ final class RedactionCharacterizationTests: XCTestCase {
                 runner.generateScrubHTMLContent = "<html>scrub report</html>"
             },
             items: { _ in [makeValidItem()] }
-        ) { vm, _, dir, _, _ in
+        ) { vm, items, dir, _, recorder in
             await vm.scrubMetadataOnly(to: dir)
+
+            // F1: metadata-scrub-only is one of the two entry points that *should* carry both
+            // keys, scoped to its own call and cleared once it returns.
+            guard let scrubCall = recorder.events.first(where: { $0.method == "scrubMetadataOnlyAsync" }) else {
+                XCTFail("the metadata-scrub-only path must have called the runner")
+                return
+            }
+            for key in ProcessRunner.inventoryV2EnvironmentKeys {
+                XCTAssertEqual(
+                    scrubCall.envAtCall[key], "1",
+                    "\(key) must be set for the duration of the metadata-scrub-only call (F1)"
+                )
+                XCTAssertNil(getenv(key), "\(key) must be cleared again once the call returns (F1)")
+            }
+
+            // F8: `ProcessRunner.scrubDocumentMetadataOnly` writes the bridge's `rawJSON`
+            // bytes to the scrub-report file verbatim -- now that the bridge asks Python for
+            // `json.dumps(pyReport, indent: 2, sort_keys: true)` (matching `report
+            // .write_json_file`) rather than the compact default, that on-disk file must be
+            // human-readable: a newline right after the opening brace, not a single unbroken
+            // line.
+            guard let scrubReportURL = items.first?.scrubReportOutputURL,
+                  let reportText = try? String(contentsOf: scrubReportURL, encoding: .utf8)
+            else {
+                XCTFail("scrubMetadataOnly must have written a readable scrub report for the item")
+                return
+            }
+            XCTAssertTrue(
+                reportText.hasPrefix("{\n"),
+                "expected a newline right after the opening brace (indent=2, human-readable), got: \(reportText.prefix(40))"
+            )
         }
     }
 
@@ -337,8 +381,22 @@ final class RedactionCharacterizationTests: XCTestCase {
                 )
             },
             items: { _ in [makeValidItem()] }
-        ) { vm, _, dir, _, _ in
+        ) { vm, _, dir, _, recorder in
             await vm.generateMetadataReportsInPlace(destination: dir)
+
+            // F1: inspect is the other entry point that should carry both keys, scoped to its
+            // own call and cleared once it returns.
+            guard let inspectCall = recorder.events.first(where: { $0.method == "inspectMetadataAsync" }) else {
+                XCTFail("the inspect path must have called the runner")
+                return
+            }
+            for key in ProcessRunner.inventoryV2EnvironmentKeys {
+                XCTAssertEqual(
+                    inspectCall.envAtCall[key], "1",
+                    "\(key) must be set for the duration of the inspect call (F1)"
+                )
+                XCTAssertNil(getenv(key), "\(key) must be cleared again once the call returns (F1)")
+            }
         }
     }
 

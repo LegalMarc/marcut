@@ -196,7 +196,10 @@ final class RecordingRedactionRunner: RedactionRunning {
         }
         if script.writeReportFile {
             let payload = script.report ?? ["summary": ["file_name": (inputPath as NSString).lastPathComponent]]
-            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            // Mirrors what Python's own `report.write_json_file` writes for this path
+            // (`json.dumps(data, indent=2, sort_keys=True)`) -- this fake stands in for
+            // `metadata_report_only`, which writes the on-disk report itself.
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .prettyPrinted]) {
                 try? data.write(to: URL(fileURLWithPath: reportPath))
             }
             if script.writeHTMLSibling {
@@ -223,8 +226,13 @@ final class RecordingRedactionRunner: RedactionRunning {
         jsonPath: String? = nil,
         htmlPath: String? = nil
     ) -> MetadataInventoryBridgeResult {
+        // `.prettyPrinted` + `.sortedKeys` mirrors what the real bridge now hands back (F8:
+        // `json.dumps(pyReport, indent: 2, sort_keys: true)` in `PythonKitBridge.swift`,
+        // matching Python's own `report.write_json_file`) -- the caller
+        // (`ProcessRunner.scrubDocumentMetadataOnly`) writes these bytes to disk verbatim, so
+        // this fake's bytes need the same shape for that write path to be tested realistically.
         guard let report,
-              let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+              let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
         else {
             return MetadataInventoryBridgeResult(
                 success: success,
@@ -234,7 +242,8 @@ final class RecordingRedactionRunner: RedactionRunning {
                 inventory: nil,
                 jsonPath: jsonPath,
                 htmlPath: htmlPath,
-                rawJSON: nil
+                rawJSON: nil,
+                rawJSONByteCount: nil
             )
         }
         let payload = try? JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
@@ -246,7 +255,8 @@ final class RecordingRedactionRunner: RedactionRunning {
             inventory: payload?.inventory,
             jsonPath: jsonPath,
             htmlPath: htmlPath,
-            rawJSON: data
+            rawJSON: data,
+            rawJSONByteCount: data.count
         )
     }
 
