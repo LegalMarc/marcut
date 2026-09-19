@@ -343,6 +343,29 @@ final class MetadataExplorerViewModel: ObservableObject {
         return cachedSortedObservations
     }
 
+    private var cachedSortedResiduals: [InventoryResidual] = []
+    private var cachedResidualSortOrder: [KeyPathComparator<InventoryResidual>] = []
+    private var cachedResidualSortDerivedKey: DerivedKey?
+
+    /// Bumped once per actual residual sort, so a test can assert the cache is hit
+    /// rather than the list being re-sorted on every SwiftUI body evaluation.
+    private(set) var residualSortCount = 0
+
+    /// The inventory's residuals, sorted, cached by (derivedKey, sortOrder) exactly
+    /// as `sortedObservations(order:)` is (N6). `ResidualsIntegritySectionView` used
+    /// to sort inline in its `body`, which re-sorted the whole list on every render.
+    func sortedResiduals(order: [KeyPathComparator<InventoryResidual>]) -> [InventoryResidual] {
+        recomputeIfNeeded()
+        if cachedResidualSortDerivedKey == derivedKey, cachedResidualSortOrder == order {
+            return cachedSortedResiduals
+        }
+        cachedResidualSortDerivedKey = derivedKey
+        cachedResidualSortOrder = order
+        residualSortCount += 1
+        cachedSortedResiduals = (inventory?.residuals ?? []).sorted(using: order)
+        return cachedSortedResiduals
+    }
+
     // MARK: Facets
 
     /// Facet values are derived from the current snapshot's observations, not from

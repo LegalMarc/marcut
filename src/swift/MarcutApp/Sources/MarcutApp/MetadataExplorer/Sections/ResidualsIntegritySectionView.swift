@@ -36,7 +36,7 @@ struct ResidualsIntegritySectionView: View {
                 )
                 .frame(minHeight: 140)
             } else {
-                Table(residuals.sorted(using: sortOrder), selection: $viewModel.selectedResidualIDs,
+                Table(viewModel.sortedResiduals(order: sortOrder), selection: $viewModel.selectedResidualIDs,
                       sortOrder: $sortOrder)
                 {
                     TableColumn("Severity", value: \.severityRank) { residual in

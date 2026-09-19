@@ -4247,6 +4247,30 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(viewModel.recomputeCount, generationRecomputes, "the generation key actually changed")
     }
 
+    /// N6: residual rows are memoized on the same (derivedKey, sortOrder) cache the
+    /// observations use, instead of `ResidualsIntegritySectionView` sorting inline in
+    /// its `body` on every render.
+    func testExplorerSortedResidualsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let order = [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)]
+
+        let first = viewModel.sortedResiduals(order: order)
+        XCTAssertEqual(viewModel.residualSortCount, 1)
+        for _ in 0 ..< 5 {
+            _ = viewModel.sortedResiduals(order: order)
+        }
+        XCTAssertEqual(viewModel.residualSortCount, 1, "same order, same generation: cache hit")
+        XCTAssertEqual(viewModel.sortedResiduals(order: order).map(\.id), first.map(\.id))
+
+        _ = viewModel.sortedResiduals(order: [KeyPathComparator(\InventoryResidual.token, order: .forward)])
+        XCTAssertEqual(viewModel.residualSortCount, 2, "a different sort order actually re-sorts")
+
+        viewModel.beginLoading()
+        XCTAssertTrue(viewModel.sortedResiduals(order: order).isEmpty, "a reload drops the cached rows")
+    }
+
     /// A loaded inventory lands on the Overview with a derived overview model.
     func testExplorerViewModelLoadsIntoOverview() throws {
         let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
