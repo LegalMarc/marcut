@@ -213,11 +213,7 @@ struct ReportViewer: View {
 
     private func openBinary(at path: String) {
         let reportRoot = report.url.deletingLastPathComponent().standardizedFileURL
-        let resolvedURL = reportRoot.appendingPathComponent(path).standardizedFileURL
-        let resolvedPath = resolvedURL.path
-        let rootPath = reportRoot.path
-        let withinRoot = resolvedPath == rootPath || resolvedPath.hasPrefix(rootPath + "/")
-        guard withinRoot else {
+        guard let resolvedURL = ReportPathContainment.resolve(relativePath: path, within: reportRoot) else {
             DispatchQueue.main.async {
                 openBinaryErrorMessage = "Blocked opening file outside this report folder."
             }
@@ -251,32 +247,18 @@ struct ReportViewer: View {
                 ? reportURL
                 : reportURL.deletingPathExtension().appendingPathExtension("json")
             let binaryURLs = collectBinaryExportURLs(from: jsonURL)
-            let relatedURLs = try reportRelatedFiles(for: reportURL)
-            for url in relatedURLs {
-                try secureEraseFile(at: url)
+            for url in ReportBurner.reportRelatedFiles(for: reportURL) {
+                try ReportBurner.secureEraseFile(at: url)
             }
             for url in binaryURLs {
-                try secureEraseFile(at: url)
+                try ReportBurner.secureEraseFile(at: url)
             }
-            secureEraseDirectory(at: reportDir.appendingPathComponent("forensic_explorer", isDirectory: true))
-            cleanupBinaryExportsDirectory(for: jsonURL)
+            ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: reportURL)
+            ReportBurner.cleanupBinaryExportsDirectory(for: jsonURL)
             closeReportWindow()
         } catch {
             burnErrorMessage = error.localizedDescription
         }
-    }
-
-    private func reportRelatedFiles(for url: URL) throws -> [URL] {
-        let baseURL = url.deletingPathExtension()
-        let htmlURL = baseURL.appendingPathExtension("html")
-        let jsonURL = baseURL.appendingPathExtension("json")
-        var candidates = [URL]()
-        candidates.append(htmlURL)
-        candidates.append(jsonURL)
-        if url.pathExtension.lowercased() == "html" || url.pathExtension.lowercased() == "json" {
-            candidates.append(url)
-        }
-        return Array(Set(candidates)).filter { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     /// Pure, testable parse of a report JSON `Data` into the relative export paths named by
@@ -311,89 +293,11 @@ struct ReportViewer: View {
         let reportDir = jsonURL.deletingLastPathComponent()
         var urls = Set<URL>()
         for relPath in relativePaths {
-            guard !relPath.isEmpty else { continue }
-            let candidate = reportDir.appendingPathComponent(relPath).standardizedFileURL
-            let rootPath = reportDir.standardizedFileURL.path
-            let candidatePath = candidate.path
-            let withinRoot = candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/")
-            if withinRoot {
+            if let candidate = ReportPathContainment.resolve(relativePath: relPath, within: reportDir) {
                 urls.insert(candidate)
             }
         }
         return Array(urls)
-    }
-
-    private func cleanupBinaryExportsDirectory(for jsonURL: URL) {
-        let binariesDir = jsonURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("binaries", isDirectory: true)
-        let fm = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: binariesDir.path, isDirectory: &isDirectory),
-              isDirectory.boolValue
-        else {
-            return
-        }
-        if let contents = try? fm.contentsOfDirectory(at: binariesDir, includingPropertiesForKeys: nil),
-           contents.isEmpty
-        {
-            try? fm.removeItem(at: binariesDir)
-        }
-    }
-
-    private func secureEraseFile(at url: URL) throws {
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return }
-        let attributes = try fm.attributesOfItem(atPath: url.path)
-        let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
-        if fileSize > 0 {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            var remaining = fileSize
-            let chunkSize = 1024 * 1024
-            while remaining > 0 {
-                let size = min(chunkSize, remaining)
-                let data = secureRandomData(count: size)
-                try handle.write(contentsOf: data)
-                remaining -= size
-            }
-            try? handle.synchronize()
-        }
-        try fm.removeItem(at: url)
-    }
-
-    private func secureEraseDirectory(at url: URL) {
-        let fm = FileManager.default
-        var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return
-        }
-        if let enumerator = fm.enumerator(
-            at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [],
-            errorHandler: nil
-        ) {
-            for case let fileURL as URL in enumerator {
-                let isRegular = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
-                if isRegular {
-                    try? secureEraseFile(at: fileURL)
-                }
-            }
-        }
-        try? fm.removeItem(at: url)
-    }
-
-    private func secureRandomData(count: Int) -> Data {
-        var buffer = [UInt8](repeating: 0, count: count)
-        let status = SecRandomCopyBytes(kSecRandomDefault, buffer.count, &buffer)
-        if status != errSecSuccess {
-            var generator = SystemRandomNumberGenerator()
-            for i in 0 ..< buffer.count {
-                buffer[i] = UInt8.random(in: 0 ... 255, using: &generator)
-            }
-        }
-        return Data(buffer)
     }
 
     private func closeReportWindow() {

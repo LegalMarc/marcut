@@ -3585,6 +3585,106 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(inventory.severityCounts[.high], 5000)
         XCTAssertLessThan(elapsed, 5.0, "decoding a budget-sized inventory took \(elapsed)s")
     }
+
+    // MARK: - Metadata Explorer: report path containment
+
+    /// Every disk path the explorer or either report viewer derives from report JSON
+    /// goes through this. Traversal and absolute paths must be refused; a nested
+    /// export path under the report directory must be accepted.
+    func testReportPathContainmentRejectsTraversalAndAbsolutePaths() {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "../secrets.json", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "binaries/../../escape.bin", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "/etc/passwd", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "", within: root))
+    }
+
+    func testReportPathContainmentAcceptsNestedForensicExplorerPath() throws {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        let nested = try XCTUnwrap(
+            ReportPathContainment.resolve(relativePath: "forensic_explorer/pre_scrub/word/document.xml", within: root)
+        )
+        XCTAssertEqual(nested.path, "/tmp/marcut-reports/run1/forensic_explorer/pre_scrub/word/document.xml")
+        XCTAssertTrue(ReportPathContainment.isContained(nested, within: root))
+    }
+
+    /// A sibling directory sharing the root's name as a string prefix is outside it.
+    func testReportPathContainmentIsNotAStringPrefixTest() {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        XCTAssertFalse(
+            ReportPathContainment.isContained(URL(fileURLWithPath: "/tmp/marcut-reports/run10/x"), within: root)
+        )
+        XCTAssertTrue(ReportPathContainment.isContained(root, within: root))
+    }
+
+    // MARK: - Metadata Explorer: report burner
+
+    private func makeBurnableReportTree() throws -> (dir: URL, json: URL, html: URL, forensic: URL) {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let json = dir.appendingPathComponent("report.json")
+        let html = dir.appendingPathComponent("report.html")
+        try Data("{\"inventory_version\": 2}".utf8).write(to: json)
+        try Data("<html></html>".utf8).write(to: html)
+        let forensic = dir.appendingPathComponent("forensic_explorer/pre_scrub/word", isDirectory: true)
+        try fm.createDirectory(at: forensic, withIntermediateDirectories: true)
+        try Data("<w:document/>".utf8).write(to: forensic.appendingPathComponent("document.xml"))
+        return (dir, json, html, forensic)
+    }
+
+    func testReportBurnerErasesReportPairAndForensicExplorerTree() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+
+        let related = ReportBurner.reportRelatedFiles(for: tree.json)
+        XCTAssertEqual(Set(related.map(\.lastPathComponent)), ["report.json", "report.html"])
+        for url in related {
+            try ReportBurner.secureEraseFile(at: url)
+        }
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: tree.json.path))
+        XCTAssertFalse(fm.fileExists(atPath: tree.html.path))
+        XCTAssertFalse(fm.fileExists(atPath: tree.dir.appendingPathComponent("forensic_explorer").path))
+        XCTAssertTrue(fm.fileExists(atPath: tree.dir.path), "the report directory itself is not removed")
+    }
+
+    /// Burning is idempotent: the HTML/JSON pair is routinely half-present, and a
+    /// second burn of an already-burned report must not throw.
+    func testReportBurnerIsIdempotent() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+
+        try ReportBurner.secureEraseFile(at: tree.json)
+        XCTAssertNoThrow(try ReportBurner.secureEraseFile(at: tree.json))
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+        XCTAssertEqual(ReportBurner.reportRelatedFiles(for: tree.json).map(\.lastPathComponent), ["report.html"])
+    }
+
+    /// `binaries/` is removed only when empty -- a leftover file there is one the
+    /// report's own manifest did not name, and burning must not delete it blind.
+    func testReportBurnerRemovesBinariesDirectoryOnlyWhenEmpty() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+        let fm = FileManager.default
+        let binaries = tree.dir.appendingPathComponent("binaries", isDirectory: true)
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: true)
+        let stray = binaries.appendingPathComponent("unlisted.bin")
+        try Data([0x01, 0x02]).write(to: stray)
+
+        ReportBurner.cleanupBinaryExportsDirectory(for: tree.json)
+        XCTAssertTrue(fm.fileExists(atPath: binaries.path), "a non-empty binaries/ survives")
+
+        try fm.removeItem(at: stray)
+        ReportBurner.cleanupBinaryExportsDirectory(for: tree.json)
+        XCTAssertFalse(fm.fileExists(atPath: binaries.path))
+    }
 }
 
 // MARK: - Test Extensions
