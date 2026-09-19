@@ -177,24 +177,37 @@ and on-disk reports cannot disagree; `evict(documentID:)` drops one document's
 records across all kinds.
 
 Bridge: `PythonKitRunner.inspectMetadataAsync` (renamed from
-`metadataReportOnlyAsync`, which survives one release as a deprecated
-forwarding shim) and `scrubMetadataOnlyAsync` both return
-`MetadataInventoryBridgeResult{success, error, summary, inventoryVersion,
-inventory, jsonPath, htmlPath, rawJSON}`. The GIL/watchdog closure only
-marshals the report out as a JSON string; decoding happens after it returns.
-A payload over 8 MB skips the inline decode (`inventory == nil`) and is left
-for the store to load lazily; a decode failure logs
-`PK_INVENTORY_DECODE_FAILED` and keeps `success` true, so the HTML report
-path is unaffected. `MetadataReportBridgePayload` stays the schema gate and
+`metadataReportOnlyAsync`; the deprecated forwarding shim has since been
+deleted, its one release having passed) and `scrubMetadataOnlyAsync` both
+return `MetadataInventoryBridgeResult{success, error, summary,
+inventoryVersion, inventory, jsonPath, htmlPath, rawJSON, rawJSONByteCount}`.
+The decoding itself lives on the result type as
+`MetadataInventoryBridgeResult.decodingMetadataPayload(...)`, off the Python
+worker's GIL/watchdog closure (which only marshals the report out as a JSON
+string), so it can be unit-tested without a live embedded interpreter. A
+payload over 8 MB skips the inline decode (`inventory == nil`) and is left
+for the store to load lazily; on that deferred path the inspect call (which
+already has a `jsonPath`) drops `rawJSON` and keeps only `rawJSONByteCount`,
+rather than holding a second multi-megabyte copy of bytes it never reads. A
+decode failure logs `PK_INVENTORY_DECODE_FAILED` and keeps `success` true, so
+the HTML report path is unaffected. `MetadataReportBridgePayload` stays the
+schema gate and
 gains `inventory_version`/`inventory`; the `[String: Any]` flattening
 (`asDictionary`) and the write-only `DocumentItem.metadataReport` are gone,
 replaced by the typed `LegacySummary` counters and
 `DocumentItem.inventoryHeaders`.
 
-`ProcessRunner.applyMetadataSettingsEnvironment` sets `MARCUT_INVENTORY_V2=1`
-and `MARCUT_ENABLE_DEEP_EXPLORER=1` for every metadata run; both, plus
-`MARCUT_DEEP_EXPLORER_MAX_BYTES`, are in `PythonKitRunner.pythonEnvKeys` and
-`PythonBridge`'s mirror list.
+`ProcessRunner.setInventoryV2Environment()`/`clearInventoryV2Environment()` set and clear
+`MARCUT_INVENTORY_V2=1` and `MARCUT_ENABLE_DEEP_EXPLORER=1`, scoped to exactly the inspect
+(`generateMetadataReport`) and metadata-scrub-only (`scrubDocumentMetadataOnly`) runner calls --
+never the redact path or the share ("final redacted copy") path, both of which use the same
+shared `applyMetadataSettingsEnvironment` for the `MARCUT_METADATA_*` keys but must not carry
+these two. On the redact path, `MARCUT_ENABLE_DEEP_EXPLORER` makes `pipeline.py` write a
+`forensic_explorer/pre_scrub/` byte-for-byte copy of every part of the *unredacted* source next
+to the user's redacted output -- a privacy leak neither the redact nor the share path may
+trigger. Both keys, plus `MARCUT_DEEP_EXPLORER_MAX_BYTES`, are in `PythonKitRunner.pythonEnvKeys`
+and `PythonBridge`'s mirror list, so they reach the embedded interpreter either way it is
+entered.
 
 ## Environment variables
 
@@ -269,7 +282,11 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   as Python serialized them, which is also strictly more faithful than the
   dictionary round-trip it replaces (that round-trip silently dropped every key
   the payload type did not model). `inventoryVersion` lets a deferred-decode
-  record be registered as v2 without decoding the body.
+  record be registered as v2 without decoding the body. Python serializes it
+  with `json.dumps(pyReport, indent: 2, sort_keys: true)`, matching
+  `report.write_json_file`'s own formatting, so the file
+  `scrubDocumentMetadataOnly` writes from these bytes is human-readable and
+  key-ordered rather than one unbroken compact line.
 - **`software_fingerprint.confidence` stays a `String?`**, not a tolerant enum:
   the contract types it `Optional[str]` and has carried two different
   vocabularies there, neither worth losing to an `.unknown` case.
