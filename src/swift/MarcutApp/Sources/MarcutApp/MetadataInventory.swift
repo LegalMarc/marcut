@@ -197,6 +197,9 @@ enum InventoryPartKind: String, TolerantStringEnum {
     case ink
     case versions
     case webExtension = "web_extension"
+    case labelInfo = "label_info"
+    case trash
+    case other
     case unknown
 }
 
