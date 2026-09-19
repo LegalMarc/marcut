@@ -19,7 +19,6 @@ closing over method-local state.
 """
 
 import os
-import posixpath
 import re
 import zipfile
 from typing import Dict, Iterable, Tuple
@@ -27,6 +26,7 @@ from typing import Dict, Iterable, Tuple
 from docx.oxml.ns import qn
 from lxml import etree
 
+from .opc.names import rels_source_dir, resolve_target
 from .settings import MetadataCleaningSettings
 from .xml_utils import _safe_fromstring
 
@@ -55,20 +55,12 @@ KNOWN_NAMESPACE_PREFIXES = (
 )
 
 
-def _rels_source_dir(rels_path: str) -> str:
-    if rels_path == "_rels/.rels":
-        return ""
-    if "/_rels/" not in rels_path:
-        return posixpath.dirname(rels_path)
-    source_path = rels_path.replace("/_rels/", "/")
-    if source_path.endswith(".rels"):
-        source_path = source_path[:-5]
-    return posixpath.dirname(source_path)
-
-
-def _resolve_target(rels_path: str, target: str) -> str:
-    base_dir = _rels_source_dir(rels_path)
-    return posixpath.normpath(posixpath.join(base_dir, target))
+# Part-name normalization and relationship-target resolution live in
+# ``opc/names.py`` -- the single definition shared with the inventory/probe
+# layer. Re-exported under their historical private names so existing call
+# sites (and any test importing them from here) keep working.
+_rels_source_dir = rels_source_dir
+_resolve_target = resolve_target
 
 
 def _is_unc_path(target: str) -> bool:
