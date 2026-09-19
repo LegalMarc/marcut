@@ -303,8 +303,15 @@ def test_inspect_peak_memory_bounded(tmp_path):
     the software-fingerprint scan (or anything else in ``build_inventory``)
     read whole media parts into memory -- mirrors
     ``test_metadata_zip_rewrite_peak_memory_bounded`` above: same fixture,
-    same subprocess-isolated ``ru_maxrss`` delta measurement, same 1.15x
-    bound reasoning.
+    same subprocess-isolated ``ru_maxrss`` delta measurement.
+
+    N3: this used to reuse the 1.15x-of-file-size bound from the rewrite
+    test above. On this fixture (~100 MB) that is a 115 MB ceiling, which
+    catches nothing -- ``build_inventory`` never buffers the 20 x 5 MB
+    images at all, so its real delta is tens of MB regardless of file size,
+    and the bound needs to reflect that rather than scale with a file size
+    the inspect path never touches in full. An absolute 48 MB delta (with
+    margin over what a media-untouched inspect actually costs) replaces it.
     """
     docx_path = tmp_path / "media_heavy_inspect.docx"
     file_size = _build_media_heavy_docx(docx_path, n_images=20, image_size=5 * 1024 * 1024)
@@ -344,10 +351,10 @@ def test_inspect_peak_memory_bounded(tmp_path):
         assert "RSS_BEFORE" in values and "RSS_AFTER" in values, result.stdout
         return values["RSS_AFTER"] - values["RSS_BEFORE"]
 
-    # Same 1.15x-of-file-size bound and same noise-tolerant retry pattern as
-    # ``test_metadata_zip_rewrite_peak_memory_bounded`` above -- see that
-    # test's comment for why 1.15x is the chosen threshold.
-    max_allowed = int(1.15 * file_size)
+    # N3: absolute bound instead of proportional-to-file-size -- see the
+    # docstring above. Same noise-tolerant min-of-3 retry pattern as
+    # ``test_metadata_zip_rewrite_peak_memory_bounded``.
+    max_allowed = 48 * 1024 * 1024
 
     attempts = []
     for _ in range(3):
@@ -362,6 +369,124 @@ def test_inspect_peak_memory_bounded(tmp_path):
         f"document over {len(attempts)} attempt(s) "
         f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
         f"-- possible regression (media being buffered into memory)"
+    )
+
+
+def _build_xml_heavy_docx(path: Path, target_inflated_size: int) -> int:
+    """A DOCX whose ``word/document.xml`` inflates to roughly
+    ``target_inflated_size`` from a tiny compressed footprint -- a handful
+    of paragraphs each holding one huge, highly-repetitive text run, so
+    element count (and lxml tree overhead) stays low while the raw text
+    dominates. Returns the part's actual uncompressed (``ZipInfo.file_size``)
+    size.
+    """
+    doc = Document()
+    doc.add_paragraph("seed")
+    doc.save(path)
+
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    chunk = "Lorem ipsum dolor sit amet consectetur adipiscing elit. "
+    n_paragraphs = 20
+    text_per_paragraph = target_inflated_size // n_paragraphs
+    repeats = text_per_paragraph // len(chunk) + 1
+    text = (chunk * repeats)[:text_per_paragraph]
+
+    paragraphs = "".join(
+        f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>' for _ in range(n_paragraphs)
+    )
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:document xmlns:w="{ns}"><w:body>{paragraphs}<w:sectPr/></w:body></w:document>'
+    ).encode("utf-8")
+
+    _patch_zip(path, {"word/document.xml": document_xml}, {})
+    with zipfile.ZipFile(path) as zf:
+        return zf.getinfo("word/document.xml").file_size
+
+
+def test_inspect_xml_heavy_document_peak_memory_and_time_bounded(tmp_path):
+    """N3: the media-heavy fixture above never exercises the case that
+    caused the real regression (F12/N2) -- a *highly compressible XML*
+    part that decompresses far past its on-disk size, which the old
+    software-fingerprint scan re-decompressed a second time (via
+    ``read_part``) on top of the parse every probe already paid for. This
+    fixture inflates ``word/document.xml`` to ~50 MB from a few KB
+    on-disk; ``build_inventory`` must still complete in a few seconds and
+    within a bound proportional to the part's real inflated size -- proof
+    that the fix does not decompress or parse the part more than the one
+    time actually needed. Unlike the media-heavy case, this part *is*
+    legitimately parsed (probes need document.xml's content), and a single
+    lxml parse of ~50 MB of text genuinely costs several times that in
+    tree/node overhead -- so this uses its own generous multiple-of-size
+    bound rather than the media-heavy test's absolute one, which would
+    otherwise fail on the real, expected cost of one parse.
+    """
+    docx_path = tmp_path / "xml_heavy_inspect.docx"
+    inflated_size = _build_xml_heavy_docx(docx_path, target_inflated_size=50 * 1024 * 1024)
+    assert inflated_size > 40 * 1024 * 1024, "fixture must actually inflate to ~50 MB"
+
+    src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
+    child_script = textwrap.dedent(
+        f"""
+        import resource, sys, time
+        sys.path.insert(0, {src_python!r})
+        from marcut.docx_pkg.inventory import build_inventory
+        from marcut.docx_pkg.settings import MetadataCleaningSettings
+
+        rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        start = time.monotonic()
+        build_inventory({str(docx_path)!r}, None, MetadataCleaningSettings(), mode="inspect")
+        elapsed = time.monotonic() - start
+        rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        unit = 1 if sys.platform == "darwin" else 1024  # macOS reports bytes, Linux KB
+        print("RSS_BEFORE", rss_before * unit)
+        print("RSS_AFTER", rss_after * unit)
+        print("ELAPSED", elapsed)
+        """
+    )
+
+    def _measure():
+        result = subprocess.run(
+            [sys.executable, "-c", child_script],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"child process failed: {result.stderr}"
+        values = {}
+        for line in result.stdout.splitlines():
+            if line.startswith("RSS_") or line.startswith("ELAPSED"):
+                key, val = line.split()
+                values[key] = float(val)
+        assert "RSS_BEFORE" in values and "RSS_AFTER" in values and "ELAPSED" in values, result.stdout
+        return values["RSS_AFTER"] - values["RSS_BEFORE"], values["ELAPSED"]
+
+    # A single lxml parse of a ~50 MB single-text-node part costs several
+    # times its raw size in tree overhead (measured ~3.5x); 6x leaves
+    # comfortable margin while still catching a regression that decompresses
+    # or parses the part more than once (which would push the delta toward
+    # 2x this bound or more).
+    max_allowed_bytes = 6 * inflated_size
+    max_allowed_seconds = 10.0
+
+    attempts = []
+    for _ in range(3):
+        attempts.append(_measure())
+        if attempts[-1][0] < max_allowed_bytes:
+            break
+    delta, elapsed = min(attempts, key=lambda pair: pair[0])
+
+    assert delta < max_allowed_bytes, (
+        f"build_inventory peak RSS delta {delta / (1024*1024):.1f} MB exceeded "
+        f"{max_allowed_bytes / (1024*1024):.1f} MB for a document.xml inflating to "
+        f"{inflated_size / (1024*1024):.1f} MB over {len(attempts)} attempt(s) "
+        f"({', '.join(f'{d / (1024*1024):.1f}' for d, _ in attempts)} MB) -- "
+        f"possible regression (the XML part being decompressed more than once)"
+    )
+    assert elapsed < max_allowed_seconds, (
+        f"build_inventory took {elapsed:.1f}s on a ~50 MB XML part, expected under "
+        f"{max_allowed_seconds:.0f}s"
     )
 
 
