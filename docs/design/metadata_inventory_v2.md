@@ -15,8 +15,11 @@ package-integrity validator (`opc/validate.py`) wired fail-closed into
 tracked-revision gaps in `docx_revisions.py`, and the
 `anonymize_revision_authors` setting with its own probe
 (`probes/revisions.py`) -- see
-`docs/adr/0002-deterministic-container-normalization.md`. Phases P3-P9 and
-S2-S7 remain (see the plan,
+`docs/adr/0002-deterministic-container-normalization.md`. S2: the native
+Metadata Explorer shell -- window, sidebar, Overview, Observations table with
+filters and search, Warnings, Residuals & Integrity, the entry points, the
+`ReportPathContainment`/`ReportBurner` extraction, and the Burn/Export/Share
+actions. Phases P3-P9 and S3-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -399,10 +402,88 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   to `validate_package` rather than being replaced by it, so the harness's
   CSV column keeps its string-per-issue shape.
 
+## Swift explorer (S2)
+
+`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`.
+
+| File | Owns |
+|---|---|
+| `MetadataExplorerViewModel.swift` | Every piece of UI state (`LoadState`, section, criteria, snapshot, selection) and every derivation, memoized on a generation counter bumped per load; `reveal(observationID:)`/`reveal(part:)`/`reveal(category:)`; the injected `ExplorerActions` struct of closures |
+| `ExplorerSection.swift` | The complete sidebar, grouped Summary / Who-When-Where / How / What Leaks / Container. Sections implemented in S3-S5 are selectable from S2 and name their phase |
+| `Analysis/InventoryFilter.swift` | The pure reducer: query, the four intersecting facet sets, snapshot semantics, facet availability, histograms |
+| `Analysis/InventoryVocabulary.swift` | Display order and labels for category/action/severity, kept out of the decode mirror |
+| `MetadataExplorerWindow.swift` | `LifecycleUtils.openMetadataExplorerWindow`, deduping on `representedURL = record.jsonURL` exactly as `openReportWindow` does |
+| `MetadataExplorerView.swift` | `NavigationSplitView`, toolbar search/filters/snapshot/actions |
+| `Sections/*` | Overview, Observations (+ `.inspector`), Warnings, Residuals & Integrity, and the placeholder |
+| `Components/*` | `SeverityBadge`, `ActionBadge`, `KeyValueGrid` |
+| `Security/*` | `ReportPathContainment` and `ReportBurner`, extracted from `ReportViewer` and shared with it |
+| `MetadataExplorerLauncher.swift` | The `DocumentRedactionViewModel` extension that opens the window and supplies every outward action |
+
+`MetadataSettingField`/`MetadataCleaningSettings.fieldRegistry` (71 entries:
+`pythonKey`, `codingKey`, `keyPath`, `group`, `label`, and the `anchorID` that is
+the accessibility identifier `MetadataGroupView` already assigns) is what
+connects an observation's `setting` to a row in the settings sheet.
+
+**Security invariants, all tested against the sources.** No `WKWebView` and no
+`WebKit` import; no HTML construction; no filesystem path composed outside
+`ReportPathContainment`; no `NSWorkspace.open` of anything in the report
+directory. Untrusted document metadata reaches the screen only as a Swift
+`String` in a `Text` (plan risk R10).
+
+## Deviations from the plan (S2)
+
+- **`ReportPathContainment.resolve` refuses an absolute path** rather than
+  appending it to the report root. `URL.appendingPathComponent` treats a leading
+  `/` as an ordinary component, so the pre-extraction code turned
+  `/etc/passwd` into `<report dir>/etc/passwd` -- contained, but not the file the
+  report named. `report_html.py` writes `data-file-path` from a relative
+  `safe_path`, so no real report reaches that branch.
+- **Snapshot semantics come from the action vocabulary, not the before/after
+  value pair.** `before` excludes `introduced` and `not_present`; `after`
+  excludes `removed` and `not_present`. An action is what states whether the
+  thing existed on each side; a null `before` can equally mean "absent" or
+  "not captured".
+- **`reveal(part:)` scopes the Observations table** rather than selecting a node
+  in the Package tree, which lands in S4.
+- **The Overview shows `package.pre.total_bytes`, not a file size.** The
+  contract's `FileRef` deliberately carries only `file_name`/`sha256` (F1: the
+  inventory travels with the report and must not leak a local path), and carries
+  no size at all, so the only size the inventory measures is the package side's.
+- **`ExplorerActions.jumpToSetting` returns `Bool`.** Python's phases run ahead
+  of Swift's, so an inventory can name a setting this build has no mirror for
+  (`normalize_container`/`anonymize_revision_authors`, S6). The explorer reports
+  that instead of opening an unfocused sheet.
+- **The explorer's Share runs its own `NSAlert` disclosure** with `ReportViewer`'s
+  exact copy, rather than reusing that view's SwiftUI `.alert`: the two live in
+  different window hierarchies and only the text is worth sharing.
+- **`LifecycleUtils.openSettingsWindow` uses the AppKit selector.** SwiftUI's
+  `openSettings` environment action is only usable from inside a SwiftUI view,
+  and the explorer opens Settings from an `NSWindow` it hosts itself. Both the
+  Ventura and pre-Ventura selector spellings are tried.
+- **The committed Swift fixtures were regenerated.** They predated the P1 review
+  reshape and P2, so they carried `document.input` as a local path, the old
+  `confidence` vocabulary, no `timeline[].count` and no `integrity` section.
+  Regeneration commands are recorded in this document's Verification section.
+- **`fieldRegistry` has 71 entries against 72 `CodingKeys` cases.**
+  `cleanReviewComments` is a decode-only Swift legacy convenience flag with no
+  Python field and no sheet row; it is never encoded, which is what the coverage
+  test asserts.
+
 ## Verification
 
 ```bash
 PYTHONPATH=src/python python3 -m pytest -q
+```
+
+Regenerating the two committed Swift fixtures (from the repo root, with the
+project venv; the synthetic kitchen sink only, never `sample-files/`, and with
+`MARCUT_ENABLE_DEEP_EXPLORER` unset, then `groups`/`deep_explorer` stripped):
+
+```
+tests.docx_io_golden.fixtures.build_kitchen_sink_docx -> ks.docx
+marcut inspect --in ks.docx --report inspect.json --no-html
+MARCUT_INVENTORY_V2=1 MARCUT_METADATA_PRESET=maximum \
+  pipeline.scrub_metadata_only(ks.docx, ks-scrubbed.docx) -> scrub.json
 ```
 
 Suites added in P2: `tests/test_container_normalization.py`,
@@ -432,3 +513,11 @@ empty-section and unparseable-timestamp paths, the v1-report `nil` result,
 header severity counts, store registration/lazy load/eviction,
 `LegacySummary`, both shapes of the four reshaping fields, and a decode-time
 bound on a budget-sized (5000-observation) inventory.
+
+S2 adds, in the same file: the `InventoryFilter` reducer (facet intersection,
+every searchable field, snapshot semantics), section counts following the
+filter, view-model transitions and reveals, the Overview derivation, the
+`fieldRegistry` coverage/keyPath-distinctness/anchor-id tests, jump-to-setting
+for a known and an unknown key, the auto-open default, the burn's eviction of
+the store record and the row's headers, and the four security invariants read
+off the explorer's own sources.

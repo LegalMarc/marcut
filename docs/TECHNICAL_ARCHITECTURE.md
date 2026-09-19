@@ -58,6 +58,17 @@ Marcut is a native macOS redaction application that combines a deterministic rul
     plus an `NSCache` LRU of four decoded inventories / 64 MB, reloading from the
     report JSON off the main actor and clearing itself whenever
     `FileAccessCoordinator.clearMetadataReportCache()` runs.
+  - `MetadataExplorer/` is the native inventory viewer, opened from a document row,
+    the `Explore` button, `Metadata > Explore Metadata…` (⌘⇧E), or automatically
+    after a single-document Extract Metadata run. `MetadataExplorerViewModel` owns
+    the whole UI state and every derivation (memoized on a generation counter);
+    `Analysis/InventoryFilter` is the pure reducer behind search, the four facet
+    filters and the Before/After snapshot; the section views are thin.
+    `Security/ReportPathContainment` and `Security/ReportBurner`, shared with
+    `ReportViewer`, are the single definitions of "inside the report folder" and
+    of how a report is destroyed. There is deliberately no `WKWebView` and no HTML
+    construction anywhere in the explorer: a hostile document's metadata reaches
+    the screen only as a Swift `String` in a `Text`.
 
 #### 2. Embedded Python Runtime
 - **Purpose**: Self-contained execution environment for all redaction logic.
@@ -154,6 +165,12 @@ Marcut is a native macOS redaction application that combines a deterministic rul
 2. **JSON Report**: Spans, labels, confidence, and sources are written to report JSON; reports may include original detected text and document metadata.
 3. **Metadata Scrub**: Optional removal of hidden document metadata with a scrub report.
 4. **Failure Reports**: Pipeline errors emit a minimal JSON report for UI/CLI surfacing.
+5. **Metadata Explorer**: the decoded v2 inventory is registered in
+   `MetadataInventoryStore` under `(documentID, kind)` and its header mirrored onto
+   the row. Opening the explorer reads the body back from that store (cached, else
+   reloaded from `jsonURL` off the main actor); every export, share and burn action
+   routes back through `OutputArtifactManager`/`ReportBurner` rather than reaching
+   disk on its own, and the HTML report stays the shareable artifact.
 
 ---
 

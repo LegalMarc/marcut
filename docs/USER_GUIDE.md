@@ -111,6 +111,31 @@ exit_code, timings = run_redaction(
 - JSON report with spans, labels, entity IDs (for NAME/ORG/BRAND), confidence, and sources
 - Optional metadata scrub report (`*_scrub_report.json`) with before/after values
 
+### Metadata Explorer (preview)
+
+Extract Metadata and Scrub Metadata now also produce a typed *inventory* inside
+the report JSON, and the app can read it natively. Click **Explore** (beside
+Extract/Scrub), the **Explore Metadata** button on a document row, or press
+**⌘⇧E**, and a Metadata Explorer window opens on that document: an Overview with
+the worst severity found, the package-integrity result, a breakdown by category
+and a list of what is still in the document, plus a searchable, filterable table
+of every individual observation with its exact location, its before/after values
+and the setting that governs it. "Jump to setting" opens Settings with that
+metadata option highlighted. From a scrub run, a Before/After switch shows what
+the scrub removed versus what survived it.
+
+The window's Actions menu can open, save or share the HTML report (unchanged --
+the HTML report is still the shareable artifact), export the raw inventory JSON,
+and burn the report. Burning permanently erases the report files and removes the
+document's entry from the explorer.
+
+This is a preview: Identities, Timeline, Locations, Software, Content Leakage,
+Correlation IDs, Editing Sessions and the package tree are listed in the sidebar
+with their real counts but their dedicated views arrive in later releases -- the
+same data is already visible in the Observations table today. After a
+single-document Extract Metadata the explorer opens on its own; a batch never
+opens windows automatically.
+
 ### Redaction coverage by document part
 
 The rules/LLM detection pipeline scans -- and, when a match is found, writes
