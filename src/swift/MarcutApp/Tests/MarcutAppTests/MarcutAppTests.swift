@@ -1173,6 +1173,122 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertFalse(worker.isCurrentlyStalled())
     }
 
+    // MARK: - Per-operation env scoping (N1: inspect/scrub-only flags must never leak to a
+    // queued redaction or a concurrent share/scrub-only call)
+
+    /// `PythonKitRunner.resolvedEmbeddedEnv` is the pure computation
+    /// `syncEmbeddedEnvToPython` builds its embedded-interpreter env from, extracted specifically
+    /// so this fix is unit-testable without a live interpreter. Test 1 of N1's three: a redact
+    /// (or any operation that calls with an empty `extraEnv`) must never carry
+    /// `MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/`MARCUT_METADATA_ONLY` -- even when
+    /// `processEnv` (standing in for a racing `getenv`) reports them set, simulating exactly the
+    /// scenario the finding describes: a concurrent inspect/scrub-only call has left the
+    /// process-global environment carrying these flags at the moment the redact call's worker
+    /// task runs.
+    func testResolvedEmbeddedEnvNeverLeaksPerOperationFlagsWithEmptyExtraEnv() {
+        let racyProcessEnv: [String: String] = [
+            "MARCUT_INVENTORY_V2": "1",
+            "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+            "MARCUT_METADATA_ONLY": "1",
+            "MARCUT_METADATA_PRESET": "balanced",
+        ]
+        let resolved = PythonKitRunner.resolvedEmbeddedEnv(
+            processEnv: { racyProcessEnv[$0] },
+            extraEnv: [:]
+        )
+        for key in ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY"] {
+            XCTAssertNil(
+                resolved[key],
+                "\(key) must never appear for an operation that passed no extraEnv, " +
+                    "even if the (racing) process environment has it set (N1)"
+            )
+        }
+        // A genuine `pythonEnvKeys` value from the process environment is unaffected.
+        XCTAssertEqual(resolved["MARCUT_METADATA_PRESET"], "balanced")
+    }
+
+    /// Test 2 of N1's three: two overlapping metadata operations each see only their own flags,
+    /// independent of both the process environment and each other's `extraEnv`.
+    func testResolvedEmbeddedEnvGivesEachOperationOnlyItsOwnFlags() {
+        let inspectEnv = PythonKitRunner.resolvedEmbeddedEnv(
+            processEnv: { _ in nil },
+            extraEnv: ["MARCUT_INVENTORY_V2": "1", "MARCUT_ENABLE_DEEP_EXPLORER": "1"]
+        )
+        XCTAssertEqual(inspectEnv["MARCUT_INVENTORY_V2"], "1")
+        XCTAssertEqual(inspectEnv["MARCUT_ENABLE_DEEP_EXPLORER"], "1")
+        XCTAssertNil(inspectEnv["MARCUT_METADATA_ONLY"], "inspect never sets MARCUT_METADATA_ONLY")
+
+        let scrubOnlyEnv = PythonKitRunner.resolvedEmbeddedEnv(
+            processEnv: { _ in nil },
+            extraEnv: [
+                "MARCUT_INVENTORY_V2": "1",
+                "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+                "MARCUT_METADATA_ONLY": "1",
+            ]
+        )
+        XCTAssertEqual(scrubOnlyEnv["MARCUT_METADATA_ONLY"], "1")
+
+        let shareEnv = PythonKitRunner.resolvedEmbeddedEnv(processEnv: { _ in nil }, extraEnv: [:])
+        for key in ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY"] {
+            XCTAssertNil(shareEnv[key], "the share path's call (no extraEnv) must carry none of the three (N1)")
+        }
+    }
+
+    /// Test 3 of N1's three, and the closest a `swift test` run can get to reproducing the
+    /// actual race without a live embedded interpreter (`PythonKitRunner` cannot be constructed
+    /// under test -- see `RedactionRunning.swift`'s doc comment): `PythonWorkerThread` itself is
+    /// the real, FIFO, single-threaded queue `syncEmbeddedEnvToPython` runs on. This enqueues an
+    /// "inspect" task that blocks mid-flight (standing in for the embedded Python call under the
+    /// GIL), then enqueues a "redact" task right behind it while the inspect is still running --
+    /// exactly "a redaction queued behind an inspect" -- and asserts the redact task's own
+    /// `resolvedEmbeddedEnv` (computed fresh inside ITS closure, mirroring where
+    /// `syncEmbeddedEnvToPython` actually runs) carries none of the inspect's flags, regardless
+    /// of what the inspect task's closure is doing concurrently -- err, sequentially, since the
+    /// worker is single-threaded and FIFO.
+    func testPythonWorkerThreadFIFOOrderingKeepsRedactionFreeOfAQueuedInspectsFlags() throws {
+        let worker = PythonWorkerThread()
+        worker.start()
+        worker.waitUntilReady()
+        defer { worker.stop() }
+
+        let inspectStarted = DispatchSemaphore(value: 0)
+        let releaseInspect = DispatchSemaphore(value: 0)
+        var redactEnv: [String: String] = [:]
+
+        let inspectSemaphore = DispatchSemaphore(value: 0)
+        let redactSemaphore = DispatchSemaphore(value: 0)
+
+        // Enqueued first: stands in for `inspectMetadataAsync`'s worker-thread closure, which
+        // sets its own extraEnv then does real (slow) work before returning.
+        Thread.detachNewThread {
+            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "inspect") { () -> Void in
+                inspectStarted.signal()
+                releaseInspect.wait()
+                inspectSemaphore.signal()
+            }
+        }
+        inspectStarted.wait()
+
+        // Enqueued second, while the inspect task above is still blocked inside the worker:
+        // this is "a redaction queued behind an inspect". It cannot start running until the
+        // inspect task returns, because the worker is single-threaded and strictly FIFO.
+        Thread.detachNewThread {
+            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "redact") { () -> Void in
+                // No extraEnv here, exactly like `runEnhancedOllama`'s call site.
+                redactEnv = PythonKitRunner.resolvedEmbeddedEnv(processEnv: { _ in nil }, extraEnv: [:])
+                redactSemaphore.signal()
+            }
+        }
+
+        releaseInspect.signal()
+        XCTAssertEqual(inspectSemaphore.wait(timeout: .now() + 5.0), .success)
+        XCTAssertEqual(redactSemaphore.wait(timeout: .now() + 5.0), .success, "the queued redact task must eventually run")
+
+        for key in ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY"] {
+            XCTAssertNil(redactEnv[key], "a redaction queued behind an inspect must never see its flags (N1)")
+        }
+    }
+
     /// The user-facing half of the fix: `DocumentRedactionViewModel`'s `ProgressMonitor`
     /// collaborator reuses the existing heartbeat plumbing (`lastHeartbeat`) to detect a document whose
     /// embedded call has gone completely silent, and fails it instead of leaving its progress
@@ -2271,7 +2387,8 @@ final class MarcutAppTests: XCTestCase {
 
         func scrubMetadataOnlyAsync(
             inputPath _: String,
-            outputPath _: String
+            outputPath _: String,
+            includeInventoryV2Flags _: Bool
         ) async throws -> MetadataInventoryBridgeResult {
             MetadataInventoryBridgeResult(
                 success: true, error: nil, summary: nil, inventoryVersion: nil,

@@ -28,9 +28,11 @@ import zipfile
 from dataclasses import fields
 from pathlib import Path
 from typing import Dict, List, Tuple
+from xml.etree import ElementTree as ET
 
 import pytest
 
+from marcut.docx_pkg.opc.reltypes import is_hyperlink_relationship_type
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg import zip_postprocess as NEW
 from tests.docx_io_golden import fixtures as fx
@@ -153,7 +155,21 @@ def _combos() -> List[Tuple[str, Dict[str, bool]]]:
     return combos
 
 
-def _is_expected_b1_difference(kw: Dict[str, bool], old_rows, new_rows) -> bool:
+def _parse_relationships(data: bytes) -> Dict[str, Tuple[str, str, str]]:
+    """``{Id: (Type, Target, TargetMode)}`` for every ``<Relationship>`` in
+    a ``.rels`` part."""
+    root = ET.fromstring(data)
+    ns = root.tag.split("}")[0].strip("{") if root.tag.startswith("{") else ""
+    tag = f"{{{ns}}}Relationship" if ns else "Relationship"
+    return {
+        el.get("Id"): (el.get("Type") or "", el.get("Target") or "", el.get("TargetMode") or "")
+        for el in root.findall(tag)
+    }
+
+
+def _is_expected_b1_difference(
+    kw: Dict[str, bool], old_rows, new_rows, old_path: Path, new_path: Path
+) -> bool:
     """The one documented exception. ``clean_hyperlink_urls`` never governs
     relationship removal inside ``zip_postprocess.py`` at all (in either
     version -- verified: the string ``"clean_hyperlink_urls"`` does not
@@ -165,6 +181,19 @@ def _is_expected_b1_difference(kw: Dict[str, bool], old_rows, new_rows) -> bool:
     on, regardless of the hyperlink setting; the new code's exact match
     never does. ``word/_rels/document.xml.rels`` (and only that entry) is
     allowed to differ whenever ``clean_ink_annotations`` is on.
+
+    N7: it is not enough that only that one entry differs -- the old code
+    (before this fix) let *any* difference in that one part through, which
+    would also have hidden an unrelated regression that happened to land
+    only in that .rels part. Parse both sides' relationships and drop the
+    hyperlink-typed ones from *each* side's set before comparing: those are
+    exactly the relationships this exception exists for (the old side
+    wrongly lacks them, the new side correctly has them), so excluding them
+    from both is what "the remaining relationship sets must be equal"
+    means. Every relationship that survives that filter must match exactly
+    by Id/Type/Target/TargetMode on both sides. Only the .rels part's
+    sha256/entry metadata may differ; its non-hyperlink relationship
+    content may not.
     """
     if not kw.get("clean_ink_annotations"):
         return False
@@ -173,7 +202,17 @@ def _is_expected_b1_difference(kw: Dict[str, bool], old_rows, new_rows) -> bool:
     if set(old_by_name) != set(new_by_name):
         return False
     differing = [name for name in old_by_name if old_by_name[name] != new_by_name[name]]
-    return differing == ["word/_rels/document.xml.rels"]
+    if differing != ["word/_rels/document.xml.rels"]:
+        return False
+
+    with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
+        old_rels = _parse_relationships(zold.read("word/_rels/document.xml.rels"))
+        new_rels = _parse_relationships(znew.read("word/_rels/document.xml.rels"))
+
+    def _sans_hyperlinks(rels: Dict[str, Tuple[str, str, str]]) -> Dict[str, Tuple[str, str, str]]:
+        return {rid: rel for rid, rel in rels.items() if not is_hyperlink_relationship_type(rel[0])}
+
+    return _sans_hyperlinks(old_rels) == _sans_hyperlinks(new_rels)
 
 
 def _run_both(src: Path, tmp_path: Path, kw: Dict[str, bool]):
@@ -203,7 +242,7 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
     old_rows, new_rows = _zip_identity(a), _zip_identity(b)
     if old_rows == new_rows:
         return
-    assert _is_expected_b1_difference(kw, old_rows, new_rows), (
+    assert _is_expected_b1_difference(kw, old_rows, new_rows, a, b), (
         f"[{label}/{name}] byte-identity regression with settings {kw}: "
         f"old={old_rows} new={new_rows}"
     )
@@ -250,7 +289,7 @@ def test_b1_difference_is_real_and_only_there_when_expected(tmp_path):
     assert old_error is None and new_error is None
     old_rows, new_rows = _zip_identity(a), _zip_identity(b)
     assert old_rows != new_rows
-    assert _is_expected_b1_difference(kw, old_rows, new_rows)
+    assert _is_expected_b1_difference(kw, old_rows, new_rows, a, b)
 
     with zipfile.ZipFile(b) as z:
         new_doc_rels = z.read("word/_rels/document.xml.rels")
@@ -258,3 +297,48 @@ def test_b1_difference_is_real_and_only_there_when_expected(tmp_path):
     with zipfile.ZipFile(a) as z:
         old_doc_rels = z.read("word/_rels/document.xml.rels")
     assert b"hyperlink" not in old_doc_rels, "reproduces the pre-fix bug: old code drops it"
+
+
+def test_b1_exception_does_not_hide_an_unrelated_rels_regression(tmp_path):
+    """N7: before the narrowing fix, any difference confined to
+    ``word/_rels/document.xml.rels`` was accepted whenever ink cleanup was
+    on, which would also have hidden an unrelated regression that happened
+    to land in that same part (e.g. a relationship's Target silently
+    changing). Simulate that by tampering with the new side's non-hyperlink
+    relationship content after a real run and confirm the helper now
+    rejects it.
+    """
+    clean_synthetic = tmp_path / "clean_synthetic_regression.docx"
+    _build_synthetic_docx(clean_synthetic, duplicate_entry=False, malformed_rels=False)
+    kw = {f: False for f in FIELDS}
+    kw["clean_ink_annotations"] = True
+    a, b, old_error, new_error = _run_both(clean_synthetic, tmp_path, kw)
+    assert old_error is None and new_error is None
+
+    # Tamper with an unrelated (non-hyperlink) relationship's Target in the
+    # new side's .rels part -- the kind of regression the old, coarse check
+    # would have let through since the only differing entry name was still
+    # "word/_rels/document.xml.rels".
+    with zipfile.ZipFile(b) as z:
+        rels_data = z.read("word/_rels/document.xml.rels")
+    tampered = rels_data.replace(b"file:///Users/bob/x.xlsx", b"file:///Users/bob/tampered.xlsx")
+    assert tampered != rels_data, "fixture must actually contain an oleObject relationship to tamper"
+
+    tampered_path = tmp_path / "b_tampered.docx"
+    shutil.copy(b, tampered_path)
+    _replace_zip_entry(tampered_path, "word/_rels/document.xml.rels", tampered)
+
+    old_rows = _zip_identity(a)
+    new_rows = _zip_identity(tampered_path)
+    assert not _is_expected_b1_difference(kw, old_rows, new_rows, a, tampered_path), (
+        "an unrelated relationship-target regression in the same .rels part "
+        "must not be waved through as the documented B1 exception"
+    )
+
+
+def _replace_zip_entry(path: Path, name: str, data: bytes) -> None:
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    with zipfile.ZipFile(path, "r") as zin, zipfile.ZipFile(temp_path, "w") as zout:
+        for item in zin.infolist():
+            zout.writestr(item, data if item.filename == name else zin.read(item.filename))
+    temp_path.replace(path)
