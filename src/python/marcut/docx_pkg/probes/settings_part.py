@@ -7,7 +7,7 @@ configuration and fast-save leftovers.
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Tuple
+from typing import Callable, List, Tuple
 
 from ._util import NS, SETTINGS_PART, local_name, part_xml
 from .base import (

@@ -25,9 +25,6 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 from ..inventory_schema import (
     SEVERITY_ORDER,
     Action,
-    Category,
-    ContentLeak,
-    CorrelationId,
     DocumentInfo,
     Identity,
     IdentityConfidence,
@@ -36,7 +33,6 @@ from ..inventory_schema import (
     Location,
     LocationKind,
     Locator,
-    LocatorKind,
     MetadataInventory,
     Observation,
     PackageInventory,

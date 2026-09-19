@@ -19,7 +19,7 @@ from .base import (
     Scope,
     Severity,
 )
-from ._util import APP_PART, CORE_PART, CUSTOM_PART, NS, local_name, part_xml
+from ._util import APP_PART, CORE_PART, CUSTOM_PART, NS, part_xml
 
 #: ``(setting, probe id, ElementPath, surface, glossary key, category, severity)``
 CORE_PROPERTIES: Tuple[Tuple[str, str, str, str, Optional[str], Category, Severity], ...] = (

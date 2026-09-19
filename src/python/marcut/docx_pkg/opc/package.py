@@ -22,9 +22,8 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import posixpath
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 

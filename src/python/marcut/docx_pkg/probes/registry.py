@@ -20,7 +20,7 @@ probe, and it must shrink with each phase (ADR 0001).
 from __future__ import annotations
 
 from dataclasses import fields
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from ..settings import MetadataCleaningSettings
 from ..zip_postprocess import LegacyZipProbe

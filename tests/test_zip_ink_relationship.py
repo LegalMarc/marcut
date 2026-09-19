@@ -67,11 +67,11 @@ def _build_docx_with_hyperlink_and_ink(path: Path) -> None:
         f'</Relationships>'
     ).encode("utf-8")
     root_rels = (
-        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        f'<Relationship Id="rId1" '
-        f'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
-        f'Target="word/document.xml"/></Relationships>'
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/></Relationships>'
     ).encode("utf-8")
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'

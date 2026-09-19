@@ -7,7 +7,6 @@ and the ``MARCUT_INVENTORY_V2`` gate on report emission.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
