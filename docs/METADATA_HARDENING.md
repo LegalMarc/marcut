@@ -217,7 +217,7 @@ tiers above.
 
 | Setting | Maximum | Balanced | None | Effect | CLI |
 |---|---|---|---|---|---|
-| `normalize_container` | ON | ON | OFF | Rewrites the output package into one canonical shape: fixed entry order, 1980-01-01 timestamps, `create_system` 0, no ZIP extra fields or comments, sorted and pruned `[Content_Types].xml`, XML re-serialized behind Word's declaration, `[trash]`/`__MACOSX`/directory entries dropped, case-variant part names renamed to the spelling their own relationship uses. Off restores the input's per-entry ZIP metadata instead. Either way the redaction time never reaches the file. See `docs/adr/0002-deterministic-container-normalization.md`. | `--no-normalize-container` / `--normalize-container` |
+| `normalize_container` | ON | ON | OFF | Rewrites the output package into one canonical shape: fixed entry order, 1980-01-01 timestamps, `create_system` 0, no ZIP extra fields or comments, sorted and pruned `[Content_Types].xml`, XML re-serialized behind Word's declaration, `[trash]`/`__MACOSX`/directory entries dropped, case-variant part names renamed to the spelling their own relationship uses. Off restores the input's per-entry ZIP metadata instead. Either way the redaction wall clock never reaches the file -- the 1980-01-01 ZIP-entry sentinel is user-visible: it is also the date Word's own review pane shows for Marcut's own track-changes revisions (the redaction's `w:ins`/`w:del` timestamps), while the revision's `w:author` is kept as Marcut wrote it (unaffected by `anonymize_revision_authors`, which only touches *retained pre-existing* revisions), so redlines stay attributable even though the date reads as 1 January 1980. See `docs/adr/0002-deterministic-container-normalization.md`. | `--no-normalize-container` / `--normalize-container` |
 | `replace_unparseable_media` | OFF | OFF | OFF | An image in a recognized raster format that the fail-closed parser refused is removed along with its relationship and `Override`, and the `w:drawing`/`w:pict` that referenced it becomes a `[REDACTED IMAGE]` run. Off everywhere: it trades fidelity for certainty. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-replace-unparseable-media` / `--replace-unparseable-media` |
 | `anonymize_revision_authors` | ON | ON | OFF | For tracked changes and comments that are *retained*: `w:author` becomes "Author", `w:initials` becomes "A", `w:date` and `w16cex:dateUtc` are removed, and `w16cid:durableId` is renumbered consistently across the whole comments family. Marcut's own redaction revisions keep their author so redlines stay attributable in Word's review pane. | `--no-anonymize-revision-authors` / `--anonymize-revision-authors` |
 
@@ -319,7 +319,7 @@ marcut redact --in input.docx --out output.docx --report report.json \
   --metadata-args "--no-clean-exif --no-clean-style-names"
 ```
 
-Under the hood, `cli.py` collects `--metadata-args`, `--metadata-preset`, and `--metadata-settings-json`, plus any of the individual `--no-clean-*` / `--clean-*` override flags passed directly (these are hidden/`argparse.SUPPRESS`'d convenience flags, not documented top-level switches), joins them, and exports the result as the `MARCUT_METADATA_ARGS` (and `MARCUT_METADATA_PRESET` / `MARCUT_METADATA_SETTINGS_JSON`) environment variable(s) before invoking the redaction pipeline. The pipeline and `docx_io.py` read those environment variables, not command-line flags directly.
+Under the hood, `cli.py` collects `--metadata-args`, `--metadata-preset`, and `--metadata-settings-json`, plus any of the individual `--no-clean-*` / `--clean-*` override flags passed directly (these are hidden/`argparse.SUPPRESS`'d convenience flags, not documented top-level switches), joins them, and exports the result as the `MARCUT_METADATA_ARGS` (and `MARCUT_METADATA_PRESET` / `MARCUT_METADATA_SETTINGS_JSON`) environment variable(s) before invoking the redaction pipeline. The pipeline and `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim over the `docx_pkg` package) read those environment variables, not command-line flags directly.
 
 Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-company`, `--no-clean-author`
@@ -327,7 +327,7 @@ Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-ext-links`, `--no-clean-unc-paths`
 - `--no-clean-style-names`, `--no-clean-chart-labels`
 - `--no-normalize-container`, `--no-anonymize-revision-authors` (the two settings that do not clean a field; note the flag name is `--no-<verb>-...`, not `--no-clean-...`)
-- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 104 settings)
+- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 74 settings)
 
 The enabling counterpart of any disabling flag is that flag with `no-`
 removed, derived once by `docx_pkg/settings.py::positive_flag_for` so a flag
@@ -382,7 +382,7 @@ Related, less commonly needed knobs also gated by the same forensic-export flags
 
 | File | Changes |
 |------|---------|
-| `docx_io.py` | 104 settings, 106 helper methods, report class |
+| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 74 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
 | `MetadataCleaningSettings.swift` | Swift settings mirror, CLI mappings, presets |
 
 ## Future Considerations

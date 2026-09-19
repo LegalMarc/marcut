@@ -2,7 +2,7 @@
 
 Status: **Phases P1, S1, P2 and P3 implemented.** P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
-registry (`docx_pkg/probes/`) with a spec for all 71
+registry (`docx_pkg/probes/`) with a spec for all 74
 `MetadataCleaningSettings` fields, the plan/stream restructure of
 `rewrite_docx_zip()`, the inventory builder (`docx_pkg/inventory.py`), the
 `marcut inspect` subcommand, the B1 ink-relationship fix and the F16 docProps
@@ -76,7 +76,72 @@ picture lives, the `clean_image_exif` deepening (the JPEG/PNG branch is gone
 from `LegacyZipProbe`, which is one setting smaller), the new
 `replace_unparseable_media` setting and its quarantine path, and
 `pipeline._read_metadata_values`'s image sniff replaced by the same parsers
--- see `docs/adr/0003-fail-closed-binary-parsers.md`.
+-- see `docs/adr/0003-fail-closed-binary-parsers.md`. **The combined P1-P3
+review pass (N1-N11, P3-Q1) is closed:** every raw or parsed read of an
+XML-ish part -- `[Content_Types].xml`, every `.rels` part, and
+`document.xml` -- is now checked against `ZipInfo.file_size` *before*
+`ZipFile.read`/`ZipFile.open` runs, not just the parts `xml_of` already
+bounded; a refused part is recorded on `oversized_xml_parts` and
+`opc/validate.py` routes its own content-types/rels reads through the same
+bounded reader (`OpcPackage.read_part_bounded`) instead of the unbounded
+`read_part` (N1). `MARCUT_OPC_XML_PARSE_MAX_BYTES`'s default drops from 64
+MiB to 16 MiB (a part's parsed lxml tree costs several times its raw
+bytes, so the cap needs more margin against real memory), and a new
+cumulative-per-package cap, `MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES` (default
+64 MiB), bounds the sum of every part decompressed/parsed across one
+`OpcPackage`, not just the largest one (N2). `opc/validate.py` reports a
+part it refused to parse as too large with its own `XML_PART_TOO_LARGE`
+WARNING and skips that part's downstream checks, instead of folding it into
+`XML_MALFORMED`/`BODY_MISSING` -- a valid, merely oversized `document.xml`
+no longer fails the fail-closed gate (N3). `OpcPackage.pinned_parts()` (a
+context manager) plus `memoizable_parts()` (story parts + `settings.xml`/
+`styles.xml`) force a part into the XML cache for the duration of one
+`build_inventory`/`validate_package` call regardless of the 2 MiB default
+part-cache cap, so a large `document.xml` is parsed once per call instead
+of once per probe/check that reads it (N4). `_cheap_size_estimate` now
+sums `text_excerpt` lengths (previously ignored, and able to carry far more
+bytes than the flat 150-bytes/part guess it was estimated alongside), and
+`_apply_byte_budget`'s first drop step clears excerpts alongside per-part
+ZIP metadata (N5). `_attach_inventory` merges `build_inventory`'s own
+warnings (`INVENTORY_PART_TOO_LARGE`, `INVENTORY_OVER_BUDGET`,
+`SCRUB_ACTION_UNMATCHED`, every truncation warning) back onto
+`report["warnings"]` instead of leaving them only in
+`report["inventory"]["warnings"]`, which `marcut inspect` never read;
+`run_inspect` now exits `3` (documented in `--help` and
+`docs/USER_GUIDE.md`) when any part was skipped as oversized (N6).
+`metadata_report_only` skips the legacy, unbounded `DocxMap.load()` +
+`_read_metadata_values()` capture -- warning `LEGACY_CAPTURE_SKIPPED_OVERSIZED`
+-- when any story part's raw size exceeds the parse cap, and still produces
+the v2 inventory either way; a 50 MB `document.xml` had made that capture
+alone exceed 300 s (N7). `docs/TECHNICAL_ARCHITECTURE.md` no longer claims
+the app "always sets" `MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`;
+it now names the two bridge calls that pass them as per-operation
+`extraEnv` (`inspectMetadataAsync`, `scrubMetadataOnlyAsync`) and states
+that the redact/share paths never carry the deep-explorer flag, since that
+would export unredacted source parts beside the output (N8).
+`docs/METADATA_HARDENING.md` and `docs/USER_GUIDE.md` now document the
+1980-01-01 sentinel's user-visible effect (Marcut's own revision marks show
+that date in Word's Review pane; the author is unaffected) alongside the
+two P2 settings and `marcut inspect` (N9). Stale counts are corrected:
+ADR 0001 and `docs/METADATA_HARDENING.md` now say 74 settings (P3 added
+`replace_unparseable_media`) and three transitional maps (including
+`EXTERNAL_DELEGATES`), and `CLAUDE.md`'s test count is refreshed (N10).
+`pipeline._perform_forensic_analysis`'s eight heuristics each carry a
+stable `code` (e.g. `REVISION_TIME_MISMATCH`, `AUTHOR_MISMATCH`), and
+`build_inventory` routes the same list into `inventory.forensic_findings`
+(previously hardcoded to `[]`) at all three call sites instead of only
+`report["forensic_findings"]` at the root (N11). `zip_postprocess.py`'s
+`_update_content_types` derives its `Override` tag from the root
+`<Types>` element's own namespace instead of an unqualified
+`root.findall("Override")`, which never matched a real, namespaced
+`[Content_Types].xml` -- every legacy part a `clean_*` setting removed left
+its `Override` entry dangling on every real DOCX (P3-Q1). The differential
+byte-identity gate (`tests/test_zip_rewrite_differential.py`) is extended,
+not the frozen `tests/legacy/zip_postprocess_pre_p1.py` copy it runs
+against: a narrow, bytes-driven exception recognizes exactly the case
+where the new side correctly pruned a stale `Override` the old side still
+carries, verified against the rewritten package's actual part list rather
+than trusted on the setting name alone.
 Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
@@ -84,7 +149,7 @@ Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory
 This document is the condensed contract a reader needs to work on the code.
 
 **Deferred surfaces (F14): not inspected in P1.** The probe registry has a
-spec for all 71 settings, but several surfaces those settings govern are
+spec for all 74 settings, but several surfaces those settings govern are
 scrubbed today by legacy code with no probe giving them an observation yet
 -- a reader must not infer "inspected" from "has a setting". Deferred to
 P4-P7 per the phasing table: `people.xml`/`presenceInfo` (`clean_people_identities`,
@@ -106,7 +171,7 @@ do not yet report the identity-bearing content inside them.
 Three parallel inventories had been drifting: what the report shows
 (`pipeline._read_metadata_values`), what the object-graph scrub does
 (`docx_pkg/hardening.py`), and what the raw-ZIP scrub does
-(`docx_pkg/zip_postprocess.py`). All 71 `MetadataCleaningSettings` fields
+(`docx_pkg/zip_postprocess.py`). All 74 `MetadataCleaningSettings` fields
 are read by *some* scrub code; the actual gap was narrower and easy to
 misstate as "settings with no scrub code" (F15 correction): a handful of
 specific docProps fields -- `dc:rights` and the other Dublin Core extras,
@@ -323,7 +388,8 @@ either way it is entered.
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20000 | Shared with the legacy report budget |
 | `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 | Shared with the legacy report budget |
-| `MARCUT_OPC_XML_PARSE_MAX_BYTES` (N2) | 64 MiB | `OpcPackage.xml_of` refuses to decompress and parse a part whose uncompressed size (`ZipInfo.file_size`, read from the central directory -- never by inflating it) exceeds this. A part over the cap parses as `None`, exactly like an unparseable part, and its name is recorded on `oversized_xml_parts`; `build_inventory` surfaces every such part as an `INVENTORY_PART_TOO_LARGE` warning rather than every probe silently reading it as empty. Guards the decompression-amplification case a small, highly-compressible XML part can trigger (a 162 KB docx part inflating to ~492 MB was the motivating case) |
+| `MARCUT_OPC_XML_PARSE_MAX_BYTES` (N2) | 16 MiB (lowered from 64 MiB in the N2 review -- a parsed lxml tree costs several times a part's raw bytes, so the cap needs more margin against real memory) | `OpcPackage.xml_of`, `_read_optional` (N1: `[Content_Types].xml`, every `.rels` part) and `read_part_bounded` all refuse to decompress/parse a part whose uncompressed size (`ZipInfo.file_size`, read from the central directory -- never by inflating it) exceeds this. A part over the cap parses as `None`, exactly like an unparseable part, and its name is recorded on `oversized_xml_parts`; `build_inventory` surfaces every such part as an `INVENTORY_PART_TOO_LARGE` warning and `opc/validate.py` as an `XML_PART_TOO_LARGE` WARNING (N3), rather than every probe/check silently reading it as empty or (pre-N3) failing closed on it. Guards the decompression-amplification case a small, highly-compressible XML part can trigger (a 162 KB docx part inflating to ~492 MB was the motivating case) |
+| `MARCUT_OPC_XML_PARSE_TOTAL_MAX_BYTES` (N2) | 64 MiB | The cumulative uncompressed bytes one `OpcPackage` will decompress/parse across *all* of its parts combined -- several parts each individually under the per-part cap can still add up to an unbounded total. Checked and reserved by `_reserve_parse_budget` before every read; a part that would push the running total over this cap is refused exactly like an over-the-per-part-cap part, even though it would have fit the per-part cap alone |
 
 Every truncation emits a warning, so a short inventory is never silently
 short.

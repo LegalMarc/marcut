@@ -106,6 +106,42 @@ exit_code, timings = run_redaction(
 )
 ```
 
+### Inspect a document's metadata without changing it
+```
+marcut inspect --in sample-files/Sample123.docx --report runs/inspect.json
+```
+Writes a JSON (and, unless `--no-html` is given, an HTML) metadata report --
+the v2 inventory of everything the document's metadata surfaces expose --
+without modifying the input. Exit codes: `0` success (every part inspected),
+`2` failure (the report could not be built at all), `3` partial success --
+the report was still written, but at least one XML part exceeded the parse
+size limit (`MARCUT_OPC_XML_PARSE_MAX_BYTES`) and was skipped, so the
+inventory is incomplete for that part; the skipped part's name is printed
+as a warning and recorded in the report's `warnings`.
+
+### Container normalization and revision-author anonymization
+Two settings, on by default in the `maximum` and `balanced` presets (off
+under `none`), reshape the output package rather than a single metadata
+field:
+
+- **`normalize_container`** (`--normalize-container` / `--no-normalize-container`)
+  rewrites the output into one canonical ZIP shape -- fixed entry order,
+  1980-01-01 timestamps on every entry, pruned `[Content_Types].xml`, and
+  more (`docs/METADATA_HARDENING.md`). **User-visible effect:** because
+  Marcut's own redaction track-changes marks (`w:ins`/`w:del`) are stamped
+  with that same 1980-01-01 sentinel when this setting is on, Word's Review
+  pane shows *1 January 1980* as the date of every redaction Marcut made --
+  this is expected, not a bug. The revision's author name is unaffected and
+  stays whatever Marcut is configured to write, so redlines remain
+  attributable to Marcut even though the date reads as 1980.
+- **`anonymize_revision_authors`** (`--anonymize-revision-authors` /
+  `--no-anonymize-revision-authors`) only touches *pre-existing* tracked
+  changes and comments that a scrub retains: their `w:author` becomes
+  "Author", initials become "A", and dates are removed. It does not affect
+  Marcut's own redaction revisions (those keep their real author either
+  way), so the two settings' effects on "who wrote this revision" are
+  independent of each other.
+
 ## Outputs
 - Track-changes DOCX with redactions applied
 - JSON report with spans, labels, entity IDs (for NAME/ORG/BRAND), confidence, and sources

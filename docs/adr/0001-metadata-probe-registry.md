@@ -15,7 +15,8 @@ can leak, each maintained by hand:
 - `docx_pkg/zip_postprocess.py` -- what the raw-ZIP pass removes.
 
 Nothing tied them together, and they had drifted. Every one of the 71
-`MetadataCleaningSettings` fields is in fact read by some scrub code
+`MetadataCleaningSettings` fields at the time (now 74 -- P3 added
+`replace_unparseable_media`) is in fact read by some scrub code
 somewhere -- "settings with no scrub code anywhere" overstated the gap
 (F15 correction). What actually drifted was narrower and more insidious: a
 handful of specific docProps fields the report's group table displayed --
@@ -47,12 +48,17 @@ build when:
 4. a probe id is duplicated or names a setting that is not a real field;
 5. a delegate points at a probe that no longer exists.
 
-Two transitional maps record the code that has not moved yet:
-`OBJECT_GRAPH_DELEGATES` (probe id -> `MetadataHardener` method) and
+Three transitional maps record the code that has not moved yet:
+`OBJECT_GRAPH_DELEGATES` (probe id -> `MetadataHardener` method),
 `LEGACY_ZIP_SETTINGS` (the settings `LegacyZipProbe` still implements as one
-wrapped block). Both are expected to shrink with each phase and must never
-grow; they are visible in the registry rather than implicit in the code,
-which is the point.
+wrapped block), and `EXTERNAL_DELEGATES` (probe id -> a dotted path to an
+importable callable elsewhere in the codebase, e.g. `story.track_changes` ->
+`docx_revisions.accept_revisions_in_docx_bytes`, and P2's
+`container.zip_entry_metadata` -> `opc/finalize.py`'s `normalize_container`,
+which must run outside the per-entry ZIP stream on every save). All three
+are expected to shrink with each phase and must never grow; they are
+visible in the registry rather than implicit in the code, which is the
+point.
 
 The probe vocabulary re-exports its enums from `inventory_schema.py` instead
 of redefining them, so a probe's severity or category cannot diverge from
@@ -68,7 +74,7 @@ Easier:
   either a probe has scrub code, or the parity test fails.
 - The inventory and the scrub are computed from the same registry, so the
   explorer's "what remains" list is derived, not maintained.
-- The transitional debt is measurable: two maps, both shrinking, both in one
+- The transitional debt is measurable: three maps, all shrinking, all in one
   file.
 
 Harder:

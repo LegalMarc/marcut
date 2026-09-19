@@ -122,9 +122,15 @@ Marcut is a native macOS redaction application that combines a deterministic rul
 2. **XML Safety**: XML parsing is done with entity resolution disabled (XXE-safe).
 3. **Text Mapping**: Runs/paragraphs are mapped back to original XML for precise edits.
 4. **Metadata Snapshot**: Existing document properties are captured for scrub reports.
-5. **Metadata Inventory (v2)**: with `MARCUT_INVENTORY_V2=1` (which the app always
-   sets, alongside `MARCUT_ENABLE_DEEP_EXPLORER=1`), `docx_pkg/inventory.py` attaches
-   a typed `inventory` to the report. `PythonKitRunner.inspectMetadataAsync` /
+5. **Metadata Inventory (v2)**: `docx_pkg/inventory.py` attaches a typed `inventory`
+   to the report when `MARCUT_INVENTORY_V2=1` is set. That flag (alongside
+   `MARCUT_ENABLE_DEEP_EXPLORER=1`) is **not** set globally -- it is passed as
+   per-operation `extraEnv` by exactly two bridge calls, `PythonKitRunner.inspectMetadataAsync`
+   and `scrubMetadataOnlyAsync` (`marcut inspect` and the metadata-only scrub path).
+   The redact and share paths (`processDocumentWithPythonKit` and friends) never
+   carry `MARCUT_ENABLE_DEEP_EXPLORER`: turning it on there would export unredacted
+   source-document parts (`forensic_explorer/pre_scrub/...`) beside the finished
+   output, which is exactly the leak redaction exists to prevent. `inspectMetadataAsync` /
    `scrubMetadataOnlyAsync` marshal that report out of the GIL as a JSON string,
    decode it into `MetadataInventory` *outside* the watchdog closure (payloads over
    8 MB are left for `MetadataInventoryStore` to load lazily from disk, and a decode
