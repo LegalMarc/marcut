@@ -14,13 +14,60 @@ import Security
 /// before unlinking. On a copy-on-write filesystem (APFS) that does not guarantee the
 /// original blocks are gone; it is the same best effort the report viewer has always
 /// made, kept identical rather than silently upgraded or downgraded in this move.
+/// Typed decode target for one entry of the on-disk report's `binary_exports`/
+/// `large_exports` arrays, written by `pipeline.py`'s "STRUCTURED BINARY EXPORT" block
+/// (`export_entry`) and declared as `Optional[List[Dict[str, Any]]]` on `ScrubReport`
+/// (`report_schema.py`). Only `path` is read here, and this reader treats report
+/// content as attacker-influenceable, so only `path` is decoded: `JSONDecoder` fails
+/// the whole array when any single element is missing a required key, and requiring
+/// fields this file never uses would let one malformed/older entry blank out every
+/// other export in the array. `report_html.py`'s own reader of this same data treats
+/// `name`/`type`/`size` as optional for the same reason (`binary.get('name', '')`,
+/// etc.). `Decodable` already ignores unknown keys, so the shape is free to grow.
+struct BinaryExportEntry: Decodable {
+    let path: String
+}
+
+/// Container for the two optional export arrays a report may carry. `pipeline.py`
+/// only sets `report["binary_exports"]`/`report["large_exports"]` when the
+/// corresponding list is non-empty (`if binary_exports: report["binary_exports"] =
+/// binary_exports`), so a report with no exports of a given kind omits the key
+/// entirely rather than writing `[]`.
+struct BinaryExportManifest: Decodable {
+    let binaryExports: [BinaryExportEntry]?
+    let largeExports: [BinaryExportEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case binaryExports = "binary_exports"
+        case largeExports = "large_exports"
+    }
+}
+
 enum ReportBurner {
     /// Overwrites a regular file with random bytes and removes it. A file that does
     /// not exist is not an error -- burning is idempotent, and the HTML/JSON pair is
     /// routinely half-present.
+    ///
+    /// A symlink is never opened for writing: `FileHandle(forWritingTo:)` follows a
+    /// symlink to its target, so a symlink planted inside a report directory (whose
+    /// name a burn otherwise trusts unconditionally) could overwrite an arbitrary
+    /// file outside it while leaving the intended target byte-for-byte untouched.
+    /// The symlink itself is still removed, so the burn stays idempotent and the
+    /// report directory still ends up empty.
     static func secureEraseFile(at url: URL) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return }
+        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey])
+        guard fm.fileExists(atPath: url.path, isDirectory: nil) || values?.isSymbolicLink == true else { return }
+        if values?.isSymbolicLink == true {
+            try? fm.removeItem(at: url)
+            return
+        }
+        guard values?.isRegularFile != false else {
+            // Not a regular file (e.g. a directory, device, or socket handed to us
+            // by mistake) -- never open it for writing.
+            try? fm.removeItem(at: url)
+            return
+        }
         let attributes = try fm.attributesOfItem(atPath: url.path)
         let fileSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
         if fileSize > 0 {
@@ -42,6 +89,15 @@ enum ReportBurner {
     /// Erases every regular file under `url` (recursively) and then removes the
     /// directory. Never throws: a directory that is absent, or a single file that
     /// resists erasure, must not abort the rest of a burn.
+    ///
+    /// A symlinked entry is unlinked, never followed: `FileManager.enumerator`
+    /// reports symlinks themselves (it does not silently resolve them), but the
+    /// `isRegularFileKey` check used to gate erasure did nothing to stop the
+    /// enumerator descending into a symlinked *directory*, which would walk and
+    /// erase files outside the report tree entirely. `.producesRelativePathURLs`
+    /// aside, the fix is to test `isSymbolicLinkKey` up front and, for a symlinked
+    /// directory, skip its contents (`enumerator.skipDescendants()`) rather than
+    /// recurse through it.
     static func secureEraseDirectory(at url: URL) {
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
@@ -50,12 +106,22 @@ enum ReportBurner {
         }
         if let enumerator = fm.enumerator(
             at: url,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey],
             options: [],
             errorHandler: nil
         ) {
             for case let fileURL as URL in enumerator {
-                let isRegular = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile ?? false
+                let resourceValues = try? fileURL.resourceValues(
+                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey]
+                )
+                if resourceValues?.isSymbolicLink == true {
+                    try? fm.removeItem(at: fileURL)
+                    if resourceValues?.isDirectory == true {
+                        enumerator.skipDescendants()
+                    }
+                    continue
+                }
+                let isRegular = resourceValues?.isRegularFile ?? false
                 if isRegular {
                     try? secureEraseFile(at: fileURL)
                 }
@@ -104,6 +170,46 @@ enum ReportBurner {
             candidates.append(url)
         }
         return Array(Set(candidates)).filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// Pure, testable parse of a report JSON `Data` into the relative export paths
+    /// named by its `binary_exports`/`large_exports` arrays (both merged, in that
+    /// order, unfiltered). Returns `nil` on decode failure so the caller can log that
+    /// distinctly from "no exports present". Does no I/O and does not apply the
+    /// directory-containment check -- that stays the caller's responsibility, in
+    /// `collectBinaryExportURLs(from:)`.
+    static func parseBinaryExportRelativePaths(from data: Data) -> [String]? {
+        guard let manifest = try? JSONDecoder().decode(BinaryExportManifest.self, from: data) else {
+            return nil
+        }
+        let entries = (manifest.binaryExports ?? []) + (manifest.largeExports ?? [])
+        return entries.map(\.path)
+    }
+
+    /// The absolute, containment-checked URLs named by a report JSON's
+    /// `binary_exports`/`large_exports` arrays. Shared by `ReportViewer.burnReport`
+    /// and the Metadata Explorer's `burnInventoryReport` so both burns erase exactly
+    /// the same set of files -- previously this lived only on `ReportViewer`, so the
+    /// explorer's burn silently skipped these paths.
+    static func collectBinaryExportURLs(from jsonURL: URL) -> [URL] {
+        guard FileManager.default.fileExists(atPath: jsonURL.path) else { return [] }
+        guard let data = try? Data(contentsOf: jsonURL),
+              let relativePaths = parseBinaryExportRelativePaths(from: data)
+        else {
+            DebugLogger.shared.log(
+                "Failed to parse binary export manifest at \(jsonURL.path)",
+                component: "ReportBurner"
+            )
+            return []
+        }
+        let reportDir = jsonURL.deletingLastPathComponent()
+        var urls = Set<URL>()
+        for relPath in relativePaths {
+            if let candidate = ReportPathContainment.resolve(relativePath: relPath, within: reportDir) {
+                urls.insert(candidate)
+            }
+        }
+        return Array(urls)
     }
 
     private static func secureRandomData(count: Int) -> Data {

@@ -188,10 +188,14 @@ extension DocumentRedactionViewModel {
         guard let record = metadataInventoryStore.record(for: item.id, kind: kind) else { return false }
         let anchorURL = record.jsonURL ?? record.htmlURL
 
+        let binaryURLs = record.jsonURL.map(ReportBurner.collectBinaryExportURLs(from:)) ?? []
         for url in [record.jsonURL, record.htmlURL].compactMap({ $0 }) {
             for related in ReportBurner.reportRelatedFiles(for: url) {
                 try? ReportBurner.secureEraseFile(at: related)
             }
+        }
+        for url in binaryURLs {
+            try? ReportBurner.secureEraseFile(at: url)
         }
         if let anchorURL {
             ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: anchorURL)

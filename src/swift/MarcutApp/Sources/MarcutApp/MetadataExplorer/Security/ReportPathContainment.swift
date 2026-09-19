@@ -15,12 +15,19 @@ import Foundation
 /// report folder" means.
 enum ReportPathContainment {
     /// True when `url` is the root itself or lies underneath it, comparing
-    /// standardized paths so `a/../b` and symlink-free `.` segments cannot fake
-    /// containment. A prefix comparison alone is not enough: `/reports-evil` has
-    /// `/reports` as a string prefix, so the separator is part of the test.
+    /// symlink-resolved, standardized paths so `a/../b` segments and a symlink
+    /// anywhere in either path (the root itself, or a path component the report
+    /// named) cannot fake containment. `standardizedFileURL` alone only collapses
+    /// `.`/`..` and does not touch symlinks: a symlinked path component inside the
+    /// report directory that points outside it would still standardize to a path
+    /// that looks contained. `resolvingSymlinksInPath()` resolves as much of the
+    /// path as exists on disk and leaves the rest untouched, so this still works for
+    /// a path that does not exist yet. A prefix comparison alone is not enough:
+    /// `/reports-evil` has `/reports` as a string prefix, so the separator is part
+    /// of the test.
     static func isContained(_ url: URL, within root: URL) -> Bool {
-        let rootPath = root.standardizedFileURL.path
-        let candidatePath = url.standardizedFileURL.path
+        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let candidatePath = url.resolvingSymlinksInPath().standardizedFileURL.path
         return candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/")
     }
 
