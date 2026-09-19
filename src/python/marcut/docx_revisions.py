@@ -61,9 +61,24 @@ REVISION_PART_NAMES = {
 #: ``header.xml`` in some templates, and other producers write
 #: ``headerFirst.xml``. A digits-only pattern skipped those parts entirely,
 #: leaving their tracked changes (and authors) in the "accepted" output.
+#:
+#: F5 (docs/design/metadata_inventory_v2.md): ``word/glossary/*`` -- the
+#: building-blocks/AutoText part family -- carries its own
+#: ``document.xml``/``footnotes.xml``/``endnotes.xml``/``comments.xml`` and
+#: its own headers/footers, each just as capable of holding a tracked
+#: change as the main story. It was entirely absent here even though
+#: ``docx_pkg/probes/revisions.py``'s ``_is_revision_bearing`` already
+#: selects it for the ``anonymize_revision_authors`` scrub -- the two
+#: disagreed about what counts as a revision-bearing part.
 REVISION_PART_PATTERNS = (
     re.compile(r"^word/header[^/]*\.xml$"),
     re.compile(r"^word/footer[^/]*\.xml$"),
+    re.compile(r"^word/glossary/document\.xml$"),
+    re.compile(r"^word/glossary/footnotes\.xml$"),
+    re.compile(r"^word/glossary/endnotes\.xml$"),
+    re.compile(r"^word/glossary/comments\.xml$"),
+    re.compile(r"^word/glossary/header[^/]*\.xml$"),
+    re.compile(r"^word/glossary/footer[^/]*\.xml$"),
 )
 
 

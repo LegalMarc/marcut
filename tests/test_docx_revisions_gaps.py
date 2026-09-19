@@ -121,6 +121,20 @@ class TestRevisionPartSelection:
     def test_unrelated_parts_are_not_selected(self, name):
         assert not _is_revision_part(name)
 
+    @pytest.mark.parametrize("name", [
+        "word/glossary/document.xml", "word/glossary/footnotes.xml",
+        "word/glossary/endnotes.xml", "word/glossary/comments.xml",
+        "word/glossary/header1.xml", "word/glossary/footer1.xml",
+        "word/glossary/headerFirst.xml",
+    ])
+    def test_glossary_parts_are_selected(self, name):
+        """F5: ``word/glossary/*`` (the building-blocks/AutoText part
+        family) was entirely absent here, even though
+        ``docx_pkg/probes/revisions.py``'s ``_is_revision_bearing`` already
+        selects it for the ``anonymize_revision_authors`` scrub -- the two
+        must agree on what counts as a revision-bearing part."""
+        assert _is_revision_part(name)
+
     def test_a_non_numeric_header_is_actually_processed(self, tmp_path):
         path = tmp_path / "hdr.docx"
         document = Document()
@@ -140,6 +154,28 @@ class TestRevisionPartSelection:
         assert changed
         with zipfile.ZipFile(io.BytesIO(cleaned)) as z:
             result = z.read("word/headerFirst.xml")
+        assert b"Dana Reviewer" not in result
+        assert b"secret insert" in result, "an accepted insertion keeps its text"
+
+    def test_a_glossary_document_part_is_actually_processed(self, tmp_path):
+        path = tmp_path / "glossary.docx"
+        document = Document()
+        document.add_paragraph("body")
+        document.save(str(path))
+        glossary_doc = _document(
+            f'<w:p><w:ins {_ATTRS}><w:r><w:t>secret insert</w:t></w:r></w:ins></w:p>'
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buffer, "w") as zout:
+            for item in zin.infolist():
+                zout.writestr(item, zin.read(item.filename))
+            zout.writestr("word/glossary/document.xml", glossary_doc)
+        path.write_bytes(buffer.getvalue())
+
+        cleaned, changed = accept_revisions_in_docx_bytes(str(path))
+        assert changed
+        with zipfile.ZipFile(io.BytesIO(cleaned)) as z:
+            result = z.read("word/glossary/document.xml")
         assert b"Dana Reviewer" not in result
         assert b"secret insert" in result, "an accepted insertion keeps its text"
 
