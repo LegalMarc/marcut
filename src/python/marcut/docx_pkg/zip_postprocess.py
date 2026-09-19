@@ -21,14 +21,18 @@ closing over method-local state.
 import os
 import re
 import zipfile
-from typing import Dict, Iterable, Tuple
+from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 
 from docx.oxml.ns import qn
 from lxml import etree
 
 from .opc.names import rels_source_dir, resolve_target
+from .opc.reltypes import is_ink_relationship_type
 from .settings import MetadataCleaningSettings
 from .xml_utils import _safe_fromstring
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .probes.base import RemovalPlan, ScrubAction
 
 STANDARD_REL_PREFIXES = (
     "http://schemas.openxmlformats.org/",
@@ -110,6 +114,15 @@ def _sanitize_target(target: str, r_type: str, settings: MetadataCleaningSetting
     return target
 
 
+#: JPEG application markers treated as metadata (APP1 Exif/XMP, APP13 IPTC).
+#: Shared with ``probes/media.py``'s sniffing inspect so detection and removal
+#: can never disagree about what counts as image metadata.
+JPEG_METADATA_MARKERS = (0xE1, 0xED)
+
+#: PNG ancillary chunks treated as metadata. Shared with ``probes/media.py``.
+PNG_METADATA_CHUNKS = (b"tEXt", b"iTXt", b"zTXt", b"eXIf")
+
+
 def _strip_jpeg_metadata(data: bytes) -> Tuple[bytes, bool]:
     if not data.startswith(b"\xFF\xD8"):
         return data, False
@@ -135,7 +148,7 @@ def _strip_jpeg_metadata(data: bytes) -> Tuple[bytes, bool]:
             break
         length = (data[i] << 8) + data[i + 1]
         segment_end = min(i + length, len(data))
-        if marker in (0xE1, 0xED):  # APP1/APP13
+        if marker in JPEG_METADATA_MARKERS:  # APP1/APP13
             changed = True
         else:
             out.extend(b"\xFF" + bytes([marker]))
@@ -155,7 +168,7 @@ def _strip_png_metadata(data: bytes) -> Tuple[bytes, bool]:
         chunk_type = data[i + 4:i + 8]
         chunk_end = i + 12 + length
         chunk = data[i:chunk_end]
-        if chunk_type in (b"tEXt", b"iTXt", b"zTXt", b"eXIf"):
+        if chunk_type in PNG_METADATA_CHUNKS:
             changed = True
         else:
             out.extend(chunk)
@@ -355,7 +368,7 @@ def _scrub_rels(
             root.remove(rel)
             changed = True
             continue
-        if settings.clean_ink_annotations and "ink" in r_type:
+        if settings.clean_ink_annotations and is_ink_relationship_type(r_type):
             root.remove(rel)
             changed = True
             continue
@@ -391,254 +404,429 @@ def _update_content_types(xml_bytes: bytes, removed: Iterable[str]) -> Tuple[byt
     return xml_bytes, False
 
 
-def rewrite_docx_zip(path: str, settings: MetadataCleaningSettings) -> None:
+def _plan_removals(
+    zin: zipfile.ZipFile,
+    items,
+    settings: MetadataCleaningSettings,
+) -> "RemovalPlan":
+    """Plan phase: decide which parts go and pre-scan style ids.
+
+    MEMORY BOUND: this phase reads only small package-internal XML
+    (``*.rels``, ``word/styles.xml``) -- never media -- so its footprint is
+    independent of document size. ``tests/test_large_docx_performance.py``
+    pins that bound; do not read a media part here.
+    """
+    from .probes.base import RemovalPlan
+
+    plan = RemovalPlan()
+    clean_comments_all = (
+        settings.clean_review_comments_visible and settings.clean_review_comments_hidden
+    )
+    removed_parts = plan.removed_parts
+    remove_custom_xml = settings.clean_custom_properties or settings.clean_custom_xml_parts
+    for item in items:
+        name = item.filename
+        if settings.clean_thumbnail and name.startswith("docProps/thumbnail"):
+            removed_parts.add(name)
+        if settings.clean_custom_properties and name == "docProps/custom.xml":
+            removed_parts.add(name)
+        if remove_custom_xml and name.startswith("customXml/"):
+            removed_parts.add(name)
+        if clean_comments_all and name.startswith("word/comments"):
+            removed_parts.add(name)
+        if settings.clean_ole_objects and name.startswith("word/embeddings/"):
+            removed_parts.add(name)
+        if settings.clean_activex and (name.startswith("word/activeX/") or name.startswith("word/controls/")):
+            removed_parts.add(name)
+        if settings.clean_embedded_fonts and name.startswith("word/fonts/"):
+            removed_parts.add(name)
+        if settings.clean_headers_footers and (name.startswith("word/header") or name.startswith("word/footer")):
+            removed_parts.add(name)
+        if settings.clean_document_versions and name.startswith("word/versions"):
+            removed_parts.add(name)
+        if settings.clean_ink_annotations and name.startswith("word/ink"):
+            removed_parts.add(name)
+
+    if settings.clean_orphaned_parts:
+        referenced_parts = set()
+        for item in items:
+            name = item.filename
+            if not name.endswith(".rels"):
+                continue
+            try:
+                data = zin.read(name)
+            except Exception:
+                continue
+            try:
+                rel_root = _safe_fromstring(data)
+            except Exception:
+                continue
+            for rel in list(rel_root):
+                r_type = rel.get("Type") or ""
+                target = rel.get("Target") or ""
+                target_mode = rel.get("TargetMode") or ""
+                if settings.clean_unknown_relationships and not r_type.startswith(STANDARD_REL_PREFIXES):
+                    continue
+                if (settings.clean_custom_properties or settings.clean_custom_xml_parts) and "customXml" in r_type:
+                    continue
+                if settings.clean_digital_signatures and "signature" in r_type:
+                    continue
+                if settings.clean_printer_settings and "printerSettings" in r_type:
+                    continue
+                if settings.clean_document_versions and "versions" in r_type:
+                    continue
+                if settings.clean_ink_annotations and is_ink_relationship_type(r_type):
+                    continue
+                if settings.clean_headers_footers and ("header" in r_type or "footer" in r_type):
+                    continue
+                if settings.clean_activex and ("control" in r_type or "activeX" in r_type):
+                    continue
+                if target_mode == "External" or not target:
+                    continue
+                resolved = _resolve_target(name, target).lstrip("/")
+                if resolved in removed_parts:
+                    continue
+                referenced_parts.add(resolved)
+        for item in items:
+            name = item.filename
+            if name == "[Content_Types].xml" or name.endswith(".rels"):
+                continue
+            if name in removed_parts:
+                continue
+            if name not in referenced_parts:
+                plan.orphaned_parts.add(name)
+        removed_parts.update(plan.orphaned_parts)
+
+    # PRE-SCAN Styles to build ID mapping before general file processing
+    if settings.clean_style_names:
+        try:
+            for item in items:
+                if item.filename == "word/styles.xml":
+                    data = zin.read(item.filename)
+                    root = _safe_fromstring(data)
+                    idx = 1
+                    for style in root.findall(".//w:style", namespaces=root.nsmap):
+                        if style.get(qn("w:customStyle")) == "1":
+                            old_id = style.get(qn("w:styleId"))
+                            if old_id:
+                                plan.style_id_map[old_id] = f"Style{idx}"
+                            idx += 1
+                    break
+        except Exception:
+            pass
+
+    return plan
+
+
+def _transform_entry(
+    name: str,
+    data: bytes,
+    settings: MetadataCleaningSettings,
+    plan: "RemovalPlan",
+) -> Tuple[bytes, bool]:
+    """Stream phase: the legacy per-entry transform chain, unchanged.
+
+    Returns ``(bytes, changed)``. The sequence of parse/serialize steps here
+    is load-bearing: the committed golden snapshots
+    (``tests/docx_io_golden/golden/``) pin this output byte for byte, so this
+    body must keep re-parsing between concerns exactly as it always has.
+    """
+    style_id_map = plan.style_id_map
+    style_name_map = plan.style_name_map
+    any_change = False
+
+    if name.endswith(".rels"):
+        updated, changed = _scrub_rels(data, name, settings, plan.removed_parts)
+        return (updated if changed else data), changed
+
+    if name == "[Content_Types].xml":
+        updated, changed = _update_content_types(data, plan.removed_parts)
+        return (updated if changed else data), changed
+
+    if settings.clean_image_exif and name.startswith("word/media/"):
+        lower = name.lower()
+        if lower.endswith((".jpg", ".jpeg")):
+            updated, changed = _strip_jpeg_metadata(data)
+            return (updated if changed else data), changed
+        if lower.endswith(".png"):
+            updated, changed = _strip_png_metadata(data)
+            return (updated if changed else data), changed
+
+    if settings.clean_embedded_fonts and name == "word/fontTable.xml":
+        root = _safe_fromstring(data)
+        changed = False
+        for tag in ("embedRegular", "embedBold", "embedItalic", "embedBoldItalic"):
+            for el in list(root.findall(f".//w:{tag}", namespaces=root.nsmap)):
+                parent = el.getparent()
+                if parent is not None:
+                    parent.remove(el)
+                    changed = True
+        if changed:
+            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+            any_change = True
+        return data, any_change
+
+    if name == "word/styles.xml" and (settings.clean_style_names or settings.clean_language_settings):
+        root = _safe_fromstring(data)
+        changed = False
+        if settings.clean_style_names:
+            changed = _rename_custom_styles(root, style_id_map, style_name_map) or changed
+        if settings.clean_language_settings:
+            changed = _remove_lang_elements(root) or changed
+        if changed:
+            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+            any_change = True
+        return data, any_change
+
+    if settings.clean_chart_labels and name.startswith("word/charts/") and name.endswith(".xml"):
+        root = _safe_fromstring(data)
+        if _clean_chart_labels(root):
+            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+            any_change = True
+        return data, any_change
+
+    if settings.clean_style_names and name.startswith("word/") and name.endswith(".xml") and name != "word/styles.xml":
+        # Update references in all document parts
+        try:
+            root = _safe_fromstring(data)
+            if _update_style_references(root, style_id_map):
+                data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                any_change = True
+                # Update data reference so subsequent lang/form cleaners use the new XML
+        except Exception:
+            pass
+
+    if settings.clean_language_settings and name.startswith("word/") and name.endswith(".xml"):
+        try:
+            root = _safe_fromstring(data)
+            if _remove_lang_elements(root):
+                data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                any_change = True
+        except Exception:
+            pass
+
+    if settings.clean_form_defaults and name.startswith("word/") and name.endswith(".xml"):
+        try:
+            root = _safe_fromstring(data)
+            if _strip_form_defaults(root):
+                data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                any_change = True
+        except Exception:
+            pass
+
+    if (settings.clean_nonstandard_xml or settings.clean_microsoft_extension_xml or settings.clean_alternate_content) and name.endswith(".xml"):
+        try:
+            root = _safe_fromstring(data)
+            changed = False
+            if settings.clean_alternate_content:
+                changed = _strip_alternate_content(root) or changed
+            if settings.clean_nonstandard_xml or settings.clean_microsoft_extension_xml:
+                changed = _strip_nonstandard_elements(
+                    root,
+                    remove_unknown=settings.clean_nonstandard_xml,
+                    remove_ms=settings.clean_microsoft_extension_xml,
+                ) or changed
+            if changed:
+                data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                any_change = True
+        except Exception:
+            pass
+
+    return data, any_change
+
+
+#: Every ``MetadataCleaningSettings`` field the legacy ZIP pass implements.
+#: ``LegacyZipProbe`` claims these so the registry's parity check can see that
+#: they have scrub code; each moves to its own probe's ``apply`` in a later
+#: phase, shrinking this tuple.
+LEGACY_ZIP_SETTINGS: Tuple[str, ...] = (
+    "clean_review_comments_visible",
+    "clean_review_comments_hidden",
+    "clean_thumbnail",
+    "clean_custom_properties",
+    "clean_custom_xml_parts",
+    "clean_ole_objects",
+    "clean_activex",
+    "clean_embedded_fonts",
+    "clean_headers_footers",
+    "clean_document_versions",
+    "clean_ink_annotations",
+    "clean_orphaned_parts",
+    "clean_digital_signatures",
+    "clean_printer_settings",
+    "clean_unknown_relationships",
+    "clean_ole_sources",
+    "clean_unc_paths",
+    "clean_user_paths",
+    "clean_internal_urls",
+    "clean_external_links",
+    "clean_image_exif",
+    "clean_style_names",
+    "clean_language_settings",
+    "clean_chart_labels",
+    "clean_form_defaults",
+    "clean_nonstandard_xml",
+    "clean_microsoft_extension_xml",
+    "clean_alternate_content",
+)
+
+
+class LegacyZipProbe:
+    """The pre-registry ZIP pass, wrapped as one probe.
+
+    It owns the whole legacy chain -- plan phase and per-entry transform --
+    so that restructuring ``rewrite_docx_zip`` into plan/stream phases is
+    provably output-neutral (the golden snapshots do not move). Later phases
+    peel settings off this probe one at a time into their own ``apply``
+    implementations; ``LEGACY_ZIP_SETTINGS`` shrinks as they do.
+
+    ``inspect`` is intentionally empty: inspection is owned by the
+    per-surface probes, never by this transitional wrapper.
+    """
+
+    id = "legacy.zip_rewrite"
+
+    def __init__(self):
+        from .probes.base import Category, ProbeSpec, Scope, Severity
+
+        self.spec = ProbeSpec(
+            id=self.id,
+            surface="Legacy raw-ZIP rewrite pass",
+            category=Category.CONTAINER,
+            default_severity=Severity.INFO,
+            settings=LEGACY_ZIP_SETTINGS,
+            scope=Scope.ZIP_STREAM,
+            explanation=(
+                "Transitional probe wrapping the pre-registry ZIP rewrite so that "
+                "its output stays byte-identical while surfaces move to their own probes."
+            ),
+        )
+
+    def inspect(self, pkg, ctx) -> list:
+        return []
+
+    def plan(self, zin, items, settings: MetadataCleaningSettings):
+        return _plan_removals(zin, items, settings)
+
+    def apply(self, editor, settings: MetadataCleaningSettings, plan, ctx) -> bool:
+        from .probes.base import Action
+
+        if editor.name in plan.removed_parts:
+            editor.drop()
+            ctx.record(
+                self.id,
+                Action.REMOVED,
+                part=editor.name,
+                detail="orphaned part" if editor.name in plan.orphaned_parts else "removed by settings",
+                locator_value=editor.name,
+            )
+            return True
+        data, changed = _transform_entry(editor.name, editor.data, settings, plan)
+        if changed:
+            editor.data = data
+            editor.changed = True
+            ctx.record(
+                self.id,
+                Action.REPLACED,
+                part=editor.name,
+                detail="raw-ZIP transform",
+                locator_value=editor.name,
+            )
+        return changed
+
+
+def _default_registry():
+    """Resolve the probe registry lazily.
+
+    Imported inside the call rather than at module scope so the module graph
+    stays acyclic: ``probes.registry`` imports this module for
+    ``LegacyZipProbe``, and several probe modules import this module's
+    relationship/target predicates.
+    """
+    from .probes.registry import REGISTRY
+
+    return REGISTRY
+
+
+def rewrite_docx_zip(
+    path: str,
+    settings: MetadataCleaningSettings,
+    *,
+    actions: Optional[List["ScrubAction"]] = None,
+    registry=None,
+) -> None:
     """Rewrite the DOCX ZIP package at ``path`` in place per ``settings``.
 
-    Raw-bytes/``zipfile``/``lxml`` post-processing pass: relationship-target
-    sanitization, image EXIF stripping, namespace/element pruning, custom
-    style renaming, chart-label redaction, ``.rels``/``[Content_Types].xml``
-    rewriting, and orphaned-part removal. Never touches a ``python-docx``
-    ``Document`` object -- ``path`` in, ``path`` out.
-    """
-    clean_comments_all = settings.clean_review_comments_visible and settings.clean_review_comments_hidden
-    style_id_map: Dict[str, str] = {}
-    style_name_map: Dict[str, str] = {}
+    Two phases (docs/design/metadata_inventory_v2.md):
 
-    # NOTE ON MEMORY: the pre-scan passes below (removed-parts / orphan detection,
-    # style-ID pre-scan) only ever read small package-internal XML parts (*.rels,
-    # [Content_Types].xml, word/styles.xml) — never large binary media — so their
-    # memory footprint is bounded regardless of document size. The subsequent
-    # transform-and-write pass streams the archive entry-by-entry (read one part,
-    # transform if needed, write immediately, discard) instead of buffering every
-    # changed part in memory for the lifetime of the rewrite, so peak memory stays
-    # O(largest single part) rather than O(total archive size).
+    1. **Plan** -- read only ``*.rels``, ``[Content_Types].xml`` and
+       ``word/styles.xml`` to decide removals, orphans and style renames.
+       Never reads media, which is what keeps peak memory flat.
+    2. **Stream** -- one entry at a time through a ``PartEditor``, handed to
+       each stream-scope probe's ``apply``, written immediately and dropped.
+
+    ``actions`` collects a :class:`~marcut.docx_pkg.probes.base.ScrubAction`
+    per part changed or removed, for the inventory's before/after pairing.
+    ``registry`` defaults to the shared ``REGISTRY``.
+
+    The positional signature ``(path, settings)`` is part of the contract:
+    tests call it unbound as ``DocxMap._rewrite_docx_zip(None, path, settings)``.
+    """
+    from .probes.base import PartEditor, ScrubContext
+
+    registry = registry if registry is not None else _default_registry()
+    ctx = ScrubContext(settings=settings, actions=actions if actions is not None else [])
+    stream_probes = registry.stream_probes()
+
     temp_path = path + ".tmp_harden"
     any_change = False
     with zipfile.ZipFile(path, "r") as zin:
         items = zin.infolist()
         last_index = {item.filename: idx for idx, item in enumerate(items)}
-        removed_parts = set()
-        remove_custom_xml = settings.clean_custom_properties or settings.clean_custom_xml_parts
-        for item in items:
-            name = item.filename
-            if settings.clean_thumbnail and name.startswith("docProps/thumbnail"):
-                removed_parts.add(name)
-            if settings.clean_custom_properties and name == "docProps/custom.xml":
-                removed_parts.add(name)
-            if remove_custom_xml and name.startswith("customXml/"):
-                removed_parts.add(name)
-            if clean_comments_all and name.startswith("word/comments"):
-                removed_parts.add(name)
-            if settings.clean_ole_objects and name.startswith("word/embeddings/"):
-                removed_parts.add(name)
-            if settings.clean_activex and (name.startswith("word/activeX/") or name.startswith("word/controls/")):
-                removed_parts.add(name)
-            if settings.clean_embedded_fonts and name.startswith("word/fonts/"):
-                removed_parts.add(name)
-            if settings.clean_headers_footers and (name.startswith("word/header") or name.startswith("word/footer")):
-                removed_parts.add(name)
-            if settings.clean_document_versions and name.startswith("word/versions"):
-                removed_parts.add(name)
-            if settings.clean_ink_annotations and name.startswith("word/ink"):
-                removed_parts.add(name)
 
-        orphaned_parts = set()
-        if settings.clean_orphaned_parts:
-            referenced_parts = set()
-            for item in items:
-                name = item.filename
-                if not name.endswith(".rels"):
-                    continue
-                try:
-                    data = zin.read(name)
-                except Exception:
-                    continue
-                try:
-                    rel_root = _safe_fromstring(data)
-                except Exception:
-                    continue
-                for rel in list(rel_root):
-                    r_type = rel.get("Type") or ""
-                    target = rel.get("Target") or ""
-                    target_mode = rel.get("TargetMode") or ""
-                    if settings.clean_unknown_relationships and not r_type.startswith(STANDARD_REL_PREFIXES):
-                        continue
-                    if (settings.clean_custom_properties or settings.clean_custom_xml_parts) and "customXml" in r_type:
-                        continue
-                    if settings.clean_digital_signatures and "signature" in r_type:
-                        continue
-                    if settings.clean_printer_settings and "printerSettings" in r_type:
-                        continue
-                    if settings.clean_document_versions and "versions" in r_type:
-                        continue
-                    if settings.clean_ink_annotations and "ink" in r_type:
-                        continue
-                    if settings.clean_headers_footers and ("header" in r_type or "footer" in r_type):
-                        continue
-                    if settings.clean_activex and ("control" in r_type or "activeX" in r_type):
-                        continue
-                    if target_mode == "External" or not target:
-                        continue
-                    resolved = _resolve_target(name, target).lstrip("/")
-                    if resolved in removed_parts:
-                        continue
-                    referenced_parts.add(resolved)
-            for item in items:
-                name = item.filename
-                if name == "[Content_Types].xml" or name.endswith(".rels"):
-                    continue
-                if name in removed_parts:
-                    continue
-                if name not in referenced_parts:
-                    orphaned_parts.add(name)
-            removed_parts.update(orphaned_parts)
+        plan = None
+        for probe in stream_probes:
+            probe_plan = getattr(probe, "plan", None)
+            if probe_plan is None:
+                continue
+            produced = probe_plan(zin, items, settings)
+            if plan is None:
+                plan = produced
+            else:
+                plan.removed_parts.update(produced.removed_parts)
+                plan.orphaned_parts.update(produced.orphaned_parts)
+                plan.style_id_map.update(produced.style_id_map)
+                plan.style_name_map.update(produced.style_name_map)
+        if plan is None:
+            from .probes.base import RemovalPlan
 
-        if removed_parts:
+            plan = RemovalPlan()
+
+        if plan.removed_parts:
             any_change = True
-
-        # PRE-SCAN Styles to build ID mapping before general file processing
-        if settings.clean_style_names:
-            try:
-                for item in items:
-                    if item.filename == "word/styles.xml":
-                        data = zin.read(item.filename)
-                        root = _safe_fromstring(data)
-                        idx = 1
-                        for style in root.findall(".//w:style", namespaces=root.nsmap):
-                            if style.get(qn("w:customStyle")) == "1":
-                                old_id = style.get(qn("w:styleId"))
-                                if old_id:
-                                    style_id_map[old_id] = f"Style{idx}"
-                                idx += 1
-                        break
-            except Exception:
-                pass
 
         with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
             for idx, item in enumerate(items):
                 name = item.filename
-                if name in removed_parts:
-                    continue
                 if idx != last_index.get(name, idx):
                     # Earlier occurrence of a duplicate entry name; only the
                     # last occurrence is kept, so skip reading/writing this one.
                     continue
-
-                data = zin.read(name)
-
-                if name.endswith(".rels"):
-                    updated, changed = _scrub_rels(data, name, settings, removed_parts)
-                    if changed:
-                        any_change = True
-                    zout.writestr(item, updated if changed else data)
+                if name in plan.removed_parts:
                     continue
 
-                if name == "[Content_Types].xml":
-                    updated, changed = _update_content_types(data, removed_parts)
-                    if changed:
-                        any_change = True
-                    zout.writestr(item, updated if changed else data)
-                    continue
-
-                if settings.clean_image_exif and name.startswith("word/media/"):
-                    lower = name.lower()
-                    if lower.endswith((".jpg", ".jpeg")):
-                        updated, changed = _strip_jpeg_metadata(data)
-                        if changed:
-                            any_change = True
-                        zout.writestr(item, updated if changed else data)
+                editor = PartEditor(name, zin.read(name))
+                for probe in stream_probes:
+                    apply_fn = getattr(probe, "apply", None)
+                    if apply_fn is None:
                         continue
-                    if lower.endswith(".png"):
-                        updated, changed = _strip_png_metadata(data)
-                        if changed:
-                            any_change = True
-                        zout.writestr(item, updated if changed else data)
-                        continue
-
-                if settings.clean_embedded_fonts and name == "word/fontTable.xml":
-                    root = _safe_fromstring(data)
-                    changed = False
-                    for tag in ("embedRegular", "embedBold", "embedItalic", "embedBoldItalic"):
-                        for el in list(root.findall(f".//w:{tag}", namespaces=root.nsmap)):
-                            parent = el.getparent()
-                            if parent is not None:
-                                parent.remove(el)
-                                changed = True
-                    if changed:
-                        data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                    if apply_fn(editor, settings, plan, ctx):
                         any_change = True
-                    zout.writestr(item, data)
+                    if editor.removed:
+                        break
+                if editor.removed:
                     continue
-
-                if name == "word/styles.xml" and (settings.clean_style_names or settings.clean_language_settings):
-                    root = _safe_fromstring(data)
-                    changed = False
-                    if settings.clean_style_names:
-                        changed = _rename_custom_styles(root, style_id_map, style_name_map) or changed
-                    if settings.clean_language_settings:
-                        changed = _remove_lang_elements(root) or changed
-                    if changed:
-                        data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                        any_change = True
-                    zout.writestr(item, data)
-                    continue
-
-                if settings.clean_chart_labels and name.startswith("word/charts/") and name.endswith(".xml"):
-                    root = _safe_fromstring(data)
-                    if _clean_chart_labels(root):
-                        data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                        any_change = True
-                    zout.writestr(item, data)
-                    continue
-
-                if settings.clean_style_names and name.startswith("word/") and name.endswith(".xml") and name != "word/styles.xml":
-                    # Update references in all document parts
-                    try:
-                        root = _safe_fromstring(data)
-                        if _update_style_references(root, style_id_map):
-                            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                            any_change = True
-                            # Update data reference so subsequent lang/form cleaners use the new XML
-                    except Exception:
-                        pass
-
-                if settings.clean_language_settings and name.startswith("word/") and name.endswith(".xml"):
-                    try:
-                        root = _safe_fromstring(data)
-                        if _remove_lang_elements(root):
-                            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                            any_change = True
-                    except Exception:
-                        pass
-
-                if settings.clean_form_defaults and name.startswith("word/") and name.endswith(".xml"):
-                    try:
-                        root = _safe_fromstring(data)
-                        if _strip_form_defaults(root):
-                            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                            any_change = True
-                    except Exception:
-                        pass
-
-                if (settings.clean_nonstandard_xml or settings.clean_microsoft_extension_xml or settings.clean_alternate_content) and name.endswith(".xml"):
-                    try:
-                        root = _safe_fromstring(data)
-                        changed = False
-                        if settings.clean_alternate_content:
-                            changed = _strip_alternate_content(root) or changed
-                        if settings.clean_nonstandard_xml or settings.clean_microsoft_extension_xml:
-                            changed = _strip_nonstandard_elements(
-                                root,
-                                remove_unknown=settings.clean_nonstandard_xml,
-                                remove_ms=settings.clean_microsoft_extension_xml,
-                            ) or changed
-                        if changed:
-                            data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-                            any_change = True
-                    except Exception:
-                        pass
-
-                zout.writestr(item, data)
+                zout.writestr(item, editor.data)
 
     if not any_change:
         os.remove(temp_path)

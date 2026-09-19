@@ -1,0 +1,168 @@
+"""Parity invariants for the metadata probe registry.
+
+The registry exists so inspection and scrubbing cannot drift apart. These
+tests are the enforcement: if a setting loses its probe, a delegate names a
+method that no longer exists, or a glossary key goes stale, this suite fails
+rather than the inventory silently reporting "unchanged" forever.
+"""
+from __future__ import annotations
+
+from dataclasses import fields
+
+import pytest
+
+from marcut.docx_pkg.hardening import MetadataHardener
+from marcut.docx_pkg.probes import registry as reg
+from marcut.docx_pkg.probes.base import ProbeSpec, Scope, Severity, Category
+from marcut.docx_pkg.probes.registry import (
+    EXTERNAL_DELEGATES,
+    OBJECT_GRAPH_DELEGATES,
+    REGISTRY,
+    ProbeRegistry,
+    assert_parity,
+)
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+from marcut.docx_pkg.zip_postprocess import LEGACY_ZIP_SETTINGS, LegacyZipProbe
+from marcut.report_html import _FIELD_GLOSSARY
+
+SETTING_FIELDS = tuple(f.name for f in fields(MetadataCleaningSettings))
+
+
+class TestParity:
+    def test_assert_parity_passes(self):
+        assert_parity()
+
+    def test_every_setting_is_claimed(self):
+        claimed = REGISTRY.settings_claimed()
+        assert set(SETTING_FIELDS) - claimed == set()
+
+    def test_every_claimed_setting_is_a_real_field(self):
+        assert REGISTRY.settings_claimed() <= set(SETTING_FIELDS)
+
+    def test_probe_ids_are_unique(self):
+        ids = [probe.spec.id for probe in REGISTRY]
+        assert len(ids) == len(set(ids))
+
+    def test_glossary_keys_exist(self):
+        for probe in REGISTRY:
+            key = probe.spec.glossary_key
+            if key is not None:
+                assert key in _FIELD_GLOSSARY, f"{probe.spec.id} -> {key}"
+
+    def test_object_graph_delegates_name_real_methods(self):
+        for probe_id, method in OBJECT_GRAPH_DELEGATES.items():
+            assert probe_id in REGISTRY, probe_id
+            assert hasattr(MetadataHardener, method), f"{probe_id} -> {method}"
+
+    def test_external_delegates_are_importable_callables(self):
+        for probe_id, dotted in EXTERNAL_DELEGATES.items():
+            assert probe_id in REGISTRY, probe_id
+            assert callable(reg._import_dotted(dotted)), dotted
+
+    def test_no_stale_delegates(self):
+        ids = {probe.spec.id for probe in REGISTRY}
+        assert (set(OBJECT_GRAPH_DELEGATES) | set(EXTERNAL_DELEGATES)) <= ids
+
+    def test_settings_count_matches_the_71_shipped_fields(self):
+        assert len(SETTING_FIELDS) == 71
+
+
+class TestParityFailsLoudly:
+    """The invariants must actually fail when violated, not silently pass."""
+
+    def _probe(self, probe_id: str, settings, scope=Scope.OBJECT_GRAPH, glossary=None):
+        from marcut.docx_pkg.probes.base import FunctionProbe
+
+        return FunctionProbe(
+            ProbeSpec(
+                id=probe_id,
+                surface="test",
+                category=Category.CONTAINER,
+                default_severity=Severity.INFO,
+                settings=tuple(settings),
+                scope=scope,
+                glossary_key=glossary,
+            ),
+            lambda pkg, ctx: [],
+        )
+
+    def test_unclaimed_setting_fails(self):
+        partial = ProbeRegistry([self._probe("t.one", ("clean_author",))])
+        with pytest.raises(AssertionError, match="settings with no probe"):
+            assert_parity(partial)
+
+    def test_unknown_setting_name_fails(self):
+        partial = ProbeRegistry([self._probe("t.one", ("clean_nonexistent",))])
+        with pytest.raises(AssertionError, match="not MetadataCleaningSettings fields"):
+            assert_parity(partial)
+
+    def test_duplicate_id_is_rejected_at_registration(self):
+        registry = ProbeRegistry([self._probe("t.dupe", ())])
+        with pytest.raises(ValueError, match="duplicate probe id"):
+            registry.register(self._probe("t.dupe", ()))
+
+    def test_bad_glossary_key_fails(self):
+        probes = [self._probe(f"t.{name}", (name,)) for name in SETTING_FIELDS]
+        probes.append(self._probe("t.bad_glossary", (), glossary="No Such Glossary Key"))
+        registry = ProbeRegistry(probes)
+        # Give every setting-bearing probe a delegate so only the glossary fails.
+        original = dict(OBJECT_GRAPH_DELEGATES)
+        try:
+            OBJECT_GRAPH_DELEGATES.update({f"t.{name}": "scrub_metadata" for name in SETTING_FIELDS})
+            with pytest.raises(AssertionError, match="glossary keys missing"):
+                assert_parity(registry)
+        finally:
+            OBJECT_GRAPH_DELEGATES.clear()
+            OBJECT_GRAPH_DELEGATES.update(original)
+
+    def test_probe_without_scrub_or_delegate_fails(self):
+        probes = [self._probe(f"t.{name}", (name,)) for name in SETTING_FIELDS]
+        registry = ProbeRegistry(probes)
+        with pytest.raises(AssertionError, match="no scrub code, no delegate"):
+            assert_parity(registry)
+
+
+class TestLookups:
+    def test_by_setting(self):
+        probes = REGISTRY.by_setting("clean_author")
+        assert [p.spec.id for p in probes] == ["docprops.core.creator"]
+
+    def test_by_setting_includes_the_legacy_probe(self):
+        ids = {p.spec.id for p in REGISTRY.by_setting("clean_image_exif")}
+        assert {"media.image_metadata", LegacyZipProbe.id} <= ids
+
+    def test_by_scope(self):
+        assert all(
+            p.spec.scope is Scope.OBJECT_GRAPH
+            for p in REGISTRY.by_scope(Scope.OBJECT_GRAPH)
+        )
+        assert REGISTRY.by_scope(Scope.ZIP_STREAM)
+
+    def test_stream_probes_contains_the_legacy_probe(self):
+        assert LegacyZipProbe.id in {p.spec.id for p in REGISTRY.stream_probes()}
+
+    def test_inspectable_excludes_the_legacy_probe(self):
+        assert LegacyZipProbe.id not in {p.spec.id for p in REGISTRY.inspectable()}
+
+    def test_get_and_contains(self):
+        assert REGISTRY.get("docprops.core.creator") is not None
+        assert "docprops.core.creator" in REGISTRY
+        assert REGISTRY.get("nope") is None
+
+
+class TestLegacyProbeShrinkage:
+    def test_legacy_settings_are_all_real_fields(self):
+        assert set(LEGACY_ZIP_SETTINGS) <= set(SETTING_FIELDS)
+
+    def test_legacy_probe_is_the_only_transitional_wrapper(self):
+        wrappers = [p.spec.id for p in REGISTRY if p.spec.id.startswith("legacy.")]
+        assert wrappers == [LegacyZipProbe.id]
+
+    def test_object_graph_delegates_are_documented_as_transitional(self):
+        # A guard against the map silently growing: every entry must point at a
+        # probe that has no apply/plan of its own yet.
+        for probe_id in OBJECT_GRAPH_DELEGATES:
+            probe = REGISTRY.get(probe_id)
+            assert not hasattr(probe, "apply"), (
+                f"{probe_id} now has its own apply(); remove its delegate entry"
+            )

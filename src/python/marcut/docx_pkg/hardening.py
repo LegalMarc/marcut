@@ -33,6 +33,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from .probes.base import Action, ScrubAction
 from .settings import MetadataCleaningSettings
 
 
@@ -46,6 +47,21 @@ class MetadataHardener:
         self.doc = doc
         self.warnings = warnings
         self._iter_part_elements = iter_part_elements
+        # Scrub work actually performed, in order. The inventory builder pairs
+        # these with before/after observations to decide each observation's
+        # ``action``; nothing in the scrub path branches on this list, so
+        # appending to it cannot change behavior.
+        self.actions: List[ScrubAction] = []
+
+    def _record(
+        self,
+        probe_id: str,
+        action: Action,
+        part: Optional[str] = None,
+        detail: str = "",
+    ) -> None:
+        """Record one unit of scrub work for the inventory (see ``probes.base``)."""
+        self.actions.append(ScrubAction(probe_id, action, part, detail))
 
     def _append_warning(self, code: str, message: str, details: Optional[str] = None) -> None:
         warning: Dict[str, Any] = {"code": code, "message": message}
@@ -607,8 +623,22 @@ class MetadataHardener:
                         elem.text = "1"
 
                 core_part._blob = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-        except Exception as e:
-            print(f"[MARCUT] Warning: core.xml cleaning failed: {e}")
+                self._record(
+                    "docprops.core", Action.REMOVED, "docProps/core.xml",
+                    "core properties scrubbed per settings",
+                )
+        except Exception as exc:
+            # F16: this used to print to stdout, where the packaged app never
+            # sees it (PythonKitBridge does not capture Python's stderr/stdout).
+            # It is now a structured warning like every other failure here.
+            self._append_warning(
+                "CORE_PROPS_CLEAN_FAILED",
+                "Core document properties (docProps/core.xml) could not be cleaned.",
+                str(exc),
+            )
+            self._record(
+                "docprops.core", Action.FAILED, "docProps/core.xml", str(exc)
+            )
 
         # 1. Disable Spell Check/Grammar
         if settings.clean_spell_grammar_state:
@@ -630,6 +660,7 @@ class MetadataHardener:
                     proof_state.set(qn('w:spelling'), 'clean')
                     proof_state.set(qn('w:grammar'), 'clean')
                     doc_settings.append(proof_state)
+                self._record("settings.proof_state", Action.REPLACED, "word/settings.xml")
             except Exception as exc:
                 self._append_warning(
                     "SPELL_GRAMMAR_CLEAN_FAILED",
@@ -806,10 +837,20 @@ class MetadataHardener:
 
                         # Write back the modified XML
                         app_part._blob = etree.tostring(app_xml, encoding='UTF-8', xml_declaration=True)
+                        self._record(
+                            "docprops.app", Action.REMOVED, "docProps/app.xml",
+                            "extended properties scrubbed per settings",
+                        )
                         break
-        except Exception as e:
-            # Log but don't fail - app.xml cleaning is best-effort
-            print(f"[MARCUT] Warning: app.xml cleaning failed: {e}")
+        except Exception as exc:
+            # F16: was a stdout print; app.xml cleaning stays best-effort but the
+            # failure is now visible in the report's warnings like the rest.
+            self._append_warning(
+                "APP_PROPS_CLEAN_FAILED",
+                "Extended document properties (docProps/app.xml) could not be cleaned.",
+                str(exc),
+            )
+            self._record("docprops.app", Action.FAILED, "docProps/app.xml", str(exc))
 
         # 4. Clean document settings (GUID, docVars, language, forms)
         try:
@@ -819,23 +860,28 @@ class MetadataHardener:
                     parent = el.getparent()
                     if parent is not None:
                         parent.remove(el)
+                        self._record("settings.doc_id", Action.REMOVED, "word/settings.xml")
             if settings.clean_document_variables:
                 doc_vars = doc_settings.find(qn('w:docVars'))
                 if doc_vars is not None:
                     doc_settings.remove(doc_vars)
+                    self._record("settings.doc_vars", Action.REMOVED, "word/settings.xml")
             if settings.clean_fast_save_data:
                 for tag in (qn('w:savePreviewPicture'), qn('w:saveThroughXslt')):
                     el = doc_settings.find(tag)
                     if el is not None:
                         doc_settings.remove(el)
+                        self._record("settings.fast_save", Action.REMOVED, "word/settings.xml")
             if settings.clean_mail_merge:
                 mail_merge = doc_settings.find(qn('w:mailMerge'))
                 if mail_merge is not None:
                     doc_settings.remove(mail_merge)
+                    self._record("settings.mail_merge", Action.REMOVED, "word/settings.xml")
             if settings.clean_rsids:
                 rsids = doc_settings.find(qn('w:rsids'))
                 if rsids is not None:
                     doc_settings.remove(rsids)
+                    self._record("settings.rsids", Action.REMOVED, "word/settings.xml")
         except Exception as exc:
             self._append_warning(
                 "DOC_SETTINGS_CLEAN_FAILED",
@@ -856,6 +902,7 @@ class MetadataHardener:
         if settings.clean_data_bindings:
             try:
                 self._remove_data_bindings()
+                self._record("story.data_bindings", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "DATA_BINDINGS_CLEAN_FAILED",
@@ -866,6 +913,7 @@ class MetadataHardener:
         if settings.clean_hidden_text:
             try:
                 self._remove_hidden_text()
+                self._record("story.hidden_text", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "HIDDEN_TEXT_CLEAN_FAILED",
@@ -876,6 +924,7 @@ class MetadataHardener:
         if settings.clean_invisible_objects:
             try:
                 self._remove_invisible_objects()
+                self._record("story.invisible_objects", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "INVISIBLE_OBJECTS_CLEAN_FAILED",
@@ -886,6 +935,7 @@ class MetadataHardener:
         if settings.clean_ink_annotations:
             try:
                 self._remove_ink_annotations()
+                self._record("story.ink_elements", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "INK_ANNOTATIONS_CLEAN_FAILED",
@@ -896,6 +946,7 @@ class MetadataHardener:
         if settings.clean_watermarks:
             try:
                 self._remove_watermarks()
+                self._record("story.watermarks", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "WATERMARK_CLEAN_FAILED",
@@ -906,6 +957,7 @@ class MetadataHardener:
         if settings.clean_headers_footers:
             try:
                 self._remove_headers_footers()
+                self._record("container.headers_footers", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "HEADERS_FOOTERS_CLEAN_FAILED",

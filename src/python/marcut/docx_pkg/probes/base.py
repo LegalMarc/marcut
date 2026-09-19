@@ -1,0 +1,262 @@
+"""Probe protocol and the shared vocabulary every probe speaks.
+
+A *probe* owns one metadata surface for both directions: ``inspect`` says
+what is there, ``plan``/``apply`` (or a delegate on ``MetadataHardener``)
+says what to do about it. One probe per surface is what makes the inventory
+and the scrub impossible to drift apart -- the parity test in
+``tests/test_probe_registry.py`` enforces that every setting has a probe and
+every probe with a setting has scrub code.
+
+The enums a probe uses (``Category``, ``Severity``, ``Action``, ``Scope``,
+``LocatorKind``) are re-exported from :mod:`marcut.inventory_schema` rather
+than redefined, so a probe and the JSON contract can never disagree about
+what a severity is.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Protocol, Sequence, Tuple
+
+from ...inventory_schema import (  # noqa: F401  (re-exported vocabulary)
+    Action,
+    Category,
+    LocatorKind,
+    Scope,
+    Severity,
+)
+from ..settings import MetadataCleaningSettings
+
+__all__ = [
+    "Action",
+    "Category",
+    "InspectContext",
+    "LocatorKind",
+    "PartEditor",
+    "Probe",
+    "ProbeFinding",
+    "ProbeSpec",
+    "RemovalPlan",
+    "Scope",
+    "ScrubAction",
+    "ScrubContext",
+    "Severity",
+]
+
+#: Default cap on per-finding samples; the inventory builder may lower it.
+DEFAULT_MAX_SAMPLES = 20
+
+
+@dataclass(frozen=True)
+class ProbeSpec:
+    """Static description of one metadata surface.
+
+    ``settings`` names the ``MetadataCleaningSettings`` fields that govern
+    this surface (empty for a report-only probe). ``scope`` says where the
+    scrub happens, which decides whether the registry expects an ``apply``
+    implementation or an entry in ``OBJECT_GRAPH_DELEGATES``.
+    """
+
+    id: str
+    surface: str
+    category: Category
+    default_severity: Severity
+    settings: Tuple[str, ...] = ()
+    scope: Scope = Scope.REPORT_ONLY
+    glossary_key: Optional[str] = None
+    parts: Tuple[str, ...] = ()
+    scanned_by_redaction: bool = False
+    explanation: str = ""
+
+    @property
+    def setting(self) -> Optional[str]:
+        """The single governing setting, when there is exactly one."""
+        return self.settings[0] if len(self.settings) == 1 else None
+
+
+@dataclass
+class ProbeFinding:
+    """One thing a probe saw. The inventory builder turns these into ``Observation``s."""
+
+    part: Optional[str] = None
+    locator_kind: LocatorKind = LocatorKind.ZIP_ENTRY
+    locator_value: str = ""
+    before: Any = None
+    count: Optional[int] = None
+    samples: List[Any] = field(default_factory=list)
+    severity: Optional[Severity] = None
+    category: Optional[Category] = None
+    evidence: List[str] = field(default_factory=list)
+    explanation: Optional[str] = None
+    identity_values: List[Tuple[str, str]] = field(default_factory=list)
+    timeline_values: List[Tuple[str, str]] = field(default_factory=list)
+    location_values: List[str] = field(default_factory=list)
+
+    def key(self, probe_id: str) -> Tuple[str, str, str]:
+        """Identity used to pair a before-finding with its after-finding."""
+        return (probe_id, self.part or "", self.locator_value)
+
+
+@dataclass
+class ScrubAction:
+    """A record of scrub work actually performed, appended by hardener/probes."""
+
+    probe_id: str
+    action: Action
+    part: Optional[str] = None
+    detail: str = ""
+    locator_value: str = ""
+
+    def key(self) -> Tuple[str, str, str]:
+        return (self.probe_id, self.part or "", self.locator_value)
+
+
+@dataclass
+class InspectContext:
+    """Everything a probe's ``inspect`` may need beyond the package itself."""
+
+    settings: MetadataCleaningSettings
+    warnings: List[Dict[str, Any]] = field(default_factory=list)
+    max_samples: int = DEFAULT_MAX_SAMPLES
+    max_string_chars: int = 20_000
+
+    def warn(self, code: str, message: str, details: str = "") -> None:
+        warning: Dict[str, Any] = {"code": code, "message": message}
+        if details:
+            warning["details"] = details
+        self.warnings.append(warning)
+
+    def bounded(self, value: Any) -> Any:
+        """Truncate a string value to the report string budget."""
+        if isinstance(value, str) and self.max_string_chars and len(value) > self.max_string_chars:
+            return value[: self.max_string_chars]
+        return value
+
+    def sample(self, values: Sequence[Any]) -> List[Any]:
+        return [self.bounded(v) for v in list(values)[: self.max_samples]]
+
+
+@dataclass
+class ScrubContext:
+    """State shared across one ``rewrite_docx_zip`` pass."""
+
+    settings: MetadataCleaningSettings
+    actions: List[ScrubAction] = field(default_factory=list)
+    warnings: List[Dict[str, Any]] = field(default_factory=list)
+    state: Dict[str, Any] = field(default_factory=dict)
+
+    def record(
+        self,
+        probe_id: str,
+        action: Action,
+        part: Optional[str] = None,
+        detail: str = "",
+        locator_value: str = "",
+    ) -> None:
+        self.actions.append(ScrubAction(probe_id, action, part, detail, locator_value))
+
+
+@dataclass
+class RemovalPlan:
+    """What the plan phase decided before a single part was streamed.
+
+    The plan phase must read only small package-internal XML (``*.rels``,
+    ``[Content_Types].xml``, ``word/styles.xml``); never media. That bound is
+    what keeps ``tests/test_large_docx_performance.py``'s peak-RSS assertion
+    true.
+    """
+
+    removed_parts: set = field(default_factory=set)
+    orphaned_parts: set = field(default_factory=set)
+    style_id_map: Dict[str, str] = field(default_factory=dict)
+    style_name_map: Dict[str, str] = field(default_factory=dict)
+    notes: List[str] = field(default_factory=list)
+
+    @property
+    def any_removal(self) -> bool:
+        return bool(self.removed_parts)
+
+
+class PartEditor:
+    """One ZIP entry in flight during the stream phase.
+
+    Holds the entry's bytes and lets successive probes transform them. Bytes
+    in, bytes out: the editor deliberately does *not* impose a parse-once /
+    serialize-once discipline on the legacy chain, because that chain's exact
+    sequence of parse/serialize steps is what the committed golden snapshots
+    pin. Probes that want a parsed tree call :meth:`parse`, which reparses
+    the current bytes.
+    """
+
+    __slots__ = ("name", "_data", "changed", "removed")
+
+    def __init__(self, name: str, data: bytes):
+        self.name = name
+        self._data = data
+        self.changed = False
+        self.removed = False
+
+    @property
+    def data(self) -> bytes:
+        return self._data
+
+    @data.setter
+    def data(self, value: bytes) -> None:
+        if value != self._data:
+            self.changed = True
+        self._data = value
+
+    def parse(self):
+        """Parse the current bytes as XML, or return ``None`` if they are not XML."""
+        from ..xml_utils import _safe_fromstring
+
+        try:
+            return _safe_fromstring(self._data)
+        except Exception:
+            return None
+
+    def drop(self) -> None:
+        """Mark this entry as not to be written to the output package."""
+        self.removed = True
+        self.changed = True
+
+
+class Probe(Protocol):
+    """The interface the registry dispatches on.
+
+    ``inspect`` is mandatory. ``plan`` and ``apply`` are optional: a probe
+    whose scrub lives on ``MetadataHardener`` declares that through
+    ``registry.OBJECT_GRAPH_DELEGATES`` instead.
+    """
+
+    spec: ProbeSpec
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        ...
+
+
+InspectFn = Callable[[Any, InspectContext], List[ProbeFinding]]
+
+
+class FunctionProbe:
+    """A probe whose ``inspect`` is a plain function. The common case."""
+
+    __slots__ = ("spec", "_inspect")
+
+    def __init__(self, spec: ProbeSpec, inspect_fn: InspectFn):
+        self.spec = spec
+        self._inspect = inspect_fn
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<FunctionProbe {self.spec.id}>"
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        try:
+            return list(self._inspect(pkg, ctx))
+        except Exception as exc:
+            ctx.warn(
+                "PROBE_INSPECT_FAILED",
+                f"Metadata probe '{self.spec.id}' could not inspect this document.",
+                str(exc),
+            )
+            return []
