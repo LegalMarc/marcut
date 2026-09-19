@@ -21,7 +21,7 @@ from marcut.docx_pkg.inventory import (
     inventory_enabled,
 )
 from marcut.docx_pkg.probes.base import Action as ProbeAction
-from marcut.docx_pkg.probes.base import ProbeFinding
+from marcut.docx_pkg.probes.base import ProbeFinding, ScrubAction
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.inventory_schema import (
     Action,
@@ -616,6 +616,41 @@ class TestCheapSizeEstimate:
 
         codes = [w["code"] for w in inventory.warnings]
         assert "INVENTORY_OVER_BUDGET" in codes
+
+
+class TestUnmatchedScrubActionWarning:
+    def test_fabricated_action_with_unknown_probe_id_warns(self, kitchen_sink):
+        """F2/N4(c): a ScrubAction recorded under a probe id no registry
+        spec claims (typo, retired probe, made-up coarse id) must be
+        surfaced with SCRUB_ACTION_UNMATCHED -- it would otherwise vanish
+        silently, since nothing in ``_build_observations`` would ever
+        pair it with an observation.
+        """
+        fabricated = ScrubAction(
+            "totally.made.up.probe.id", ProbeAction.FAILED, "word/document.xml", "boom",
+        )
+        inventory = build_inventory(
+            kitchen_sink, kitchen_sink, MetadataCleaningSettings(), mode="scrub",
+            actions=[fabricated],
+        )
+        codes = [w["code"] for w in inventory.warnings]
+        assert "SCRUB_ACTION_UNMATCHED" in codes
+        details = [w["details"] for w in inventory.warnings if w["code"] == "SCRUB_ACTION_UNMATCHED"]
+        assert any("totally.made.up.probe.id" in d for d in details)
+
+    def test_real_probe_id_and_its_dotted_prefixes_do_not_warn(self, kitchen_sink):
+        real = ScrubAction("docprops.core", ProbeAction.FAILED, "docProps/core.xml", "boom")
+        inventory = build_inventory(
+            kitchen_sink, kitchen_sink, MetadataCleaningSettings(), mode="scrub",
+            actions=[real],
+        )
+        codes = [w["code"] for w in inventory.warnings]
+        assert "SCRUB_ACTION_UNMATCHED" not in codes
+
+    def test_no_actions_means_no_warning(self, kitchen_sink):
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        codes = [w["code"] for w in inventory.warnings]
+        assert "SCRUB_ACTION_UNMATCHED" not in codes
 
 
 class TestOversizedXmlParts:

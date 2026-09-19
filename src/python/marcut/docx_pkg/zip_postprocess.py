@@ -649,6 +649,78 @@ LEGACY_ZIP_SETTINGS: Tuple[str, ...] = (
 )
 
 
+def _legacy_setting_attribution(
+    name: str, plan: "RemovalPlan", settings: MetadataCleaningSettings
+) -> List[str]:
+    """N4(b): best-effort mapping from a ZIP entry ``LegacyZipProbe``
+    changed or removed to the specific ``MetadataCleaningSettings`` field(s)
+    whose condition explains it, mirroring the same name/content checks
+    ``_plan_removals``/``_transform_entry`` use. Not exhaustive -- a
+    transform this cannot attribute still records only under the
+    transitional ``legacy.zip_rewrite`` id, same as before this function
+    existed; this only ever adds more specific records alongside it.
+    """
+    hits: List[str] = []
+    lname = name.lower()
+    if settings.clean_thumbnail and lname.startswith("docprops/thumbnail"):
+        hits.append("clean_thumbnail")
+    if settings.clean_custom_properties and lname == "docprops/custom.xml":
+        hits.append("clean_custom_properties")
+    if lname.startswith("customxml/"):
+        if settings.clean_custom_xml_parts:
+            hits.append("clean_custom_xml_parts")
+        if settings.clean_custom_properties:
+            hits.append("clean_custom_properties")
+    if (
+        settings.clean_review_comments_visible
+        and settings.clean_review_comments_hidden
+        and lname.startswith("word/comments")
+    ):
+        hits.append("clean_review_comments_visible")
+        hits.append("clean_review_comments_hidden")
+    if settings.clean_ole_objects and lname.startswith("word/embeddings/"):
+        hits.append("clean_ole_objects")
+    if settings.clean_activex and (lname.startswith("word/activex/") or lname.startswith("word/controls/")):
+        hits.append("clean_activex")
+    if settings.clean_embedded_fonts and lname.startswith("word/fonts/"):
+        hits.append("clean_embedded_fonts")
+    if settings.clean_headers_footers and (lname.startswith("word/header") or lname.startswith("word/footer")):
+        hits.append("clean_headers_footers")
+    if settings.clean_document_versions and lname.startswith("word/versions"):
+        hits.append("clean_document_versions")
+    if settings.clean_ink_annotations and lname.startswith("word/ink"):
+        hits.append("clean_ink_annotations")
+    if settings.clean_orphaned_parts and name in plan.orphaned_parts:
+        hits.append("clean_orphaned_parts")
+    if settings.clean_style_names and name == "word/styles.xml":
+        hits.append("clean_style_names")
+    if settings.clean_image_exif and lname.startswith("word/media/"):
+        hits.append("clean_image_exif")
+    if settings.clean_chart_labels and "chart" in lname:
+        hits.append("clean_chart_labels")
+    if settings.clean_external_links and name.endswith(".rels"):
+        hits.append("clean_external_links")
+    return hits
+
+
+def _legacy_spec_ids_for_settings(setting_names: List[str]) -> List[str]:
+    """Setting names -> the owning probe spec id(s), from ``REGISTRY.by_setting``
+    (never hardcoded, so this cannot drift as settings move between probes).
+    Excludes ``LegacyZipProbe`` itself (recording under its own id twice is
+    pointless) -- and, once a setting's real probe exists, that probe's own
+    ``apply`` records the accurate action anyway; this only helps for the
+    settings still solely owned by ``LegacyZipProbe``.
+    """
+    registry = _default_registry()
+    seen: List[str] = []
+    for setting in setting_names:
+        for probe in registry.by_setting(setting):
+            if probe.spec.id == LegacyZipProbe.id or probe.spec.id in seen:
+                continue
+            seen.append(probe.spec.id)
+    return seen
+
+
 class LegacyZipProbe:
     """The pre-registry ZIP pass, wrapped as one probe.
 
@@ -689,15 +761,21 @@ class LegacyZipProbe:
     def apply(self, editor, settings: MetadataCleaningSettings, plan, ctx) -> bool:
         from .probes.base import Action
 
+        # N4(b): also record under the spec id(s) of the setting(s) that
+        # actually explain this part's removal/transform, so the inventory's
+        # before/after pairing (which matches on a probe's own id and its
+        # dotted prefixes) can reach these observations -- ``legacy.zip_rewrite``
+        # prefixes no real spec id, so it alone was never enough.
+        spec_ids = _legacy_spec_ids_for_settings(
+            _legacy_setting_attribution(editor.name, plan, settings)
+        )
+
         if editor.name in plan.removed_parts:
             editor.drop()
-            ctx.record(
-                self.id,
-                Action.REMOVED,
-                part=editor.name,
-                detail="orphaned part" if editor.name in plan.orphaned_parts else "removed by settings",
-                locator_value=editor.name,
-            )
+            detail = "orphaned part" if editor.name in plan.orphaned_parts else "removed by settings"
+            ctx.record(self.id, Action.REMOVED, part=editor.name, detail=detail, locator_value=editor.name)
+            for spec_id in spec_ids:
+                ctx.record(spec_id, Action.REMOVED, part=editor.name, detail=detail, locator_value=editor.name)
             return True
         data, changed = _transform_entry(editor.name, editor.data, settings, plan)
         if changed:
@@ -710,6 +788,11 @@ class LegacyZipProbe:
                 detail="raw-ZIP transform",
                 locator_value=editor.name,
             )
+            for spec_id in spec_ids:
+                ctx.record(
+                    spec_id, Action.REPLACED, part=editor.name,
+                    detail="raw-ZIP transform", locator_value=editor.name,
+                )
         return changed
 
 

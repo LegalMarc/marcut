@@ -653,6 +653,7 @@ def build_inventory(
     action_index: Dict[str, List[ScrubAction]] = {}
     for action in actions or ():
         action_index.setdefault(action.probe_id, []).append(action)
+    _warn_unmatched_scrub_actions(actions or (), registry, warn)
 
     def actions_for_spec(spec_id: str) -> List[ScrubAction]:
         """Every recorded action whose probe id matches ``spec_id``.
@@ -824,6 +825,36 @@ def _default_evidence(finding: ProbeFinding) -> List[str]:
     if finding.count:
         evidence.append(f"count={finding.count}")
     return evidence
+
+
+def _warn_unmatched_scrub_actions(
+    actions: Iterable[ScrubAction], registry: ProbeRegistry, warn
+) -> None:
+    """F2/N4(c): a recorded ``ScrubAction`` is consumable only if its
+    ``probe_id`` is a real registry spec id, or a dotted prefix of one --
+    the same test ``actions_for_spec`` (above) uses to pair an action with
+    an observation. An action recorded under anything else (a typo, a
+    probe id that was renamed or retired, a made-up coarse id) silently
+    vanishes: it never reaches any observation's action/evidence. Warn
+    once, naming every such probe id, instead of leaving that failure mode
+    invisible.
+    """
+    spec_ids = {spec.id for spec in registry.specs}
+    unmatched = set()
+    for action in actions:
+        probe_id = action.probe_id
+        if probe_id in spec_ids:
+            continue
+        if any(spec_id.startswith(probe_id + ".") for spec_id in spec_ids):
+            continue
+        unmatched.add(probe_id)
+    if unmatched:
+        warn(
+            "SCRUB_ACTION_UNMATCHED",
+            "One or more recorded scrub actions matched no probe in the registry "
+            "and could not be attached to any observation.",
+            ", ".join(sorted(unmatched)),
+        )
 
 
 def _disambiguated_keys(

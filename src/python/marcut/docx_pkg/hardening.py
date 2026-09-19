@@ -63,6 +63,33 @@ class MetadataHardener:
         """Record one unit of scrub work for the inventory (see ``probes.base``)."""
         self.actions.append(ScrubAction(probe_id, action, part, detail))
 
+    def _record_setting_failure(
+        self, *setting_names: str, part: Optional[str] = None, detail: str = ""
+    ) -> None:
+        """F2/N4: record a ``ScrubAction`` ``FAILED`` for every probe spec
+        that claims one of ``setting_names``, so an except-block whose try
+        covered several settings/surfaces reaches every observation it
+        could have affected -- not a coarse part-level id no spec claims,
+        which the inventory's dotted-prefix matching (``_build_observations``
+        -> ``actions_for_spec``) would never pick up. Looked up from the
+        live registry rather than hardcoded, so this cannot drift from
+        ``probes/registry.py`` as settings move between probes.
+        """
+        from .probes.registry import REGISTRY
+
+        seen: set = set()
+        for setting in setting_names:
+            for probe in REGISTRY.by_setting(setting):
+                probe_id = probe.spec.id
+                # ``legacy.zip_rewrite`` runs in a separate phase (the ZIP
+                # stream, not the object graph this class operates on) --
+                # attributing an in-memory hardening exception to it would
+                # misdirect a reader toward the wrong code path.
+                if probe_id in seen or probe_id.startswith("legacy."):
+                    continue
+                seen.add(probe_id)
+                self._record(probe_id, Action.FAILED, part, detail)
+
     def _append_warning(self, code: str, message: str, details: Optional[str] = None) -> None:
         warning: Dict[str, Any] = {"code": code, "message": message}
         if details:
@@ -451,6 +478,7 @@ class MetadataHardener:
                     "Hyperlink hardening could not be completed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hyperlink_urls", detail=str(exc))
 
         # 2. Hardening Pass (RSID, Objects, Images)
         # We need to traverse Body, Headers, Footers, Footnotes, Endnotes
@@ -674,6 +702,9 @@ class MetadataHardener:
                     "Spell/grammar state cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure(
+                    "clean_spell_grammar_state", part="word/settings.xml", detail=str(exc),
+                )
 
         # 2. Remove Comments and Custom Properties parts via Relationships
         try:
@@ -715,6 +746,11 @@ class MetadataHardener:
                 "RELATIONSHIP_CLEAN_FAILED",
                 "Relationship cleanup failed for one or more metadata parts.",
                 str(exc),
+            )
+            self._record_setting_failure(
+                "clean_review_comments_visible", "clean_review_comments_hidden",
+                "clean_custom_properties", "clean_glossary", "clean_vba_macros",
+                "clean_digital_signatures", detail=str(exc),
             )
 
         try:
@@ -759,6 +795,9 @@ class MetadataHardener:
                 "COMMENT_MARKER_CLEAN_FAILED",
                 "Comment marker cleanup failed.",
                 str(exc),
+            )
+            self._record_setting_failure(
+                "clean_review_comments_visible", "clean_review_comments_hidden", detail=str(exc),
             )
 
         # 3. Clean app.xml properties (Company, Manager, Application, etc.)
@@ -895,6 +934,10 @@ class MetadataHardener:
                 "Document settings cleanup failed.",
                 str(exc),
             )
+            self._record_setting_failure(
+                "clean_document_guid", "clean_document_variables", "clean_fast_save_data",
+                "clean_mail_merge", "clean_rsids", part="word/settings.xml", detail=str(exc),
+            )
 
         if settings.clean_mail_merge:
             try:
@@ -905,6 +948,7 @@ class MetadataHardener:
                     "Mail merge field cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_mail_merge", detail=str(exc))
 
         if settings.clean_data_bindings:
             try:
@@ -916,6 +960,7 @@ class MetadataHardener:
                     "Data binding cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_data_bindings", detail=str(exc))
 
         if settings.clean_hidden_text:
             try:
@@ -927,6 +972,7 @@ class MetadataHardener:
                     "Hidden text cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hidden_text", detail=str(exc))
 
         if settings.clean_invisible_objects:
             try:
@@ -938,6 +984,7 @@ class MetadataHardener:
                     "Invisible object cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_invisible_objects", detail=str(exc))
 
         if settings.clean_ink_annotations:
             try:
@@ -949,6 +996,7 @@ class MetadataHardener:
                     "Ink annotation cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_ink_annotations", detail=str(exc))
 
         if settings.clean_watermarks:
             try:
@@ -960,6 +1008,7 @@ class MetadataHardener:
                     "Watermark cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_watermarks", detail=str(exc))
 
         if settings.clean_headers_footers:
             try:
@@ -971,6 +1020,7 @@ class MetadataHardener:
                     "Header/footer cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_headers_footers", detail=str(exc))
 
         if settings.clean_alt_text:
             try:
@@ -987,6 +1037,7 @@ class MetadataHardener:
                     "Alt-text cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_alt_text", detail=str(exc))
 
         if settings.clean_language_settings:
             try:
@@ -1001,6 +1052,7 @@ class MetadataHardener:
                     "Language settings cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_language_settings", detail=str(exc))
 
         if settings.clean_form_defaults:
             try:
@@ -1016,6 +1068,7 @@ class MetadataHardener:
                     "Form-default cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_form_defaults", detail=str(exc))
 
         if settings.clean_hyperlink_urls:
             try:
@@ -1026,6 +1079,7 @@ class MetadataHardener:
                     "Hyperlink unlinking failed during metadata cleanup.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hyperlink_urls", detail=str(exc))
 
         # Store settings for potential later use
         self._metadata_settings = settings

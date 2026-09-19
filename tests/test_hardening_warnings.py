@@ -30,6 +30,15 @@ class _ExplodingRels:
         raise RuntimeError("simulated docProps failure")
 
 
+class _ExplodingItemsRels:
+    """A relationship collection that fails on ``.items()`` specifically --
+    what the relationship/comment cleanup block in ``scrub_metadata`` walks,
+    as opposed to the ``.values()`` the app.xml scan walks."""
+
+    def items(self):
+        raise RuntimeError("simulated relationship-cleanup failure")
+
+
 class _Package:
     def __init__(self):
         self.rels = _ExplodingRels()
@@ -77,6 +86,17 @@ class _FakeDoc:
 def hardener():
     warnings: List[Dict[str, Any]] = []
     return MetadataHardener(_FakeDoc(), warnings, lambda: iter(()))
+
+
+@pytest.fixture()
+def relationship_failure_hardener():
+    """A doc whose ``part.rels`` (not ``part.package.rels``) explodes, so
+    the relationship-cleanup except-block fires too, not just the docProps
+    ones."""
+    doc = _FakeDoc()
+    doc.part.rels = _ExplodingItemsRels()
+    warnings: List[Dict[str, Any]] = []
+    return MetadataHardener(doc, warnings, lambda: iter(()))
 
 
 def _codes(hardener) -> List[str]:
@@ -136,6 +156,78 @@ class TestScrubActions:
     def test_action_key_pairs_on_probe_and_part(self):
         action = ScrubAction("settings.rsids", Action.REMOVED, "word/settings.xml")
         assert action.key() == ("settings.rsids", "word/settings.xml", "")
+
+
+class TestFailureRecordingReachesEveryClaimedSpec:
+    """F2/N4(a): every ``*_CLEAN_FAILED`` except-block must record a
+    ``ScrubAction FAILED`` under the dotted prefix of the setting(s)/surface
+    it was cleaning, using a real registry spec id -- not a coarse id no
+    probe claims, which the inventory's dotted-prefix matching would never
+    reach.
+    """
+
+    def test_relationship_cleanup_failure_records_every_surface_it_covers(
+        self, relationship_failure_hardener
+    ):
+        relationship_failure_hardener.scrub_metadata(MetadataCleaningSettings())
+        codes = _codes(relationship_failure_hardener)
+        assert "RELATIONSHIP_CLEAN_FAILED" in codes
+
+        failed_ids = {
+            a.probe_id for a in relationship_failure_hardener.actions if a.action is Action.FAILED
+        }
+        # Every setting the relationship-cleanup try-block could have acted
+        # on (all True by MetadataCleaningSettings() defaults) must have a
+        # recorded failure under its owning probe.
+        assert {
+            "container.glossary", "container.vba", "container.signatures",
+            "docprops.custom", "container.comments_visible", "container.comments_state",
+        } <= failed_ids
+
+    def test_every_recorded_failure_probe_id_is_a_real_registry_spec_prefix(
+        self, relationship_failure_hardener
+    ):
+        """A recorded id need not be an exact spec id (``docprops.core``,
+        pre-existing, is a coarse id covering ``docprops.core.creator`` etc
+        via the inventory's dotted-prefix matching) but it must be either
+        one, or an actual prefix of one -- never a made-up id nothing in
+        the registry would ever pick up.
+        """
+        from marcut.docx_pkg.probes.registry import REGISTRY
+
+        relationship_failure_hardener.scrub_metadata(MetadataCleaningSettings())
+        real_ids = {spec.id for spec in REGISTRY.specs}
+
+        def _covers_at_least_one_spec(probe_id: str) -> bool:
+            if probe_id in real_ids:
+                return True
+            return any(spec_id.startswith(probe_id + ".") for spec_id in real_ids)
+
+        failed = [
+            a for a in relationship_failure_hardener.actions if a.action is Action.FAILED
+        ]
+        assert failed, "the exploding fixture must actually produce failures"
+        for action in failed:
+            assert _covers_at_least_one_spec(action.probe_id), (
+                f"recorded failure probe_id {action.probe_id!r} matches no registry spec"
+            )
+
+    def test_hyperlink_hardening_failure_is_recorded(self):
+        """``harden_document``'s except-block (a different method from
+        ``scrub_metadata``) must also record a failure."""
+        doc = _FakeDoc()
+
+        class _ExplodingHyperlinkRels(dict):
+            def items(self):
+                raise RuntimeError("simulated hyperlink hardening failure")
+
+        doc.part.rels = _ExplodingHyperlinkRels()
+        warnings: List[Dict[str, Any]] = []
+        hardener = MetadataHardener(doc, warnings, lambda: iter(()))
+        hardener.harden_document(settings=MetadataCleaningSettings())
+        assert "HARDEN_HYPERLINK_CLEAN_FAILED" in _codes(hardener)
+        failed_ids = {a.probe_id for a in hardener.actions if a.action is Action.FAILED}
+        assert {"story.hyperlinks", "container.hyperlink_rels"} <= failed_ids
 
 
 class TestRealDocumentActionTrail:

@@ -210,3 +210,67 @@ class TestLegacyProbeShrinkage:
             assert not hasattr(probe, "apply"), (
                 f"{probe_id} now has its own apply(); remove its delegate entry"
             )
+
+
+class TestLegacyZipProbeSettingAttribution:
+    """N4(b): ``LegacyZipProbe`` used to record every action solely under
+    its own transitional ``legacy.zip_rewrite`` id, which prefixes no real
+    spec id -- so none of its removals/transforms ever reached an
+    observation via the inventory's dotted-prefix matching. It must also
+    record under the spec id(s) of the setting(s) that actually explain the
+    change, derived from ``REGISTRY.by_setting`` rather than hardcoded.
+    """
+
+    def test_thumbnail_removal_attributes_to_its_probe(self):
+        from marcut.docx_pkg.zip_postprocess import (
+            _legacy_setting_attribution,
+            _legacy_spec_ids_for_settings,
+        )
+
+        settings = MetadataCleaningSettings(clean_thumbnail=True)
+
+        class _Plan:
+            orphaned_parts = frozenset()
+
+        hits = _legacy_setting_attribution("docProps/thumbnail.jpeg", _Plan(), settings)
+        assert "clean_thumbnail" in hits
+        spec_ids = _legacy_spec_ids_for_settings(hits)
+        assert "container.thumbnail" in spec_ids
+        assert LegacyZipProbe.id not in spec_ids
+
+    def test_apply_records_both_the_legacy_id_and_the_owning_spec(self):
+        from marcut.docx_pkg.probes.base import Action, PartEditor, RemovalPlan, ScrubContext
+
+        settings = MetadataCleaningSettings(clean_thumbnail=True)
+        plan = RemovalPlan()
+        plan.removed_parts.add("docProps/thumbnail.jpeg")
+        ctx = ScrubContext(settings=settings)
+        editor = PartEditor("docProps/thumbnail.jpeg", b"\xff\xd8\xff")
+
+        probe = LegacyZipProbe()
+        changed = probe.apply(editor, settings, plan, ctx)
+
+        assert changed is True
+        assert editor.removed is True
+        recorded_ids = {a.probe_id for a in ctx.actions}
+        assert LegacyZipProbe.id in recorded_ids
+        assert "container.thumbnail" in recorded_ids
+        thumbnail_action = next(a for a in ctx.actions if a.probe_id == "container.thumbnail")
+        assert thumbnail_action.action is Action.REMOVED
+        assert thumbnail_action.part == "docProps/thumbnail.jpeg"
+
+    def test_attribution_never_includes_the_legacy_id_itself(self):
+        """Recording under legacy.zip_rewrite twice would be pointless."""
+        from marcut.docx_pkg.zip_postprocess import _legacy_spec_ids_for_settings
+
+        assert LegacyZipProbe.id not in _legacy_spec_ids_for_settings(list(LEGACY_ZIP_SETTINGS))
+
+    def test_every_attributed_spec_id_is_real(self):
+        """Every id this function can ever produce must be a real registry
+        spec -- otherwise it would itself trip SCRUB_ACTION_UNMATCHED."""
+        from marcut.docx_pkg.zip_postprocess import _legacy_spec_ids_for_settings
+
+        real_ids = {spec.id for spec in REGISTRY.specs}
+        spec_ids = _legacy_spec_ids_for_settings(list(LEGACY_ZIP_SETTINGS))
+        assert spec_ids, "at least one legacy setting must attribute to a real probe"
+        assert set(spec_ids) <= real_ids
