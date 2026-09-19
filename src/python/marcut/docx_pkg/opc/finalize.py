@@ -159,6 +159,18 @@ def _is_droppable(name: str) -> bool:
     return not key or key.startswith(DROPPED_PREFIXES)
 
 
+def _zero_external_attr(info: zipfile.ZipInfo) -> None:
+    """Force ``external_attr`` to 0 *after* the entry has been written.
+
+    ``ZipFile._open_to_write`` substitutes ``0o600 << 16`` for a zero
+    ``external_attr``, so the field cannot be zeroed on the way in. It lives
+    only in the central directory, which ``ZipFile.close()`` writes from the
+    very ``ZipInfo`` objects handed to ``writestr`` -- so zeroing it
+    afterwards is both effective and safe for the local headers.
+    """
+    info.external_attr = 0
+
+
 def _canonical_info(name: str, *, compress_type: int) -> zipfile.ZipInfo:
     info = zipfile.ZipInfo(name, date_time=CANONICAL_DATE_TIME)
     info.create_system = CANONICAL_CREATE_SYSTEM
@@ -225,6 +237,10 @@ def restore_entry_metadata(
                     ):
                         changed = True
                     zout.writestr(info, zin.read(item.filename))
+                    # The input's own value, not CPython's substitute.
+                    info.external_attr = (
+                        source.external_attr if source is not None else 0
+                    )
     except Exception:
         _discard(temp_path)
         raise
@@ -310,8 +326,11 @@ def _ordered_entries(names: List[str]) -> List[str]:
 
     ``[Content_Types].xml``, ``_rels/.rels``, ``docProps/*``,
     ``word/_rels/document.xml.rels``, ``word/document.xml``, the fixed
-    ``word/`` family, then everything else in natural order -- with every
-    other part immediately followed by its own ``.rels`` part.
+    ``word/`` family, then the rest of ``word/`` and everything else in
+    natural order. Every part except ``word/document.xml`` is immediately
+    followed by its own ``.rels``; the main document's relationships come
+    *before* it, which is where Word puts them and what a streaming reader
+    wants.
     """
     by_key = {part_names.part_key(name): name for name in names}
     rels_owner: Dict[str, str] = {}
@@ -336,13 +355,6 @@ def _ordered_entries(names: List[str]) -> List[str]:
 
     emit(by_key.get(_CONTENT_TYPES.lower()))
     emit(by_key.get(_ROOT_RELS))
-    # The main document's relationships precede the document itself, which
-    # is both what Word writes and what a streaming reader wants.
-    document_key = "word/document.xml"
-    document_rels = rels_owner.get(document_key)
-    if document_key in by_key:
-        emit(document_rels)
-        emit(by_key[document_key])
 
     primaries = [
         name for name in names
@@ -351,8 +363,13 @@ def _ordered_entries(names: List[str]) -> List[str]:
     ]
     primaries.sort(key=_order_rank)
     for name in primaries:
+        key = part_names.part_key(name)
+        if key == "word/document.xml":
+            emit(rels_owner.get(key))
+            emit(name)
+            continue
         emit(name)
-        emit(rels_owner.get(part_names.part_key(name)))
+        emit(rels_owner.get(key))
 
     # Relationship parts whose owner is not in the package (orphaned .rels)
     # come last, in natural order, rather than being silently dropped.
@@ -510,7 +527,9 @@ def normalize_container(path: str, *, content_types_prune: bool = True) -> Norma
                         if rewritten is not None:
                             data = rewritten
                             result.reserialized.append(name)
-                    zout.writestr(_canonical_info(name, compress_type=_compress_type_for(name)), data)
+                    info = _canonical_info(name, compress_type=_compress_type_for(name))
+                    zout.writestr(info, data)
+                    _zero_external_attr(info)
                     result.entries.append(name)
     except Exception:
         _discard(temp_path)
