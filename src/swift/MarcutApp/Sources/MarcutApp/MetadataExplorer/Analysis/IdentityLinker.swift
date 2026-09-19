@@ -31,8 +31,14 @@ enum IdentityLinker {
         /// True when no observation references the identity, so the graph can say
         /// "the inventory lists this identity but no observation carries it"
         /// instead of drawing a link to nothing.
+        ///
+        /// F5: reads `observationIDs`, not `parts`. `parts` drops observations the
+        /// contract left partless (`observation.part == nil`), so an identity
+        /// referenced only by partless observations had an empty `parts` array
+        /// while still being drawn with real links (through the `""` source
+        /// group) -- it badged "no observation" while plainly having one.
         var isUnlinked: Bool {
-            parts.isEmpty
+            observationIDs.isEmpty
         }
     }
 
@@ -76,8 +82,17 @@ enum IdentityLinker {
         let groups: [SourceGroup]
         let links: [Link]
         let heuristicLinks: [HeuristicLink]
+        /// `parts(forIdentity:)`/`identityIDs(forPart:)` precomputed at build time
+        /// (F2): `IdentitiesSectionView.segments(anchors:in:)` calls both of those,
+        /// once per link, while drawing the diagram, and each call used to be a
+        /// linear scan over every link -- an O(links²) cost paid on every hover,
+        /// since a hover recomputes `segments` through `isIdentityLit`/`isPartLit`.
+        let partsByIdentity: [String: Set<String>]
+        let identitiesByPart: [String: Set<String>]
 
-        static let empty = Graph(nodes: [], groups: [], links: [], heuristicLinks: [])
+        static let empty = Graph(
+            nodes: [], groups: [], links: [], heuristicLinks: [], partsByIdentity: [:], identitiesByPart: [:]
+        )
 
         var isEmpty: Bool {
             nodes.isEmpty
@@ -93,11 +108,11 @@ enum IdentityLinker {
         }
 
         func parts(forIdentity identityID: String) -> Set<String> {
-            Set(links.filter { $0.identityID == identityID }.map(\.part))
+            partsByIdentity[identityID] ?? []
         }
 
         func identityIDs(forPart part: String) -> Set<String> {
-            Set(links.filter { $0.part == part }.map(\.identityID))
+            identitiesByPart[part] ?? []
         }
 
         /// The identities a heuristic edge ties to this one, in both directions.
@@ -114,19 +129,34 @@ enum IdentityLinker {
     /// Builds the graph. An identity is joined to an observation by the contract's
     /// `identity_refs` -- the only authoritative join -- and to a part through that
     /// observation's `part`.
+    ///
+    /// F1: `snapshot` restricts which of an identity's observations count towards
+    /// its node. An identity referenced by at least one observation, none of which
+    /// survive in `snapshot` (a removed-only author, viewed `.after`), is dropped
+    /// from the graph entirely rather than kept and badged `isUnlinked` -- that
+    /// badge means something different (the inventory lists this identity, but no
+    /// observation *ever* referenced it). An identity with no reference at all is
+    /// unaffected by the snapshot and keeps that badge as before.
     static func build(
         identities: [InventoryIdentity],
-        observations: [InventoryObservation]
+        observations: [InventoryObservation],
+        snapshot: InventoryFilter.Snapshot = .before
     ) -> Graph {
-        var observationsByIdentity: [String: [InventoryObservation]] = [:]
+        var allObservationsByIdentity: [String: [InventoryObservation]] = [:]
         for observation in observations {
             for identityID in Set(observation.identityRefs) {
-                observationsByIdentity[identityID, default: []].append(observation)
+                allObservationsByIdentity[identityID, default: []].append(observation)
             }
         }
 
-        let nodes: [Node] = identities.map { identity in
-            let related = observationsByIdentity[identity.id] ?? []
+        var inSnapshotByIdentity: [String: [InventoryObservation]] = [:]
+        let nodes: [Node] = identities.compactMap { identity -> Node? in
+            let allRelated = allObservationsByIdentity[identity.id] ?? []
+            let related = allRelated.filter { InventoryFilter.inSnapshot($0, snapshot) }
+            if !allRelated.isEmpty, related.isEmpty {
+                return nil
+            }
+            inSnapshotByIdentity[identity.id] = related
             return Node(
                 id: identity.id,
                 kind: identity.kind,
@@ -146,7 +176,7 @@ enum IdentityLinker {
         var groupIdentities: [String: Set<String>] = [:]
         var groupSeverity: [String: InventorySeverity] = [:]
         for node in nodes {
-            for observation in observationsByIdentity[node.id] ?? [] {
+            for observation in inSnapshotByIdentity[node.id] ?? [] {
                 let part = observation.part ?? ""
                 links.insert(Link(identityID: node.id, part: part))
                 groupObservations[part, default: []].insert(observation.id)
@@ -165,11 +195,21 @@ enum IdentityLinker {
             )
         }
 
+        let sortedLinks = links.sorted { $0.id < $1.id }
+        var partsByIdentity: [String: Set<String>] = [:]
+        var identitiesByPart: [String: Set<String>] = [:]
+        for link in sortedLinks {
+            partsByIdentity[link.identityID, default: []].insert(link.part)
+            identitiesByPart[link.part, default: []].insert(link.identityID)
+        }
+
         return Graph(
             nodes: nodes,
             groups: groups,
-            links: links.sorted { $0.id < $1.id },
-            heuristicLinks: heuristicLinks(identities: identities)
+            links: sortedLinks,
+            heuristicLinks: heuristicLinks(identities: identities),
+            partsByIdentity: partsByIdentity,
+            identitiesByPart: identitiesByPart
         )
     }
 
@@ -188,13 +228,21 @@ enum IdentityLinker {
         let emails = identities.filter { $0.kind == .email }
         guard !usernames.isEmpty, !emails.isEmpty else { return [] }
 
+        // F9: one dictionary keyed by the case-folded local part, built once, in
+        // place of an O(usernames x emails) nested scan that re-derived and
+        // re-lowercased every email's local part on every username.
+        var emailsByLocalPart: [String: [InventoryIdentity]] = [:]
+        for email in emails {
+            let address = email.normalized.isEmpty ? email.value : email.normalized
+            guard let localPart = emailLocalPart(address) else { continue }
+            emailsByLocalPart[comparisonKey(localPart), default: []].append(email)
+        }
+
         var links: [HeuristicLink] = []
         for username in usernames {
             let name = comparisonKey(username.normalized.isEmpty ? username.value : username.normalized)
             guard !name.isEmpty, !name.contains("@") else { continue }
-            for email in emails {
-                let address = email.normalized.isEmpty ? email.value : email.normalized
-                guard let localPart = emailLocalPart(address), comparisonKey(localPart) == name else { continue }
+            for email in emailsByLocalPart[name] ?? [] {
                 links.append(HeuristicLink(
                     fromIdentityID: username.id,
                     toIdentityID: email.id,

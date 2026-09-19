@@ -4951,6 +4951,79 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNil(IdentityLinker.emailLocalPart("not-an-address"))
     }
 
+    /// F5: `isUnlinked` reads `observationIDs`, not `parts`. An identity referenced
+    /// only by a partless observation (`part` absent) had an empty `parts` array
+    /// under the old rule while a real link -- through the `""` source group --
+    /// was drawn for it, so the badge and the diagram disagreed.
+    func testIdentityNodeIsUnlinkedReflectsObservationsNotParts() throws {
+        let observation: [String: Any] = [
+            "id": "obs_1", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": NSNull(), "action": "report_only",
+            "identity_refs": ["idn_1"], "timeline_refs": [], "location_refs": [],
+        ]
+        let inventory = try makeInventoryJSON(
+            identities: [identityJSON(id: "idn_1", kind: "person", value: "Partless Author")],
+            observations: [observation]
+        )
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+
+        let node = try XCTUnwrap(graph.nodes.first)
+        XCTAssertTrue(node.parts.isEmpty, "the observation carries no part")
+        XCTAssertEqual(node.observationIDs, ["obs_1"])
+        XCTAssertFalse(node.isUnlinked, "a partless observation is still a real link, not \"no observation\"")
+    }
+
+    /// F2: `Graph.parts(forIdentity:)`/`identityIDs(forPart:)` are O(1) dictionary
+    /// reads, not a linear scan over every link -- verified by building a graph
+    /// large enough that an O(links²) implementation would be measurably slower
+    /// than a bound generous enough to never flake.
+    func testIdentityLinkerGraphLookupsAreConstantTime() throws {
+        var identities: [[String: Any]] = []
+        var observations: [[String: Any]] = []
+        for i in 0 ..< 500 {
+            identities.append(identityJSON(id: "idn_\(i)", kind: "person", value: "Person \(i)"))
+            for p in 0 ..< 10 {
+                observations.append(observationJSON(
+                    id: "obs_\(i)_\(p)", part: "part_\(p)", identityRefs: ["idn_\(i)"]
+                ))
+            }
+        }
+        let inventory = try makeInventoryJSON(identities: identities, observations: observations)
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+        XCTAssertEqual(graph.links.count, 5000)
+
+        let start = Date()
+        for i in 0 ..< 500 {
+            _ = graph.parts(forIdentity: "idn_\(i)")
+        }
+        for p in 0 ..< 10 {
+            _ = graph.identityIDs(forPart: "part_\(p)")
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertLessThan(
+            elapsed, 0.25,
+            "500 identity lookups plus 10 part lookups over 5000 links took \(elapsed)s; "
+                + "an O(links) scan per call would be far slower than this bound"
+        )
+    }
+
+    /// F9: `heuristicLinks` builds one local-part dictionary instead of an
+    /// O(usernames x emails) nested scan; a document with many of each must still
+    /// only pair up the ones whose local part actually matches.
+    func testIdentityLinkerHeuristicLinksScalesToManyIdentitiesButStillMatchesExactly() throws {
+        var identities: [[String: Any]] = []
+        for i in 0 ..< 200 {
+            identities.append(identityJSON(id: "user_\(i)", kind: "username", value: "person\(i)"))
+            identities.append(identityJSON(id: "mail_\(i)", kind: "email", value: "person\(i)@example.com"))
+        }
+        let inventory = try makeInventoryJSON(identities: identities)
+        let links = IdentityLinker.heuristicLinks(identities: inventory.identities)
+
+        XCTAssertEqual(links.count, 200, "every username joins exactly its own matching email, no cross-matches")
+        XCTAssertEqual(Set(links.map(\.fromIdentityID)).count, 200)
+        XCTAssertEqual(Set(links.map(\.toIdentityID)).count, 200)
+    }
+
     private func decodeIdentity(_ json: [String: Any]) throws -> InventoryIdentity {
         let data = try JSONSerialization.data(withJSONObject: json)
         return try JSONDecoder().decode(InventoryIdentity.self, from: data)
