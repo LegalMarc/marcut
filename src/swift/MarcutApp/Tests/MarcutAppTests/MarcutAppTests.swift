@@ -3686,6 +3686,80 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: binaries.path))
     }
 
+    /// F2 (review): `secureEraseFile` must not follow a symlink. Before the fix,
+    /// `FileHandle(forWritingTo:)` traversed a symlink placed inside the report
+    /// directory and overwrote whatever it pointed at outside that directory, while
+    /// leaving the (secret, unerased) symlink target's real bytes readable through
+    /// any other reference to it.
+    func testSecureEraseFileUnlinksSymlinkWithoutTouchingItsTarget() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-symlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let outsideFile = fm.temporaryDirectory.appendingPathComponent("outside-\(UUID().uuidString).bin")
+        let originalBytes = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        try originalBytes.write(to: outsideFile)
+        defer { try? fm.removeItem(at: outsideFile) }
+
+        let symlink = dir.appendingPathComponent("report.json")
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: outsideFile)
+
+        try ReportBurner.secureEraseFile(at: symlink)
+
+        XCTAssertFalse(fm.fileExists(atPath: symlink.path), "the symlink itself is removed")
+        XCTAssertTrue(fm.fileExists(atPath: outsideFile.path), "the outside file is untouched, not erased")
+        XCTAssertEqual(try Data(contentsOf: outsideFile), originalBytes, "outside file bytes are byte-identical")
+    }
+
+    /// F2 (review): `secureEraseDirectory`'s enumerator must not descend into a
+    /// symlinked subdirectory, which would walk and erase files outside the report
+    /// tree that the symlink happens to point at.
+    func testSecureEraseDirectorySkipsSymlinkedSubdirectory() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-symlink-dir-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent("outside-dir-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let outsideFile = outsideDir.appendingPathComponent("secret.bin")
+        let originalBytes = Data([0x01, 0x02, 0x03])
+        try originalBytes.write(to: outsideFile)
+        defer { try? fm.removeItem(at: outsideDir) }
+
+        let symlinkedSubdir = dir.appendingPathComponent("forensic_explorer", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkedSubdir, withDestinationURL: outsideDir)
+
+        ReportBurner.secureEraseDirectory(at: dir)
+
+        XCTAssertFalse(fm.fileExists(atPath: dir.path), "the report directory is removed")
+        XCTAssertTrue(fm.fileExists(atPath: outsideFile.path), "the outside file survives untouched")
+        XCTAssertEqual(try Data(contentsOf: outsideFile), originalBytes)
+    }
+
+    /// F2 (review): `isContained` resolves symlinks before comparing paths, so a
+    /// manifest-named path that resolves (through a symlink somewhere in the report
+    /// directory) to a location outside the root is rejected rather than accepted
+    /// because its unresolved, standardized path merely looked contained.
+    func testReportPathContainmentRejectsSymlinkedEscape() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("containment-symlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent("containment-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: outsideDir) }
+        try Data("secret".utf8).write(to: outsideDir.appendingPathComponent("id_rsa"))
+
+        let symlinkedComponent = dir.appendingPathComponent("escape", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkedComponent, withDestinationURL: outsideDir)
+
+        let candidate = symlinkedComponent.appendingPathComponent("id_rsa")
+        XCTAssertFalse(ReportPathContainment.isContained(candidate, within: dir))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "escape/id_rsa", within: dir))
+    }
+
     // MARK: - Metadata Explorer: InventoryFilter reducer
 
     /// Builds an observation from JSON so a test can pin one field at a time
@@ -4156,6 +4230,43 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNil(item.metadataReportOutputURL)
         XCTAssertNil(item.metadataReportHTMLOutputURL)
         XCTAssertFalse(viewModel.canExploreMetadata(item))
+    }
+
+    /// F1 (review): the explorer's burn must erase the paths named in the report
+    /// JSON's `binary_exports`/`large_exports`, exactly as `ReportViewer.burnReport`
+    /// does via `ReportBurner.collectBinaryExportURLs`, not just the HTML/JSON pair
+    /// and `forensic_explorer/`.
+    func testBurnInventoryReportErasesBinaryExports() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-vm-exports-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let jsonURL = dir.appendingPathComponent("report.json")
+        let binaries = dir.appendingPathComponent("binaries", isDirectory: true)
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: true)
+        let exportA = binaries.appendingPathComponent("image1.png")
+        let exportB = binaries.appendingPathComponent("image2.png")
+        try Data([0x01]).write(to: exportA)
+        try Data([0x02]).write(to: exportB)
+        let manifest = """
+        {"inventory_version": 2, "binary_exports": [{"path": "binaries/image1.png"}], \
+        "large_exports": [{"path": "binaries/image2.png"}]}
+        """
+        try Data(manifest.utf8).write(to: jsonURL)
+
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        item.metadataReportOutputURL = jsonURL
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        viewModel.metadataInventoryStore.register(
+            documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: nil
+        )
+
+        XCTAssertTrue(viewModel.burnInventoryReport(item, kind: .inspect))
+
+        XCTAssertFalse(fm.fileExists(atPath: exportA.path))
+        XCTAssertFalse(fm.fileExists(atPath: exportB.path))
+        XCTAssertFalse(fm.fileExists(atPath: binaries.path))
     }
 
     /// The Explore affordances gate on an inventory record, not on the HTML report,
