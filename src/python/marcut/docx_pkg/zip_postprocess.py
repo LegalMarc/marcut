@@ -19,7 +19,6 @@ closing over method-local state.
 """
 
 import os
-import re
 import zipfile
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 
@@ -28,6 +27,7 @@ from lxml import etree
 
 from .opc.names import rels_source_dir, resolve_target
 from .opc.reltypes import is_ink_relationship_type
+from .opc.targets import is_file_path, is_internal_url, is_unc_path, is_user_path
 from .settings import MetadataCleaningSettings
 from .xml_utils import _safe_fromstring
 
@@ -67,37 +67,15 @@ _rels_source_dir = rels_source_dir
 _resolve_target = resolve_target
 
 
-def _is_unc_path(target: str) -> bool:
-    return target.startswith("\\\\") or (target.startswith("//") and not target.startswith("http"))
-
-
-def _is_user_path(target: str) -> bool:
-    for sep in ("\\", "/"):
-        if f"{sep}Users{sep}" in target or f"{sep}home{sep}" in target:
-            return True
-    return "%USERPROFILE%" in target
-
-
-def _is_file_path(target: str) -> bool:
-    if target.startswith("file:"):
-        return True
-    if re.match(r"^[A-Za-z]:[\\\\/]", target):
-        return True
-    return target.startswith("/") or target.startswith("./") or target.startswith("../")
-
-
-def _is_internal_url(target: str) -> bool:
-    if not target.startswith(("http://", "https://")):
-        return False
-    try:
-        host = target.split("//", 1)[1].split("/", 1)[0]
-    except Exception:
-        return False
-    if host.startswith(("127.", "10.", "192.168.", "169.254.")):
-        return True
-    if host.endswith(".local") or host.endswith(".lan"):
-        return True
-    return "." not in host
+# F11: the classification predicates themselves now live in
+# ``opc/targets.py`` -- the single definition shared with ``probes/
+# container.py`` -- and are re-exported here under their historical private
+# names so this module's own call sites (and any test importing them from
+# here) keep working unchanged.
+_is_unc_path = is_unc_path
+_is_user_path = is_user_path
+_is_file_path = is_file_path
+_is_internal_url = is_internal_url
 
 
 def _sanitize_target(target: str, r_type: str, settings: MetadataCleaningSettings) -> str:

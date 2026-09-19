@@ -89,7 +89,11 @@ class ProbeFinding:
     evidence: List[str] = field(default_factory=list)
     explanation: Optional[str] = None
     identity_values: List[Tuple[str, str]] = field(default_factory=list)
-    timeline_values: List[Tuple[str, str]] = field(default_factory=list)
+    #: ``(kind, raw_timestamp)`` or ``(kind, raw_timestamp, actor)`` when the
+    #: surface names who is responsible for that timestamp (F6, e.g. track
+    #: changes and comments); the third element is optional so existing
+    #: 2-tuple probes need no change.
+    timeline_values: List[Tuple[str, ...]] = field(default_factory=list)
     location_values: List[str] = field(default_factory=list)
 
     def key(self, probe_id: str) -> Tuple[str, str, str]:

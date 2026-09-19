@@ -19,8 +19,10 @@ probe, and it must shrink with each phase (ADR 0001).
 
 from __future__ import annotations
 
+import inspect
+import re
 from dataclasses import fields
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ..settings import MetadataCleaningSettings
 from ..zip_postprocess import LegacyZipProbe
@@ -57,13 +59,18 @@ OBJECT_GRAPH_DELEGATES: Dict[str, str] = {
     "settings.doc_vars": "scrub_metadata",
     "settings.mail_merge": "scrub_metadata",
     "settings.fast_save": "scrub_metadata",
-    # Story surfaces with a dedicated hardener helper.
-    "story.hidden_text": "_remove_hidden_text",
-    "story.invisible_objects": "_remove_invisible_objects",
-    "story.data_bindings": "_remove_data_bindings",
-    "story.watermarks": "_remove_watermarks",
-    "story.ink_elements": "_remove_ink_annotations",
-    "story.hyperlinks": "_unlink_hyperlinks",
+    # Story surfaces with a dedicated hardener helper. These delegate to
+    # ``scrub_metadata`` (not the helper itself, e.g. ``_remove_hidden_text``)
+    # because that is where the ``if settings.clean_hidden_text:`` gate that
+    # actually decides whether the helper runs lives -- the helper itself
+    # never mentions the setting, so pointing at it would defeat F5's
+    # source-reference check below.
+    "story.hidden_text": "scrub_metadata",
+    "story.invisible_objects": "scrub_metadata",
+    "story.data_bindings": "scrub_metadata",
+    "story.watermarks": "scrub_metadata",
+    "story.ink_elements": "scrub_metadata",
+    "story.hyperlinks": "scrub_metadata",
     "story.alt_text": "scrub_metadata",
     "story.form_defaults": "scrub_metadata",
     "story.language_settings": "scrub_metadata",
@@ -204,6 +211,15 @@ def assert_parity(registry: Optional[ProbeRegistry] = None) -> None:
                 f"probe '{spec.id}' delegates to MetadataHardener.{delegate}, "
                 "which does not exist"
             )
+            # F5: existing is not enough -- 34 delegates all point at
+            # ``scrub_metadata``, so ``hasattr`` alone can never catch one
+            # pointed at the wrong method. Its source (or a private helper
+            # it calls) must actually reference the setting this probe
+            # claims to be gated by.
+            assert _delegate_references_settings(MetadataHardener, delegate, spec.settings), (
+                f"probe '{spec.id}' delegates to MetadataHardener.{delegate}, but neither "
+                f"its source nor any private method it calls references {list(spec.settings)}"
+            )
             continue
         external = EXTERNAL_DELEGATES.get(spec.id)
         if external is not None:
@@ -229,6 +245,47 @@ def assert_parity(registry: Optional[ProbeRegistry] = None) -> None:
         (set(OBJECT_GRAPH_DELEGATES) | set(EXTERNAL_DELEGATES)) - set(ids)
     )
     assert not stale_delegates, f"delegates for probes that no longer exist: {stale_delegates}"
+
+
+#: Matches ``self._some_method(`` calls inside a method's source, to walk
+#: into directly-called private methods of the same class (F5).
+_SELF_PRIVATE_CALL_RE = re.compile(r"self\.(_[A-Za-z0-9_]+)\s*\(")
+
+
+def _delegate_references_settings(
+    cls: type, method_name: str, settings: Tuple[str, ...], *, _seen: Optional[Set[str]] = None
+) -> bool:
+    """Does ``cls.method_name`` -- or a private method of ``cls`` it calls
+    directly, transitively -- mention every name in ``settings`` somewhere
+    in its source?
+
+    F5: ``assert hasattr(MetadataHardener, delegate)`` only proves the
+    delegate *exists*; with 34 delegates pointing at the same
+    ``scrub_metadata`` method, it can never prove a *specific* probe is
+    actually wired to *its* setting -- a delegate map entry could name any
+    settings-bearing method at all and this would still pass. Requiring the
+    setting's own name to appear in the delegate's source (transitively
+    through same-class private helpers it calls) catches a wrong mapping
+    without requiring every probe to point at a distinct method.
+    """
+    _seen = _seen if _seen is not None else set()
+    if not settings or method_name in _seen:
+        return False
+    _seen.add(method_name)
+    method = getattr(cls, method_name, None)
+    if method is None:
+        return False
+    try:
+        source = inspect.getsource(method)
+    except (OSError, TypeError):
+        return False
+    if all(setting in source for setting in settings):
+        return True
+    for called in _SELF_PRIVATE_CALL_RE.findall(source):
+        if called != method_name and hasattr(cls, called):
+            if _delegate_references_settings(cls, called, settings, _seen=_seen):
+                return True
+    return False
 
 
 def by_setting(setting: str, registry: Optional[ProbeRegistry] = None) -> List[Probe]:

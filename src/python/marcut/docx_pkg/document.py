@@ -115,6 +115,15 @@ class DocxMap:
             # Ensure proper XML declaration
             part._blob = etree.tostring(root, encoding='UTF-8', xml_declaration=True)
 
+        # F17: ``_zip_actions`` is populated (never cleared) by
+        # ``_rewrite_docx_zip`` below. A ``DocxMap`` is normally saved once,
+        # but nothing prevents a caller from saving the same instance twice
+        # (e.g. to two output paths); without resetting here, the second
+        # save's inventory would carry duplicate zip-scrub actions from the
+        # first. Reset at the start of every save so the trail always
+        # reflects only the save that is about to happen.
+        self._zip_actions = []
+
         self.doc.save(path)
         self._postprocess_zip(path)
 

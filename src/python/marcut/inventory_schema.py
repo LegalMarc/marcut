@@ -147,6 +147,20 @@ class TimePrecision(str, Enum):
     UNKNOWN = "unknown"
 
 
+class FingerprintConfidence(str, Enum):
+    """How sure :func:`~marcut.docx_pkg.inventory._software_fingerprint` is.
+
+    ``HIGH`` -- an explicit ``docProps/app.xml`` ``Application`` string was
+    read verbatim. ``MEDIUM`` -- no ``Application`` string, but other
+    evidence (compat mode, ``mc:Ignorable``, theme family, ...) was found.
+    ``LOW`` -- no evidence of any kind (F8).
+    """
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
 class SessionOrdering(str, Enum):
     SETTINGS_RSIDS_ORDER_HEURISTIC = "settings_rsids_order_heuristic"
     DOCUMENT_ORDER = "document_order"
@@ -216,6 +230,11 @@ class TimelineEvent(_Strict):
     kind: TimelineKind = TimelineKind.OTHER
     actor: Optional[str] = None
     source: str = ""
+    #: F7: identical events (same kind/timestamp/actor/source) collapse into
+    #: one, with this counting the occurrences -- e.g. 24 identical revision
+    #: dates from the same author become one event with ``count=24`` instead
+    #: of flooding the timeline.
+    count: int = 1
 
 
 class Location(_Strict):
@@ -234,8 +253,15 @@ class SoftwareFingerprint(_Strict):
 
     application: Optional[str] = None
     app_version: Optional[str] = None
-    compat_mode: Optional[str] = None
+    compat_mode: Optional[int] = None
     mc_ignorable: Dict[str, str] = Field(default_factory=dict)
+    #: Keys always present when any part was inspected: ``create_systems``
+    #: (sorted distinct ZIP creator-version high bytes, e.g. ``[0]`` for
+    #: MS-DOS/Windows and ``[3]`` for Unix), ``create_versions`` (sorted
+    #: distinct ZIP version-made-by values) and ``entry_dates`` (up to 10
+    #: sorted distinct ``YYYY-MM-DD`` entry dates). Documented here rather
+    #: than typed, since it mirrors ``zipfile.ZipInfo`` fields the way the
+    #: producer chose to bucket them, not a fixed contract (F8).
     zip_producer: Dict[str, Any] = Field(default_factory=dict)
     xml_declarations: Dict[str, str] = Field(default_factory=dict)
     theme_family: Optional[str] = None
@@ -244,7 +270,7 @@ class SoftwareFingerprint(_Strict):
     embedded_fonts: Optional[int] = None
     os_guess: Optional[str] = None
     producer_guess: Optional[str] = None
-    confidence: Optional[str] = None
+    confidence: Optional[FingerprintConfidence] = None
     evidence: List[str] = Field(default_factory=list)
 
 
@@ -383,11 +409,25 @@ class ForensicFinding(_Strict):
     evidence: List[str] = Field(default_factory=list)
 
 
+class FileRef(_Strict):
+    """A document identified by name, never by its filesystem location.
+
+    F1: the inventory travels with the JSON report and can be viewed on a
+    different machine than the one that produced it (or shared with legal
+    review), so it must never leak a local path -- absolute paths reveal
+    the reporting user's home directory name, and a transactional-write
+    temp path is meaningless to a reader outside this process.
+    """
+
+    file_name: str
+    sha256: Optional[str] = None
+
+
 class DocumentInfo(_Strict):
     """What was inspected, with what settings, by which build."""
 
-    input: str
-    output: Optional[str] = None
+    input: FileRef
+    output: Optional[FileRef] = None
     preset: Optional[str] = None
     settings: Dict[str, bool] = Field(default_factory=dict)
     generated_at: str

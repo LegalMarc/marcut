@@ -18,14 +18,18 @@ warning when it bites, so a truncated inventory is never silently short.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
+import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..inventory_schema import (
     SEVERITY_ORDER,
     Action,
     DocumentInfo,
+    FileRef,
+    FingerprintConfidence,
     Identity,
     IdentityConfidence,
     IdentityKind,
@@ -75,6 +79,17 @@ def inventory_enabled() -> bool:
     return _env_enabled(INVENTORY_ENV_FLAG)
 
 
+def _package_version() -> Optional[str]:
+    """``marcut.version.__version__`` (F18), the same constant every other
+    report/CLI surface uses; ``None`` only if the package is somehow
+    unimportable, which must never fail an inventory build over it."""
+    try:
+        from ..version import __version__
+        return __version__
+    except Exception:
+        return None
+
+
 class Budgets:
     """Resolved size budgets for one inventory build."""
 
@@ -110,13 +125,19 @@ class _Collector:
     def __init__(self, budgets: Budgets):
         self.budgets = budgets
         self._identities: Dict[Tuple[str, str], Identity] = {}
-        self._timeline: List[TimelineEvent] = []
+        # F7: keyed by (kind, ts_raw, actor, source) so identical events
+        # (e.g. the same revision date repeated for every paragraph a
+        # session touched) collapse into one with an occurrence count
+        # instead of flooding the timeline with duplicates.
+        self._timeline: Dict[Tuple[str, str, str, str], TimelineEvent] = {}
         self._locations: Dict[str, Location] = {}
         self.timeline_truncated = False
 
     # -- identities -------------------------------------------------------
 
-    def add_identity(self, kind: str, value: str, source: str) -> Optional[str]:
+    def add_identity(
+        self, kind: str, value: str, source: str, role: Optional[str] = None
+    ) -> Optional[str]:
         value = (value or "").strip()
         if not value:
             return None
@@ -136,6 +157,11 @@ class _Collector:
             self._identities[key] = existing
         if source and source not in existing.sources:
             existing.sources.append(source)
+        # F6: roles say what this identity *does* in the document (creator,
+        # last modified by, comment author, revision author, ...), derived
+        # from which probe reported it -- see ``_IDENTITY_ROLE_BY_PROBE``.
+        if role and role not in existing.roles:
+            existing.roles.append(role)
         return existing.id
 
     @staticmethod
@@ -153,6 +179,12 @@ class _Collector:
         raw = (raw or "").strip()
         if not raw:
             return None
+        resolved_kind = _timeline_kind(kind)
+        key = (resolved_kind.value, raw, actor or "", source)
+        existing = self._timeline.get(key)
+        if existing is not None:
+            existing.count += 1
+            return existing.id
         if len(self._timeline) >= self.budgets.max_timeline:
             self.timeline_truncated = True
             return None
@@ -163,11 +195,11 @@ class _Collector:
             ts_iso=iso,
             tz_known=tz_known,
             precision=precision,
-            kind=_timeline_kind(kind),
+            kind=resolved_kind,
             actor=actor,
             source=source,
         )
-        self._timeline.append(event)
+        self._timeline[key] = event
         return event.id
 
     # -- locations --------------------------------------------------------
@@ -199,11 +231,31 @@ class _Collector:
 
     @property
     def timeline(self) -> List[TimelineEvent]:
-        return sorted(self._timeline, key=lambda e: (e.ts_iso or "9999", e.id))
+        return sorted(self._timeline.values(), key=lambda e: (e.ts_iso or "9999", e.id))
 
     @property
     def locations(self) -> List[Location]:
         return list(self._locations.values())
+
+
+#: F6: the role an identity plays, derived from which probe reported it --
+#: applied at the ``add_identity`` call site in ``_build_observations``.
+_IDENTITY_ROLE_BY_PROBE: Dict[str, str] = {
+    "docprops.core.creator": "creator",
+    "docprops.core.last_modified_by": "last_modified_by",
+    "docprops.app.company": "company",
+    "docprops.app.manager": "manager",
+    "container.comments_visible": "comment_author",
+    "container.comments_state": "comment_author",
+    "story.track_changes": "revision_author",
+}
+
+
+def _timeline_entry(entry: Tuple[str, ...]) -> Tuple[str, str, Optional[str]]:
+    """Normalize a ``timeline_values`` entry to ``(kind, raw, actor)``."""
+    if len(entry) >= 3:
+        return entry[0], entry[1], entry[2]
+    return entry[0], entry[1], None
 
 
 _TIMELINE_KIND_ALIASES = {
@@ -307,14 +359,26 @@ def _derive_action(
         return Action.INTRODUCED
     if after is None:
         return Action.REMOVED
-    if before.before == after.before:
+    # F3: ``ProbeFinding.before`` can be a sample-capped list (e.g. the
+    # first ``max_samples`` of many custom styles) rather than the full
+    # value; comparing it alone means a change entirely past the cap -- say
+    # styles 21-100 of 100 changing while 1-20 stay put -- is invisible and
+    # gets reported PRESERVED / triggers a false SCRUB_NO_EFFECT. ``count``
+    # is never capped, so folding it into the comparison catches any change
+    # the sample missed.
+    if (before.before, before.count) == (after.before, after.count):
         return Action.PRESERVED
     if scrub_action is not None and scrub_action.action is Action.ANONYMIZED:
         return Action.ANONYMIZED
     return Action.REPLACED
 
 
-def _package_side(pkg: OpcPackage, budgets: Budgets, warn) -> PackageSide:
+def _is_excerptable_text_part(part) -> bool:
+    """F21: the "text parts (XML/rels/txt)" the deep explorer excerpts."""
+    return part.is_xml or part.name.lower().endswith(".txt")
+
+
+def _package_side(pkg: OpcPackage, budgets: Budgets, warn, *, deep_explorer_enabled: bool = False) -> PackageSide:
     parts: List[PackagePart] = []
     names = sorted(pkg.parts)
     truncated = False
@@ -328,6 +392,17 @@ def _package_side(pkg: OpcPackage, budgets: Budgets, warn) -> PackageSide:
         truncated = True
     for name in names:
         part = pkg.parts[name]
+        text_excerpt = None
+        # F21: only under MARCUT_ENABLE_DEEP_EXPLORER (design doc: it
+        # "keeps gating part exports/text excerpts") -- an inspect run
+        # without it must never carry document text into the JSON report.
+        if deep_explorer_enabled and _is_excerptable_text_part(part) and part.size:
+            try:
+                # +1 so a part exactly at the cap doesn't look truncated.
+                head = pkg.read_head(part.name, budgets.max_excerpt_chars * 4 + 1)
+                text_excerpt = head.decode("utf-8", "replace")[: budgets.max_excerpt_chars]
+            except Exception:
+                text_excerpt = None
         parts.append(PackagePart(
             name=part.name,
             content_type=part.content_type or None,
@@ -337,6 +412,7 @@ def _package_side(pkg: OpcPackage, budgets: Budgets, warn) -> PackageSide:
             nested_depth=0,
             media_format=_media_format(part.name) if part.is_media else None,
             zip=part.zip_meta.as_dict(),
+            text_excerpt=text_excerpt,
         ))
     nested = [p.name for p in pkg.nested_candidates()]
     return PackageSide(
@@ -346,6 +422,24 @@ def _package_side(pkg: OpcPackage, budgets: Budgets, warn) -> PackageSide:
         nested_packages=nested,
         parts_truncated=truncated,
     )
+
+
+def _sha256_file(path: str) -> Optional[str]:
+    try:
+        hasher = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                hasher.update(chunk)
+        return hasher.hexdigest()
+    except OSError:
+        return None
+
+
+def _file_ref(path: str, *, display_path: Optional[str] = None) -> FileRef:
+    """A :class:`FileRef` for ``path`` -- name from ``display_path`` (or
+    ``path`` itself), sha256 from ``path``'s actual bytes (F1)."""
+    name_source = display_path or path
+    return FileRef(file_name=os.path.basename(name_source), sha256=_sha256_file(path))
 
 
 def _media_format(name: str) -> Optional[str]:
@@ -373,22 +467,46 @@ def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
             for child in compat:
                 if child.tag == f"{{{NS['w']}}}compatSetting":
                     if (child.get(f"{{{NS['w']}}}name") or "") == "compatibilityMode":
-                        fingerprint.compat_mode = child.get(f"{{{NS['w']}}}val")
+                        raw_val = child.get(f"{{{NS['w']}}}val")
+                        try:
+                            fingerprint.compat_mode = int(raw_val) if raw_val is not None else None
+                        except ValueError:
+                            fingerprint.compat_mode = None
                         evidence.append("word/settings.xml compatibilityMode")
 
+    # F12: this used to call ``pkg.xml_of()`` (a full lxml parse) on *every*
+    # XML part in the package just to read one root attribute, then, for a
+    # handful of those parts, re-read their raw bytes a second time (via
+    # ``read_part``) to get the literal declaration. A part a probe already
+    # parsed is reused for free via ``cached_xml_of``; anything else gets
+    # one bounded raw read and a regex scan instead of a DOM build, and
+    # that same read (not a second one) also supplies the declaration.
     mc_ignorable: Dict[str, str] = {}
     declarations: Dict[str, str] = {}
     for part in pkg.parts.values():
         if not part.is_xml:
             continue
-        root = pkg.xml_of(part.name)
-        if root is None:
+        wants_declaration = part.kind in (PartKind.DOCUMENT, PartKind.SETTINGS, PartKind.DOC_PROPS)
+        cached_root = pkg.cached_xml_of(part.name)
+        if cached_root is not None:
+            ignorable = cached_root.get(f"{{{NS['mc']}}}Ignorable")
+            if ignorable:
+                mc_ignorable[part.name] = ignorable
+            if wants_declaration:
+                try:
+                    declarations[part.name] = _xml_declaration_head(pkg.read_part(part.name)[:120])
+                except Exception:
+                    pass
             continue
-        ignorable = root.get(f"{{{NS['mc']}}}Ignorable")
-        if ignorable:
-            mc_ignorable[part.name] = ignorable
-        if part.kind in (PartKind.DOCUMENT, PartKind.SETTINGS, PartKind.DOC_PROPS):
-            declarations[part.name] = _xml_declaration(pkg, part.name)
+        try:
+            head = pkg.read_part(part.name)[:4096]
+        except Exception:
+            continue
+        match = _MC_IGNORABLE_RE.search(head)
+        if match:
+            mc_ignorable[part.name] = match.group(1).decode("utf-8", "replace")
+        if wants_declaration:
+            declarations[part.name] = _xml_declaration_head(head[:120])
     fingerprint.mc_ignorable = mc_ignorable
     fingerprint.xml_declarations = {k: v for k, v in declarations.items() if v}
 
@@ -423,16 +541,26 @@ def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
         # ZIP create_system 0 = MS-DOS/Windows, 3 = Unix.
         fingerprint.os_guess = {0: "windows", 3: "unix"}.get(create_systems[0])
     fingerprint.producer_guess = fingerprint.application
-    fingerprint.confidence = "derived" if evidence else "none"
+    # F8: a real enum instead of ad hoc strings. An explicit Application
+    # string read verbatim is HIGH confidence; other evidence with no
+    # Application string is MEDIUM (inferred); nothing found is LOW.
+    if fingerprint.application:
+        fingerprint.confidence = FingerprintConfidence.HIGH
+    elif evidence:
+        fingerprint.confidence = FingerprintConfidence.MEDIUM
+    else:
+        fingerprint.confidence = FingerprintConfidence.LOW
     fingerprint.evidence = evidence
     return fingerprint
 
 
-def _xml_declaration(pkg: OpcPackage, name: str) -> str:
-    try:
-        head = pkg.read_part(name)[:120]
-    except Exception:
-        return ""
+#: Matches the ``mc:Ignorable="..."`` attribute directly in raw bytes, so a
+#: part nothing else needs never has to be fully parsed just for this (F12).
+_MC_IGNORABLE_RE = re.compile(rb'mc:Ignorable\s*=\s*"([^"]*)"')
+
+
+def _xml_declaration_head(head: bytes) -> str:
+    """The literal ``<?xml ... ?>`` declaration from a part's first bytes."""
     if not head.startswith(b"<?xml"):
         return ""
     end = head.find(b"?>")
@@ -451,6 +579,7 @@ def build_inventory(
     registry: Optional[ProbeRegistry] = None,
     preset: Optional[str] = None,
     marcut_version: Optional[str] = None,
+    output_display_path: Optional[str] = None,
 ) -> MetadataInventory:
     """Build the inventory for one document.
 
@@ -458,6 +587,13 @@ def build_inventory(
     with before/after pairing). ``actions`` is the ``ScrubAction`` trail from
     ``MetadataHardener``/``rewrite_docx_zip``; it refines an observation's
     action but never invents one.
+
+    ``output_path`` names where the output's bytes live right now, which a
+    caller mid-transactional-write may point at a temp file; the inventory
+    (F1) never stores that path (or ``input_path``'s), only each file's
+    basename and sha256, and uses ``output_display_path`` (defaulting to
+    ``output_path``) for the basename so a temp path never leaks into the
+    report even transiently.
     """
     inventory_mode = InventoryMode(mode)
     budgets = Budgets()
@@ -480,12 +616,35 @@ def build_inventory(
     for action in actions or ():
         action_index.setdefault(action.probe_id, []).append(action)
 
+    def actions_for_spec(spec_id: str) -> List[ScrubAction]:
+        """Every recorded action whose probe id matches ``spec_id``.
+
+        F2: ``MetadataHardener`` records some actions at a coarser
+        granularity than the probe registry -- e.g. ``docprops.core`` for
+        every ``docprops.core.<field>`` probe -- because one hardening pass
+        scrubs the whole part at once. An exact-key lookup only ever finds
+        actions recorded under the full probe id, so a coarse-grained
+        ``Action.FAILED`` never reached the finer-grained observations and
+        ``_derive_action`` fell back to comparing before/after instead. A
+        recorded id is treated as covering ``spec_id`` when it equals it or
+        is one of its dotted prefixes (``docprops.core`` covers
+        ``docprops.core.creator``, but not vice versa).
+        """
+        found = list(action_index.get(spec_id, ()))
+        parts = spec_id.split(".")
+        for i in range(1, len(parts)):
+            prefix = ".".join(parts[:i])
+            if prefix != spec_id:
+                found.extend(action_index.get(prefix, ()))
+        return found
+
     collector = _Collector(budgets)
     observations: List[Observation] = []
+    deep_explorer_enabled = _env_enabled("MARCUT_ENABLE_DEEP_EXPLORER")
 
     with OpcPackage.open(input_path) as pre_pkg:
         before_findings = _inspect_all(pre_pkg, registry, ctx)
-        package_pre = _package_side(pre_pkg, budgets, warn)
+        package_pre = _package_side(pre_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
         fingerprint = _software_fingerprint(pre_pkg)
 
         post_pkg = None
@@ -496,7 +655,7 @@ def build_inventory(
             if inventory_mode is InventoryMode.SCRUB and output_path and os.path.exists(output_path):
                 post_pkg = OpcPackage.open(output_path)
                 after_findings = _inspect_all(post_pkg, registry, ctx)
-                package_post = _package_side(post_pkg, budgets, warn)
+                package_post = _package_side(post_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
                 diff = diff_packages(pre_pkg, post_pkg)
 
             observations = _build_observations(
@@ -505,7 +664,7 @@ def build_inventory(
                 settings=settings,
                 before_findings=before_findings,
                 after_findings=after_findings,
-                action_index=action_index,
+                actions_for_spec=actions_for_spec,
                 collector=collector,
                 budgets=budgets,
                 warn=warn,
@@ -534,15 +693,22 @@ def build_inventory(
     inventory = MetadataInventory(
         mode=inventory_mode,
         document=DocumentInfo(
-            input=input_path,
-            output=output_path if inventory_mode is InventoryMode.SCRUB else None,
+            input=_file_ref(input_path),
+            output=(
+                _file_ref(output_path, display_path=output_display_path)
+                if inventory_mode is InventoryMode.SCRUB else None
+            ),
             preset=preset,
             settings={
                 name: bool(getattr(settings, name))
                 for name in sorted(vars(settings)) if name.startswith("clean_")
             },
             generated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            marcut_version=marcut_version,
+            # F18: fall back to the package's own version rather than
+            # leaving this null when a caller does not pass one explicitly
+            # (``_attach_inventory`` always does; direct callers -- tests,
+            # ``marcut inspect`` -- get it for free here).
+            marcut_version=marcut_version or _package_version(),
         ),
         observations=observations,
         observations_truncated=observations_truncated,
@@ -566,6 +732,86 @@ def build_inventory(
     return inventory
 
 
+def _default_explanation(
+    surface: str,
+    value: Any,
+    action: Action,
+    setting: Optional[str],
+    setting_enabled: Optional[bool],
+) -> str:
+    """A one-sentence, human-readable fallback for ``Observation.explanation``
+    (F20) when neither the finding nor its ``ProbeSpec`` supplied one:
+    names the surface, what it held (when short enough to quote), and what
+    happened to it -- or, in inspect mode, what the current settings would
+    do to it.
+    """
+    named = ""
+    if isinstance(value, str) and value and len(value) <= 80:
+        named = f" named '{value}'"
+
+    if action is Action.REPORT_ONLY:
+        if setting_enabled is True:
+            return f"{surface}{named} is present and would be cleaned by the current settings."
+        if setting_enabled is False:
+            return f"{surface}{named} is present and would be preserved by the current settings."
+        return f"{surface}{named} is present."
+    if action is Action.REMOVED:
+        return f"{surface}{named} was removed."
+    if action is Action.REPLACED:
+        return f"{surface}{named} was replaced."
+    if action is Action.ANONYMIZED:
+        return f"{surface}{named} was anonymized."
+    if action is Action.PRESERVED:
+        if setting_enabled is False and setting:
+            return f"{surface}{named} was preserved because '{setting}' is off."
+        return f"{surface}{named} was preserved."
+    if action is Action.INTRODUCED:
+        return f"{surface}{named} is newly present in the output."
+    if action is Action.FAILED:
+        return f"Cleaning {surface} failed during scrubbing."
+    if action is Action.UNSUPPORTED:
+        return f"{surface} could not be processed by this build."
+    return f"{surface}{named}."
+
+
+def _default_evidence(finding: ProbeFinding) -> List[str]:
+    """Cheap fallback evidence (F20) -- the locator and how many matches --
+    for a finding whose probe did not attach anything cheaper/more specific.
+    """
+    evidence: List[str] = []
+    if finding.locator_value:
+        evidence.append(finding.locator_value)
+    if finding.count:
+        evidence.append(f"count={finding.count}")
+    return evidence
+
+
+def _disambiguated_keys(
+    findings: List[ProbeFinding], probe_id: str
+) -> Dict[Tuple[str, str, str], ProbeFinding]:
+    """Key findings by ``ProbeFinding.key()``, disambiguating collisions.
+
+    F10: two findings from the same probe can legitimately share
+    ``(probe_id, part, locator)`` -- e.g. a probe that emits one finding per
+    matching element but reuses a part-level locator. A plain dict
+    comprehension silently keeps only the last one; every earlier finding
+    (and its before/after pairing) vanished without a trace. Repeated keys
+    are now suffixed with an occurrence index so every finding survives and
+    still pairs with its counterpart on the other side, position for
+    position, when both sides repeat the same locator the same number of
+    times.
+    """
+    seen: Dict[Tuple[str, str, str], int] = {}
+    keyed: Dict[Tuple[str, str, str], ProbeFinding] = {}
+    for finding in findings:
+        base = finding.key(probe_id)
+        index = seen.get(base, 0)
+        seen[base] = index + 1
+        key = base if index == 0 else (base[0], base[1], f"{base[2]}#{index}")
+        keyed[key] = finding
+    return keyed
+
+
 def _build_observations(
     *,
     registry: ProbeRegistry,
@@ -573,7 +819,7 @@ def _build_observations(
     settings: MetadataCleaningSettings,
     before_findings: Dict[str, List[ProbeFinding]],
     after_findings: Dict[str, List[ProbeFinding]],
-    action_index: Dict[str, List[ScrubAction]],
+    actions_for_spec,
     collector: _Collector,
     budgets: Budgets,
     warn,
@@ -581,9 +827,9 @@ def _build_observations(
     observations: List[Observation] = []
     for probe in registry.inspectable():
         spec = probe.spec
-        before_by_key = {f.key(spec.id): f for f in before_findings.get(spec.id, [])}
-        after_by_key = {f.key(spec.id): f for f in after_findings.get(spec.id, [])}
-        scrub_actions = action_index.get(spec.id, [])
+        before_by_key = _disambiguated_keys(before_findings.get(spec.id, []), spec.id)
+        after_by_key = _disambiguated_keys(after_findings.get(spec.id, []), spec.id)
+        scrub_actions = actions_for_spec(spec.id)
         setting = spec.setting
         setting_enabled = bool(getattr(settings, setting)) if setting else None
 
@@ -616,13 +862,16 @@ def _build_observations(
                     f"probe={spec.id} part={source.part or '-'}",
                 )
 
+            role = _IDENTITY_ROLE_BY_PROBE.get(spec.id)
             identity_refs = [
                 ref for kind, value in (before or source).identity_values
-                if (ref := collector.add_identity(kind, value, spec.id))
+                if (ref := collector.add_identity(kind, value, spec.id, role))
             ]
             timeline_refs = [
-                ref for kind, value in (before or source).timeline_values
-                if (ref := collector.add_timeline(kind, value, spec.id))
+                ref for kind, value, actor in (
+                    _timeline_entry(entry) for entry in (before or source).timeline_values
+                )
+                if (ref := collector.add_timeline(kind, value, spec.id, actor))
             ]
             location_refs = [
                 ref for value in (before or source).location_values
@@ -647,9 +896,15 @@ def _build_observations(
                 action=action,
                 setting=setting,
                 setting_enabled=setting_enabled,
-                evidence=source.evidence,
+                evidence=source.evidence or _default_evidence(source),
                 glossary_key=spec.glossary_key,
-                explanation=source.explanation or (spec.explanation or None),
+                explanation=source.explanation or spec.explanation or _default_explanation(
+                    spec.surface,
+                    before.before if before is not None else (after.before if after is not None else None),
+                    action,
+                    setting,
+                    setting_enabled,
+                ),
                 identity_refs=identity_refs,
                 timeline_refs=timeline_refs,
                 location_refs=location_refs,
@@ -665,11 +920,37 @@ def _inventory_bytes(inventory: MetadataInventory) -> int:
     return len(json.dumps(inventory.model_dump(mode="json"), default=str).encode("utf-8"))
 
 
+def _cheap_size_estimate(inventory: MetadataInventory) -> int:
+    """A fast, conservative lower-bound estimate of the inventory's
+    serialized size (F12): counts of the collections that dominate a large
+    inventory, times a generous per-item byte guess, with no
+    ``model_dump``/``json.dumps`` pass. Used only to skip that expensive
+    full serialization in the common case where the inventory is obviously
+    nowhere near the byte budget.
+    """
+    parts = 0
+    for side in (inventory.package.pre, inventory.package.post):
+        if side is not None:
+            parts += len(side.parts)
+    return (
+        len(inventory.observations) * 400
+        + parts * 150
+        + len(inventory.timeline) * 150
+        + len(inventory.identities) * 150
+        + len(inventory.locations) * 150
+    )
+
+
 def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     """Shrink the inventory until it fits ``MARCUT_INVENTORY_MAX_BYTES``.
 
-    Drop order (least to most informative, per the design doc): per-part ZIP
-    metadata, observation samples, then observations below ``medium``.
+    Drop order (least to most informative, per the design doc's Q3
+    resolution): per-part ZIP metadata; samples on observations below
+    ``medium`` severity; session ``paragraph_refs`` (a no-op until sessions
+    ship in P7, but the order is fixed here once); observations below
+    ``medium`` severity, entirely; and finally every remaining sample. If
+    the inventory is still over budget after all of that, F13 says so with
+    a distinct terminal warning rather than silently shipping it oversized.
 
     Warnings go straight onto the model: pydantic copied the builder's
     warnings list when the model was constructed, so appending to that list
@@ -679,9 +960,18 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     def warn(code: str, message: str) -> None:
         inventory.warnings.append({"code": code, "message": message})
 
-    if not budgets.max_bytes or _inventory_bytes(inventory) <= budgets.max_bytes:
+    if not budgets.max_bytes:
+        return
+    # F12: skip the expensive full ``json.dumps`` pass entirely when a
+    # cheap, deliberately generous estimate is nowhere near the budget --
+    # the 2x margin means only an inventory that could plausibly be at
+    # least half the budget ever pays for real measurement.
+    if _cheap_size_estimate(inventory) * 2 <= budgets.max_bytes:
+        return
+    if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
+    # 1. Per-part ZIP metadata.
     for side in (inventory.package.pre, inventory.package.post):
         if side is None:
             continue
@@ -694,18 +984,44 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
+    below_medium = SEVERITY_ORDER[Severity.MEDIUM.value]
+
+    # 2. Samples on the least severe observations first.
+    dropped_low_samples = False
     for observation in inventory.observations:
-        observation.samples = []
-    warn(
-        "INVENTORY_BUDGET_DROPPED_SAMPLES",
-        "Observation samples were dropped to keep the inventory within its byte budget.",
-    )
+        if SEVERITY_ORDER.get(observation.severity.value, 99) > below_medium and observation.samples:
+            observation.samples = []
+            dropped_low_samples = True
+    if dropped_low_samples:
+        warn(
+            "INVENTORY_BUDGET_DROPPED_LOW_SEVERITY_SAMPLES",
+            "Samples on low-severity observations were dropped to keep the inventory "
+            "within its byte budget.",
+        )
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
+    # 3. Session paragraph_refs -- sessions ship in P7; ``inventory.sessions``
+    # is always None in P1, so this step is inert today.
+    if inventory.sessions is not None and inventory.sessions.sessions:
+        dropped_refs = False
+        for session in inventory.sessions.sessions:
+            if session.paragraph_refs:
+                session.paragraph_refs = []
+                dropped_refs = True
+        if dropped_refs:
+            warn(
+                "INVENTORY_BUDGET_DROPPED_PARAGRAPH_REFS",
+                "Session paragraph references were dropped to keep the inventory "
+                "within its byte budget.",
+            )
+        if _inventory_bytes(inventory) <= budgets.max_bytes:
+            return
+
+    # 4. Observations below medium severity, entirely.
     kept = [
         obs for obs in inventory.observations
-        if SEVERITY_ORDER.get(obs.severity.value, 99) <= SEVERITY_ORDER[Severity.MEDIUM.value]
+        if SEVERITY_ORDER.get(obs.severity.value, 99) <= below_medium
     ]
     if len(kept) != len(inventory.observations):
         inventory.observations = kept
@@ -714,3 +1030,28 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
             "INVENTORY_BUDGET_DROPPED_OBSERVATIONS",
             "Low-severity observations were dropped to keep the inventory within its byte budget.",
         )
+    if _inventory_bytes(inventory) <= budgets.max_bytes:
+        return
+
+    # 5. Every remaining sample, medium severity and above included.
+    dropped_remaining_samples = False
+    for observation in inventory.observations:
+        if observation.samples:
+            observation.samples = []
+            dropped_remaining_samples = True
+    if dropped_remaining_samples:
+        warn(
+            "INVENTORY_BUDGET_DROPPED_SAMPLES",
+            "Observation samples were dropped to keep the inventory within its byte budget.",
+        )
+    if _inventory_bytes(inventory) <= budgets.max_bytes:
+        return
+
+    # F13: nothing left to drop that would actually shrink the payload much
+    # further without losing the observations/timeline/identities
+    # themselves -- say so distinctly instead of silently shipping an
+    # inventory that is still over budget.
+    warn(
+        "INVENTORY_OVER_BUDGET",
+        "The inventory still exceeds its byte budget after every reduction step.",
+    )

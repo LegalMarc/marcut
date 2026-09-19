@@ -112,7 +112,7 @@ def classify_part(name: str) -> PartKind:
         return PartKind.LABEL_INFO
     if key.startswith("customxml/"):
         return PartKind.CUSTOM_XML
-    if key.startswith("_xmlsignatures/") or "signature" in key:
+    if key.startswith("_xmlsignatures/"):
         return PartKind.SIGNATURE
     if key.startswith("word/media/"):
         return PartKind.MEDIA
@@ -474,6 +474,20 @@ class OpcPackage:
         target = part.name if part is not None else name
         return self._zip.read(target)
 
+    def read_head(self, name: str, max_bytes: int) -> bytes:
+        """The first ``max_bytes`` of a part, decompressed only that far.
+
+        Unlike ``read_part`` (which always inflates the whole entry via
+        ``ZipFile.read``), this streams through ``ZipFile.open`` and stops
+        as soon as it has enough -- for callers (deep-explorer text
+        excerpts) that only ever want a small bounded prefix of a part that
+        could otherwise be arbitrarily large.
+        """
+        part = self.part(name)
+        target = part.name if part is not None else name
+        with self._zip.open(target, "r") as handle:
+            return handle.read(max_bytes)
+
     def _read_optional(self, name: str) -> Optional[bytes]:
         try:
             return self._zip.read(name)
@@ -492,6 +506,17 @@ class OpcPackage:
                     break
                 digest.update(chunk)
         return digest.hexdigest()
+
+    def cached_xml_of(self, name: str):
+        """The parsed root for ``name`` iff it is already in the bounded
+        cache -- ``None`` on a cache miss, without parsing or reading the
+        part. F12: lets a second pass (e.g. the software-fingerprint scan)
+        reuse work a probe already paid for, instead of re-parsing (via
+        ``xml_of``) or re-reading (via ``read_part``) every part again."""
+        part = self.part(name)
+        if part is None:
+            return None
+        return self._xml_cache.get(part.name)
 
     def xml_of(self, name: str):
         """Parse a part as XML, honoring the bounded cache. ``None`` on failure."""

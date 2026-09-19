@@ -10,6 +10,7 @@ import tempfile
 import logging
 from dataclasses import fields
 from typing import List, Dict, Any, Tuple, Optional, Callable, TypedDict, Set
+from .version import __version__
 from .docx_pkg.document import DocxMap
 from .docx_pkg.settings import MetadataCleaningSettings
 from .docx_revisions import accept_revisions_in_docx_bytes
@@ -1899,6 +1900,7 @@ def _finalize_and_write(
                 mode="scrub",
                 warnings=warnings,
                 actions=getattr(dm, "scrub_actions", None),
+                output_display_path=output_path,
             )
             # Validate the in-memory shape before it ever reaches the T7
             # temp write -- a schema-invalid report must never be staged
@@ -2657,6 +2659,27 @@ def _metadata_settings_from_env() -> Tuple[MetadataCleaningSettings, List[str], 
     return metadata_settings, metadata_args, metadata_args_str
 
 
+def _resolve_metadata_preset(settings) -> str:
+    """The effective preset name, env var first, settings-shape fallback.
+
+    F19: ``report["summary"]["metadata_preset"]`` (below) has always fallen
+    back to inferring the preset from the settings themselves when
+    ``MARCUT_METADATA_PRESET`` is unset or invalid (as it is for ``marcut
+    inspect``, which the Swift app's preset picker never touches) --
+    ``_attach_inventory`` read only the env var, so ``document.preset``
+    disagreed with ``summary.metadata_preset`` in the very same report. One
+    definition now backs both.
+    """
+    env_preset = os.environ.get("MARCUT_METADATA_PRESET", "").strip().lower()
+    if env_preset in {"maximum", "balanced", "none", "custom"}:
+        return env_preset
+    if all(not getattr(settings, f.name) for f in fields(settings)):
+        return "none"
+    if all(getattr(settings, f.name) for f in fields(settings)):
+        return "maximum"
+    return "custom"
+
+
 def _default_scrub_report_path(report_path: str, output_path: str):
     if report_path:
         base_dir = os.path.dirname(report_path)
@@ -2754,6 +2777,7 @@ def _attach_inventory(
     mode: str,
     warnings: Optional[List[Dict[str, Any]]] = None,
     actions: Optional[List[Any]] = None,
+    output_display_path: Optional[str] = None,
 ) -> None:
     """Attach the v2 metadata inventory to a scrub/metadata report.
 
@@ -2762,6 +2786,12 @@ def _attach_inventory(
     ``MARCUT_INVENTORY_V2`` is set (docs/design/metadata_inventory_v2.md).
     Building it must never fail a redaction: any error becomes a warning on
     the report, and the report is written without the inventory.
+
+    ``output_path`` is where the output's bytes actually live right now --
+    which, in ``run_redaction``, is a transactional temp path (F1: never the
+    name to report). ``output_display_path`` is the name the user will
+    actually see (the final, non-temp path); it defaults to ``output_path``
+    for callers that already save straight to the final path.
     """
     from .docx_pkg.inventory import build_inventory, inventory_enabled
 
@@ -2776,7 +2806,9 @@ def _attach_inventory(
             mode=mode,
             warnings=list(warnings or []),
             actions=list(actions or []),
-            preset=os.environ.get("MARCUT_METADATA_PRESET") or None,
+            preset=_resolve_metadata_preset(settings),
+            marcut_version=__version__,
+            output_display_path=output_display_path or output_path,
         )
         payload = inventory.model_dump(mode="json")
         # Re-validate the serialized form: the report writer only ever sees
@@ -4471,11 +4503,7 @@ def _build_scrub_report(
         "mime_type": input_file_info.get("mime_type", ""),
         "size_bytes": input_file_info.get("size_bytes", ""),
         "input_sha256": input_file_info.get("sha256", ""),
-        "metadata_preset": (lambda preset: preset if preset in {"maximum", "balanced", "none", "custom"} else (
-            "none" if all(not getattr(settings, f.name) for f in fields(settings)) else
-            "maximum" if all(getattr(settings, f.name) for f in fields(settings)) else
-            "custom"
-        ))(os.environ.get("MARCUT_METADATA_PRESET", "").strip().lower()),
+        "metadata_preset": _resolve_metadata_preset(settings),
     })
     report["summary"]["report_type"] = report["summary"].get("report_type", "scrub")
 

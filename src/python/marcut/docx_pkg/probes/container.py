@@ -12,13 +12,13 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ..opc.package import PartKind
 from ..opc.reltypes import is_ink_relationship_type
-from ..zip_postprocess import (
-    STANDARD_REL_PREFIXES,
-    _is_file_path,
-    _is_internal_url,
-    _is_unc_path,
-    _is_user_path,
+from ..opc.targets import (
+    is_file_path as _is_file_path,
+    is_internal_url as _is_internal_url,
+    is_unc_path as _is_unc_path,
+    is_user_path as _is_user_path,
 )
+from ..zip_postprocess import STANDARD_REL_PREFIXES
 from ._util import NS, part_xml
 from .base import (
     Category,
@@ -114,7 +114,7 @@ def _external_targets_inspect(
         targets = sorted({rel.target for rel in hits})
         return [ProbeFinding(
             locator_kind=LocatorKind.REL,
-            locator_value=hits[0].rels_path,
+            locator_value="*.rels",
             before=ctx.sample(targets),
             count=len(hits),
             samples=ctx.sample(targets),
@@ -135,7 +135,7 @@ def _ole_sources_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     targets = sorted({rel.target for rel in hits})
     return [ProbeFinding(
         locator_kind=LocatorKind.REL,
-        locator_value=hits[0].rels_path,
+        locator_value="*.rels",
         before=ctx.sample(targets),
         count=len(hits),
         samples=ctx.sample(targets),
@@ -189,7 +189,7 @@ def _ink_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     if ink_rels:
         findings.append(ProbeFinding(
             locator_kind=LocatorKind.REL,
-            locator_value=ink_rels[0].rels_path,
+            locator_value="*.rels",
             before=sorted({rel.target for rel in ink_rels}),
             count=len(ink_rels),
             evidence=[f"{rel.rels_path}#{rel.r_id}" for rel in ink_rels[: ctx.max_samples]],
@@ -204,7 +204,7 @@ def _hyperlink_rels_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     targets = sorted({rel.target for rel in hyperlinks if rel.target})
     return [ProbeFinding(
         locator_kind=LocatorKind.REL,
-        locator_value=hyperlinks[0].rels_path,
+        locator_value="*.rels",
         before=ctx.sample(targets),
         count=len(hyperlinks),
         samples=ctx.sample(targets),
@@ -241,7 +241,12 @@ def _comment_parts_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
         count=len(entries),
         samples=ctx.sample(entries),
         identity_values=[("person", a) for a in sorted(set(authors))],
-        timeline_values=[("comment", d) for d in dates[: ctx.max_samples]],
+        # F6: carry the comment's author alongside its date so the timeline
+        # can show who left it, not just when.
+        timeline_values=[
+            ("comment", e["date"], e["author"] or None)
+            for e in entries[: ctx.max_samples] if e["date"]
+        ],
     )]
 
 

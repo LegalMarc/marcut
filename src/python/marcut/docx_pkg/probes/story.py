@@ -8,7 +8,7 @@ which reads from the package's bounded XML cache.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ._util import NS, local_name, story_roots, xml_parts
 from .base import (
@@ -79,7 +79,9 @@ def _track_changes_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     findings: List[ProbeFinding] = []
     for part, root in story_roots(pkg):
         authors: List[str] = []
-        dates: List[str] = []
+        # (date, author) pairs, in document order, so each timeline event
+        # can carry its actor (F6) instead of two unrelated flat lists.
+        dated_events: List[Tuple[str, Optional[str]]] = []
         total = 0
         for element in root.iter():
             if local_name(element.tag) not in REVISION_TAGS:
@@ -92,7 +94,7 @@ def _track_changes_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             if author:
                 authors.append(author)
             if date:
-                dates.append(date)
+                dated_events.append((date, author or None))
         if not total:
             continue
         unique_authors = sorted(set(authors))
@@ -104,7 +106,9 @@ def _track_changes_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             count=total,
             samples=ctx.sample(unique_authors),
             identity_values=[("person", a) for a in unique_authors],
-            timeline_values=[("revision", d) for d in dates[: ctx.max_samples]],
+            timeline_values=[
+                ("revision", date, author) for date, author in dated_events[: ctx.max_samples]
+            ],
         ))
     return findings
 

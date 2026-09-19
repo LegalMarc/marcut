@@ -108,6 +108,9 @@ def _core_inspect(path: str, category: Category) -> Callable[[Any, InspectContex
                 locator_value=path,
                 before=ctx.bounded(value),
                 count=1,
+                # F20: cheap, concrete evidence -- the element that carried
+                # the value -- rather than leaving it empty.
+                evidence=[path],
             )
             if category in _IDENTITY_CATEGORIES:
                 kind = "email" if "@" in value else "person"
@@ -147,6 +150,8 @@ def _app_inspect(tags: Tuple[str, ...], category: Category) -> Callable[[Any, In
                     locator_value=f"ep:{tag}",
                     before=ctx.bounded(value),
                     count=1,
+                    # F20: cheap, concrete evidence -- the element name.
+                    evidence=[f"ep:{tag}"],
                 )
                 if category is Category.ORGANIZATION:
                     finding.identity_values = [("org", value)]
