@@ -272,6 +272,8 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedAvailableSeverities: [InventorySeverity] = []
     private var cachedIdentityGraph = IdentityLinker.Graph.empty
     private var cachedTimeline = TimelineAnalyzer.Model.empty
+    private var cachedFilteredTimelinePoints: [TimelineAnalyzer.Point] = []
+    private var cachedFilteredUnplacedTimelineEvents: [TimelineAnalyzer.UnplacedEvent] = []
     private var cachedLocations: [InventoryLocation] = []
     private var cachedCorrelationIDs: [InventoryCorrelationID] = []
     private var cachedContentLeaks: [InventoryContentLeak] = []
@@ -297,6 +299,8 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedAvailableSeverities = []
             cachedIdentityGraph = .empty
             cachedTimeline = .empty
+            cachedFilteredTimelinePoints = []
+            cachedFilteredUnplacedTimelineEvents = []
             cachedLocations = []
             cachedCorrelationIDs = []
             cachedContentLeaks = []
@@ -334,6 +338,21 @@ final class MetadataExplorerViewModel: ObservableObject {
             snapshot: snapshot
         )
         cachedTimeline = TimelineAnalyzer.build(inventory: inventory, now: now(), snapshot: snapshot)
+
+        // F3: `filteredTimelinePoints`/`filteredUnplacedTimelineEvents` used to
+        // re-filter the whole timeline by the search box on every access -- every
+        // `TimelineSectionView.body` evaluation, including ones the query never
+        // changed -- rather than being part of this generation-keyed cache.
+        let trimmedQuery = query.trimmingCharacters(in: .whitespaces)
+        if trimmedQuery.isEmpty {
+            cachedFilteredTimelinePoints = cachedTimeline.points
+            cachedFilteredUnplacedTimelineEvents = cachedTimeline.unplaced
+        } else {
+            let allowed = Set(InventoryFilter.timelineEvents(inventory.timeline, query: query).map(\.id))
+            cachedFilteredTimelinePoints = cachedTimeline.points.filter { allowed.contains($0.id) }
+            cachedFilteredUnplacedTimelineEvents = cachedTimeline.unplaced.filter { allowed.contains($0.id) }
+        }
+
         cachedLocations = InventoryFilter.locations(
             inventory.locations, query: query, snapshot: snapshot, observations: inventory.observations
         )
@@ -344,15 +363,13 @@ final class MetadataExplorerViewModel: ObservableObject {
         cachedContentLeaks = InventoryFilter.contentLeaks(inventory.contentLeakage, query: query, snapshot: snapshot)
 
         // F7: section badges must equal what the section body actually shows --
-        // computed after the snapshot/search-filtered collections above exist, so
-        // it reads their counts (via `filteredTimelinePoints`/
-        // `filteredUnplacedTimelineEvents`, which are cache hits at this point)
+        // computed after the snapshot/search-filtered collections above exist,
         // rather than the inventory's raw, unfiltered totals.
         cachedSectionCounts = Self.makeSectionCounts(
             inventory: inventory,
             filtered: cachedFiltered,
             identityCount: cachedIdentityGraph.nodes.count,
-            timelineCount: filteredTimelinePoints.count + filteredUnplacedTimelineEvents.count,
+            timelineCount: cachedFilteredTimelinePoints.count + cachedFilteredUnplacedTimelineEvents.count,
             locationCount: cachedLocations.count,
             correlationCount: cachedCorrelationIDs.count,
             leakCount: cachedContentLeaks.count
@@ -382,27 +399,15 @@ final class MetadataExplorerViewModel: ObservableObject {
     }
 
     /// The points the chart draws: the analyzed model restricted to the events the
-    /// search box matches (by kind and actor).
+    /// search box matches (by kind and actor). Memoized alongside `timeline` (F3).
     var filteredTimelinePoints: [TimelineAnalyzer.Point] {
-        let model = timeline
-        guard let inventory, !criteria.query.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return model.points
-        }
-        let allowed = Set(
-            InventoryFilter.timelineEvents(inventory.timeline, query: criteria.query).map(\.id)
-        )
-        return model.points.filter { allowed.contains($0.id) }
+        recomputeIfNeeded()
+        return cachedFilteredTimelinePoints
     }
 
     var filteredUnplacedTimelineEvents: [TimelineAnalyzer.UnplacedEvent] {
-        let model = timeline
-        guard let inventory, !criteria.query.trimmingCharacters(in: .whitespaces).isEmpty else {
-            return model.unplaced
-        }
-        let allowed = Set(
-            InventoryFilter.timelineEvents(inventory.timeline, query: criteria.query).map(\.id)
-        )
-        return model.unplaced.filter { allowed.contains($0.id) }
+        recomputeIfNeeded()
+        return cachedFilteredUnplacedTimelineEvents
     }
 
     var filteredLocations: [InventoryLocation] {
@@ -548,6 +553,84 @@ final class MetadataExplorerViewModel: ObservableObject {
         residualSortCount += 1
         cachedSortedResiduals = (inventory?.residuals ?? []).sorted(using: order)
         return cachedSortedResiduals
+    }
+
+    // MARK: F3 -- memoized sorts for the insight-section tables
+    //
+    // `IdentitiesSectionView`/`LocationsSectionView`/`CorrelationSectionView`/
+    // `ContentLeakageSectionView` used to sort their (already filtered) list
+    // inline in `body` -- `graph.nodes.sorted(using: sortOrder)` and friends --
+    // which re-sorted the whole list on every SwiftUI render, including ones
+    // neither the filter nor the sort order changed. Each follows the same
+    // (derivedKey, sortOrder) cache `sortedObservations(order:)`/
+    // `sortedResiduals(order:)` already use.
+
+    private var cachedSortedIdentityNodes: [IdentityLinker.Node] = []
+    private var cachedIdentitySortOrder: [KeyPathComparator<IdentityLinker.Node>] = []
+    private var cachedIdentitySortDerivedKey: DerivedKey?
+    private(set) var identitySortCount = 0
+
+    func sortedIdentityNodes(order: [KeyPathComparator<IdentityLinker.Node>]) -> [IdentityLinker.Node] {
+        recomputeIfNeeded()
+        if cachedIdentitySortDerivedKey == derivedKey, cachedIdentitySortOrder == order {
+            return cachedSortedIdentityNodes
+        }
+        cachedIdentitySortDerivedKey = derivedKey
+        cachedIdentitySortOrder = order
+        identitySortCount += 1
+        cachedSortedIdentityNodes = cachedIdentityGraph.nodes.sorted(using: order)
+        return cachedSortedIdentityNodes
+    }
+
+    private var cachedSortedLocations: [InventoryLocation] = []
+    private var cachedLocationSortOrder: [KeyPathComparator<InventoryLocation>] = []
+    private var cachedLocationSortDerivedKey: DerivedKey?
+    private(set) var locationSortCount = 0
+
+    func sortedLocations(order: [KeyPathComparator<InventoryLocation>]) -> [InventoryLocation] {
+        recomputeIfNeeded()
+        if cachedLocationSortDerivedKey == derivedKey, cachedLocationSortOrder == order {
+            return cachedSortedLocations
+        }
+        cachedLocationSortDerivedKey = derivedKey
+        cachedLocationSortOrder = order
+        locationSortCount += 1
+        cachedSortedLocations = cachedLocations.sorted(using: order)
+        return cachedSortedLocations
+    }
+
+    private var cachedSortedCorrelationIDs: [InventoryCorrelationID] = []
+    private var cachedCorrelationSortOrder: [KeyPathComparator<InventoryCorrelationID>] = []
+    private var cachedCorrelationSortDerivedKey: DerivedKey?
+    private(set) var correlationSortCount = 0
+
+    func sortedCorrelationIDs(order: [KeyPathComparator<InventoryCorrelationID>]) -> [InventoryCorrelationID] {
+        recomputeIfNeeded()
+        if cachedCorrelationSortDerivedKey == derivedKey, cachedCorrelationSortOrder == order {
+            return cachedSortedCorrelationIDs
+        }
+        cachedCorrelationSortDerivedKey = derivedKey
+        cachedCorrelationSortOrder = order
+        correlationSortCount += 1
+        cachedSortedCorrelationIDs = cachedCorrelationIDs.sorted(using: order)
+        return cachedSortedCorrelationIDs
+    }
+
+    private var cachedSortedContentLeaks: [InventoryContentLeak] = []
+    private var cachedContentLeakSortOrder: [KeyPathComparator<InventoryContentLeak>] = []
+    private var cachedContentLeakSortDerivedKey: DerivedKey?
+    private(set) var contentLeakSortCount = 0
+
+    func sortedContentLeaks(order: [KeyPathComparator<InventoryContentLeak>]) -> [InventoryContentLeak] {
+        recomputeIfNeeded()
+        if cachedContentLeakSortDerivedKey == derivedKey, cachedContentLeakSortOrder == order {
+            return cachedSortedContentLeaks
+        }
+        cachedContentLeakSortDerivedKey = derivedKey
+        cachedContentLeakSortOrder = order
+        contentLeakSortCount += 1
+        cachedSortedContentLeaks = cachedContentLeaks.sorted(using: order)
+        return cachedSortedContentLeaks
     }
 
     // MARK: Facets

@@ -262,7 +262,7 @@ struct IdentitiesSectionView: View {
     // MARK: Table
 
     private var identityTable: some View {
-        Table(graph.nodes.sorted(using: sortOrder), selection: $viewModel.selectedIdentityIDs,
+        Table(viewModel.sortedIdentityNodes(order: sortOrder), selection: $viewModel.selectedIdentityIDs,
               sortOrder: $sortOrder)
         {
             TableColumn("Identity", value: \.value) { node in

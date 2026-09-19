@@ -72,7 +72,10 @@ struct LocationsSectionView: View {
     }
 
     private var table: some View {
-        Table(locations.sorted(using: sortOrder), selection: $viewModel.selectedLocationIDs, sortOrder: $sortOrder) {
+        Table(
+            viewModel.sortedLocations(order: sortOrder), selection: $viewModel.selectedLocationIDs,
+            sortOrder: $sortOrder
+        ) {
             TableColumn("Value", value: \.value) { location in
                 Text(location.value)
                     .font(.system(size: 11, design: .monospaced))

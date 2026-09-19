@@ -48,7 +48,7 @@ struct ContentLeakageSectionView: View {
     }
 
     private var table: some View {
-        Table(rows.sorted(using: sortOrder), selection: $selection, sortOrder: $sortOrder) {
+        Table(viewModel.sortedContentLeaks(order: sortOrder), selection: $selection, sortOrder: $sortOrder) {
             TableColumn("Kind", value: \.kind) { leak in
                 Text(leak.kind).font(.system(size: 11))
             }

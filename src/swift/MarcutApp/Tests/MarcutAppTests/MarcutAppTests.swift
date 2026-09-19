@@ -4271,6 +4271,88 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(viewModel.sortedResiduals(order: order).isEmpty, "a reload drops the cached rows")
     }
 
+    /// F3: `IdentitiesSectionView`/`LocationsSectionView`/`CorrelationSectionView`/
+    /// `ContentLeakageSectionView` used to sort their table's rows inline in
+    /// `body` on every SwiftUI render. Each now goes through the same
+    /// (derivedKey, sortOrder) memoized cache `sortedObservations`/
+    /// `sortedResiduals` use.
+    func testExplorerInsightSectionSortsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try makeInventoryJSON(
+            identities: [
+                identityJSON(id: "idn_b", kind: "person", value: "Bravo"),
+                identityJSON(id: "idn_a", kind: "person", value: "Alpha"),
+            ],
+            locations: [
+                ["id": "loc_b", "value": "b", "kind": "url", "sources": ["s"]],
+                ["id": "loc_a", "value": "a", "kind": "url", "sources": ["s"]],
+            ],
+            correlationIDs: [
+                ["id": "cor_b", "kind": "rsid", "value": "b", "sources": ["s"]],
+                ["id": "cor_a", "kind": "rsid", "value": "a", "sources": ["s"]],
+            ],
+            contentLeakage: [
+                ["id": "leak_b", "kind": "b", "scanned_by_redaction": true, "action": "preserved", "source": "s"],
+                ["id": "leak_a", "kind": "a", "scanned_by_redaction": true, "action": "preserved", "source": "s"],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let identityOrder = [KeyPathComparator(\IdentityLinker.Node.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedIdentityNodes(order: identityOrder).map(\.id), ["idn_a", "idn_b"])
+        XCTAssertEqual(viewModel.identitySortCount, 1)
+        _ = viewModel.sortedIdentityNodes(order: identityOrder)
+        XCTAssertEqual(viewModel.identitySortCount, 1, "same order, same generation: cache hit")
+
+        let locationOrder = [KeyPathComparator(\InventoryLocation.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedLocations(order: locationOrder).map(\.id), ["loc_a", "loc_b"])
+        XCTAssertEqual(viewModel.locationSortCount, 1)
+        _ = viewModel.sortedLocations(order: locationOrder)
+        XCTAssertEqual(viewModel.locationSortCount, 1, "same order, same generation: cache hit")
+
+        let correlationOrder = [KeyPathComparator(\InventoryCorrelationID.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedCorrelationIDs(order: correlationOrder).map(\.id), ["cor_a", "cor_b"])
+        XCTAssertEqual(viewModel.correlationSortCount, 1)
+        _ = viewModel.sortedCorrelationIDs(order: correlationOrder)
+        XCTAssertEqual(viewModel.correlationSortCount, 1, "same order, same generation: cache hit")
+
+        let leakOrder = [KeyPathComparator(\InventoryContentLeak.kind, order: .forward)]
+        XCTAssertEqual(viewModel.sortedContentLeaks(order: leakOrder).map(\.id), ["leak_a", "leak_b"])
+        XCTAssertEqual(viewModel.contentLeakSortCount, 1)
+        _ = viewModel.sortedContentLeaks(order: leakOrder)
+        XCTAssertEqual(viewModel.contentLeakSortCount, 1, "same order, same generation: cache hit")
+
+        // A criteria change bumps the generation, so a subsequent identical-order
+        // sort call is a fresh recompute, not a stale cache hit.
+        viewModel.criteria.query = "alpha"
+        _ = viewModel.sortedIdentityNodes(order: identityOrder)
+        XCTAssertEqual(viewModel.identitySortCount, 2, "a criteria change is a cache miss")
+    }
+
+    /// F3: the timeline chart's search-filtered points/unplaced events are also
+    /// memoized on the generation-keyed cache rather than re-filtered on every
+    /// access.
+    func testExplorerFilteredTimelinePointsAreMemoized() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T00:00:00Z"),
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["c", "m"])
+        let countAfterFirstAccess = viewModel.recomputeCount
+        for _ in 0 ..< 5 {
+            _ = viewModel.filteredTimelinePoints
+            _ = viewModel.filteredUnplacedTimelineEvents
+        }
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess, "repeated access must not recompute")
+
+        viewModel.criteria.query = "created"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["c"])
+        XCTAssertGreaterThan(viewModel.recomputeCount, countAfterFirstAccess, "a criteria change is a cache miss")
+    }
+
     /// A loaded inventory lands on the Overview with a derived overview model.
     func testExplorerViewModelLoadsIntoOverview() throws {
         let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))

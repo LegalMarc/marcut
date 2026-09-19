@@ -52,7 +52,7 @@ struct CorrelationSectionView: View {
     }
 
     private var table: some View {
-        Table(rows.sorted(using: sortOrder), sortOrder: $sortOrder) {
+        Table(viewModel.sortedCorrelationIDs(order: sortOrder), sortOrder: $sortOrder) {
             TableColumn("Kind", value: \.kind) { row in
                 Text(row.kind).font(.system(size: 11))
             }
