@@ -1,6 +1,15 @@
 # Design Spike: Decomposing SettingsView.swift and DocumentRedactionViewModel.swift
 
-Status: Design spike (no code changes). Companion to issue #24. Prereq 1
+Status: Implemented. Every slice in §4 (1-9, issues #103-#111) has landed; see each slice's
+"done" note below and the `BatchCoordinator` note that follows for what shipped in the final
+slice. What landed: `SettingsView.swift` split into `AppTheme`, `OverrideEditorSheet`,
+`ExcludedWordMatchPreview`, `ScrollableTextEditor`, `ModelSelectionRow`, `FeatureRow`,
+`FirstRunSetupView`, `SettingsProfileIO`, `SettingsOverridesController`, and
+`AdvancedModeDefaultsMigrator`; `DocumentRedactionViewModel.swift` split into `ProgressMonitor`,
+`EnvironmentDiagnosticsService`, `DocumentShareService`, `OutputArtifactManager`, `ProcessRunner`,
+and `BatchCoordinator`. Every extraction ran the §3.3 verification loop (characterization tests
+unmodified except construction, zero golden diffs, `swift build`/`swift test`/the Python suite
+green) before landing. Companion to issue #24. Prereq 1
 (#97 -- `PermissionManager` safe under `swift test`) is done: constructing
 `SettingsView` and calling `DocumentRedactionViewModel.processAllDocuments`
 no longer aborts the test process. The two references below to that crash
@@ -641,18 +650,41 @@ depend on the characterization tests from §3.2 landing first.
    Verification per §3.3: `swift build` + `swift test` green, SwiftFormat
    lint clean, zero golden diffs before and after.
 
-9. **`BatchCoordinator` extraction** — depends on `ProcessRunner` (slice 8)
-   and the `updateState()` characterization test (§3.2 item 1). Also the
-   piece most tied to `processingTasks`/`Task` cancellation and pending-job
-   persistence (`persistPendingBatchJobIfNeeded`, `resumePendingJob`,
-   `discardPendingJob`), so pending-job recovery should get its own
-   characterization test (simulate a crash mid-batch by constructing a
-   `PendingBatchJobRecord` on disk and asserting `resumePendingJob`/
-   `discardPendingJob` behavior) before this slice, not just before slice 9
-   specifically — it protects slices 8 and 9 both. Land last of all nine
-   slices; by this point `DocumentRedactionViewModel` should already be
-   close to its target ~400–500 line size, so this final slice can be
-   reviewed against a much smaller, easier-to-reason-about host file.
+9. **`BatchCoordinator` extraction** — **done (#111)**: `processAllDocuments`,
+   `scrubMetadataOnly`, `generateMetadataReportsInPlace`, `needsRedaction`,
+   `stopProcessing`, `retryDocument`/`retryFailedDocuments`/
+   `retryFailedDocumentsHandler`, and the state that drives a document's
+   in-flight lifecycle (`processingTasks`, `activeAttemptTokens`) moved into
+   a `BatchCoordinator` collaborator that holds `outputArtifactManager`/
+   `progressMonitor`/`processRunner` directly (all three already-extracted,
+   with no reach back into this one) and reaches back into the view model
+   via closures for `updateState` and the `batchETA` sink. The view model
+   keeps thin forwarding methods for every call site, plus a handful of new
+   minimal seams (`abandonAttempt(for:)`, `cancelProcessingTask(for:)`,
+   `removeProcessingTask(for:)`) for the small number of call sites that
+   stay on the view model (`handleSystemWake`, the `progressMonitor.failItem`
+   closure, `removeDocument`, `finalizeProcessing`) but still needed to
+   touch state that moved. `mintAttemptToken`/`isAttemptCurrent`/
+   `registerProcessingTask`/`isProcessingCancelled` -- the seam `ProcessRunner`
+   (#110) already called through -- kept their shape; only their owner
+   changed, from the view model to `BatchCoordinator`. Pending-job recovery's
+   own characterization coverage (mentioned below as a prerequisite) was
+   already in place from #101's pending-job tests, which passed unmodified
+   through this extraction. Verification per §3.3: `swift build` + `swift
+   test` green, SwiftFormat lint clean, zero golden diffs before and after.
+   This slice does **not** land `DocumentRedactionViewModel` at this doc's
+   original ~400-500 line estimate: the file is 1,729 lines after this slice,
+   not because anything here is incomplete, but because §2.1's own "stays on
+   the view model directly" list -- most notably `validateDocxStructure`
+   (~385 lines) and its `extractWordCount` companion (~60 lines), plus the
+   thin forwarding methods every prior slice (#104-#110) left behind on
+   purpose to keep `ContentView.swift`/test call sites unchanged -- was
+   always going to keep the host file well above that estimate. The
+   ~400-500 estimate in §2.1 predates those "stays" decisions and is
+   superseded by them; extracting `validateDocxStructure` into its own
+   collaborator would be a reasonable follow-up, but it is a security/
+   data-integrity-relevant function explicitly out of this issue's scope, so
+   it is not done here.
 
 Each slice above is independently mergeable, does not require any other
 slice to be in flight simultaneously (later slices depend on earlier ones

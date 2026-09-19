@@ -12,11 +12,11 @@ import UniformTypeIdentifiers
 /// (`DocumentItem.metadataReportErrorMessage` etc.) is set directly since `DocumentItem` is
 /// itself an `ObservableObject` reference passed in, the same way `DocumentShareService` sets
 /// `item.errorMessage` directly. The view model keeps thin forwarding methods for every call site
-/// -- both its own remaining `processAllDocuments`/`scrubMetadataOnly`/`retryDocument`/
-/// `generateMetadataReportsInPlace` (which stays on the view model until #111) and
-/// `ContentView.swift`'s direct calls -- so none of those call sites changed.
-/// `generateMetadataReport`/`scrubDocumentMetadataOnly` themselves moved into `ProcessRunner` at
-/// #110, which reaches this type's methods directly rather than through the view model.
+/// -- both `ContentView.swift`'s direct calls and, since #111's `BatchCoordinator` extraction,
+/// `batchCoordinator`'s `processAllDocuments`/`scrubMetadataOnly`/`retryDocument`/
+/// `generateMetadataReportsInPlace`, which reach this type's methods directly -- so none of those
+/// call sites changed. `generateMetadataReport`/`scrubDocumentMetadataOnly` themselves moved into
+/// `ProcessRunner` at #110, which also reaches this type's methods directly.
 @MainActor
 final class OutputArtifactManager {
     /// Injected `UserDefaults` suite, mirroring `DocumentRedactionViewModel.defaults`.

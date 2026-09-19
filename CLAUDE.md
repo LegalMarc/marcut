@@ -54,6 +54,13 @@ All Python sources live under `src/python/marcut/`, all Swift sources under `src
 - **PythonKitBridge.swift** - PythonKit integration: BeeWare framework init, timeout system, deadline-marker env var
 - **PythonBridge.swift** - Ollama process management, model download/readiness, notifications; used alongside PythonKit, not a legacy fallback
 - **ModelCatalog.swift** / **BundleResourceLocator.swift** - Swift-side loader for the shared `models.json` catalog
+- **DocumentRedactionViewModel.swift** - `@MainActor`/`@Published` UI-state owner and state machine for the document list; delegates to the collaborators below rather than doing their work itself (`docs/design/view_controller_decomposition.md`, #103-#111)
+- **ProgressMonitor.swift** - Heartbeat/stall watchdog, batch-ETA estimation, and PythonKit progress-to-stage mapping, extracted from the view model (#104)
+- **EnvironmentDiagnosticsService.swift** - Environment/model readiness, status, recovery, and download orchestration, extracted from the view model (#105)
+- **DocumentShareService.swift** - Share/export flow (`shareDocument`, `shareFinalRedactedCopy`, the review-copy confirmation and share-sheet presentation), extracted from the view model (#107)
+- **OutputArtifactManager.swift** - Output-directory resolution/permissions, report open/save/export, and metadata-report error state, extracted from the view model (#109)
+- **ProcessRunner.swift** - Single-document execution, the direct PythonKit call boundary (`processDocument`, `processDocumentWithPythonKit`, the `MARCUT_*` environment setup), extracted from the view model (#110)
+- **BatchCoordinator.swift** - Batch orchestration (`processAllDocuments`, `scrubMetadataOnly`, `generateMetadataReportsInPlace`, `stopProcessing`, retry), plus the `processingTasks`/`activeAttemptTokens` in-flight-attempt state; the last of the nine extraction slices, extracted from the view model (#111)
 
 ### Processing Pipeline
 1. Rule-based detection for structured PII

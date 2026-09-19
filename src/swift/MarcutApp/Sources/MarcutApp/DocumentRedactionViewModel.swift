@@ -157,15 +157,20 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// (`docs/design/view_controller_decomposition.md` §2.1, slice 3). `lazy` for the same
     /// two-phase-init reason as `llmPreflightCheck`/`modelReadinessCheck` above --
     /// its closures capture `self` weakly and read/write state (`items`, `hasProcessingDocuments`,
-    /// `activeAttemptTokens`, `pythonRunner`, `batchETA`) that isn't available at property-default
-    /// evaluation time. `activeAttemptTokens` stays here rather than moving with the rest of the
-    /// heartbeat state until #111.
-    lazy var progressMonitor = ProgressMonitor(
+    /// `pythonRunner`, `batchETA`) that isn't available at property-default evaluation time.
+    /// `failItem` drops the stalled item's attempt token via `batchCoordinator.abandonAttempt(for:)`
+    /// (#111) rather than reaching into `activeAttemptTokens` directly, since that dictionary now
+    /// lives on `batchCoordinator`. The explicit `: ProgressMonitor` below is required, not
+    /// redundant: `failItem` reaches `self.batchCoordinator`, whose own initializer further down
+    /// embeds `progressMonitor` as a value, and without the annotation Swift's type inference
+    /// reports a circular reference across the two properties.
+    // swiftformat:disable:next redundantType
+    lazy var progressMonitor: ProgressMonitor = ProgressMonitor(
         itemsProvider: { [weak self] in self?.items ?? [] },
         hasProcessingDocuments: { [weak self] in self?.hasProcessingDocuments ?? false },
         failItem: { [weak self] item in
             guard let self else { return }
-            self.activeAttemptTokens.removeValue(forKey: item.id)
+            self.batchCoordinator.abandonAttempt(for: item.id)
             self.pythonRunner?.cancelCurrentOperation(source: "heartbeat_watchdog_stall")
             self.finalizeProcessing(for: item)
         },
@@ -216,13 +221,18 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// (`docs/design/view_controller_decomposition.md` §2.1, slice 8). `lazy` for the same
     /// two-phase-init reason as `outputArtifactManager` above. Holds `outputArtifactManager`/
     /// `progressMonitor` directly -- both are themselves already-extracted collaborators with no
-    /// reach back into this one -- and reaches back into the view model via closures only for
-    /// what this slice's scope note keeps here: `processingTasks`/`activeAttemptTokens` (until
-    /// #111), and `updateState`/`validateDocxStructure`/`finalizeProcessing`/
-    /// `assignFailureMessageIfNeeded`/`loadFailureReport`/`markMetadataScrubUsed` (this design
-    /// doc's own §2.1 "stays on the view model directly" list; the first four of those six are
-    /// also called directly by name from `@testable import MarcutApp` tests).
-    lazy var processRunner = ProcessRunner(
+    /// reach back into this one -- and reaches back into the view model via closures for
+    /// `updateState`/`validateDocxStructure`/`finalizeProcessing`/`assignFailureMessageIfNeeded`/
+    /// `loadFailureReport`/`markMetadataScrubUsed` (this design doc's own §2.1 "stays on the view
+    /// model directly" list; the first four of those six are also called directly by name from
+    /// `@testable import MarcutApp` tests). `mintAttemptToken`/`isAttemptCurrent`/
+    /// `registerProcessingTask`/`isProcessingCancelled` now route through `batchCoordinator`
+    /// (#111), which owns `processingTasks`/`activeAttemptTokens` -- the closure shape here is
+    /// unchanged from #110, only which object answers it. The explicit `: ProcessRunner` below is
+    /// required for the same circular-reference reason as `progressMonitor` above:
+    /// `batchCoordinator`'s initializer further down embeds `processRunner` as a value.
+    // swiftformat:disable:next redundantType
+    lazy var processRunner: ProcessRunner = ProcessRunner(
         defaults: defaults,
         pythonBridge: pythonBridge,
         outputArtifactManager: outputArtifactManager,
@@ -238,10 +248,36 @@ final class DocumentRedactionViewModel: ObservableObject {
         finalizeProcessing: { [weak self] item in self?.finalizeProcessing(for: item) },
         assignFailureMessageIfNeeded: { [weak self] item in self?.assignFailureMessageIfNeeded(item) },
         loadFailureReport: { [weak self] path in self?.loadFailureReport(at: path) },
-        mintAttemptToken: { [weak self] itemId in self?.mintAttemptToken(for: itemId) ?? UUID() },
-        isAttemptCurrent: { [weak self] itemId, token in self?.isAttemptCurrent(itemId, token) ?? false },
-        registerProcessingTask: { [weak self] itemId, task in self?.registerProcessingTask(itemId, task) },
-        isProcessingCancelled: { [weak self] itemId in self?.isProcessingCancelled(itemId) ?? false }
+        mintAttemptToken: { [weak self] itemId in self?.batchCoordinator.mintAttemptToken(for: itemId) ?? UUID() },
+        isAttemptCurrent: { [weak self] itemId, token in
+            self?.batchCoordinator.isAttemptCurrent(itemId, token) ?? false
+        },
+        registerProcessingTask: { [weak self] itemId, task in
+            self?.batchCoordinator.registerProcessingTask(itemId, task)
+        },
+        isProcessingCancelled: { [weak self] itemId in self?.batchCoordinator.isProcessingCancelled(itemId) ?? false }
+    )
+
+    /// Batch orchestration collaborator, the last of the nine extraction slices
+    /// (`docs/design/view_controller_decomposition.md` §2.1, #111). `lazy` for the same
+    /// two-phase-init reason as `processRunner` above. Holds `outputArtifactManager`/
+    /// `progressMonitor`/`processRunner` directly -- all three are themselves already-extracted
+    /// collaborators with no reach back into this one -- and reaches back into the view model via
+    /// closures for `updateState` and the `batchETA` sink, the two things this slice's scope note
+    /// keeps `@Published` here. The explicit `: BatchCoordinator` below closes the same
+    /// circular-reference cycle described on `progressMonitor`/`processRunner` above -- this
+    /// property is the other end of it.
+    // swiftformat:disable:next redundantType
+    lazy var batchCoordinator: BatchCoordinator = BatchCoordinator(
+        defaults: defaults,
+        pythonBridge: pythonBridge,
+        outputArtifactManager: outputArtifactManager,
+        progressMonitor: progressMonitor,
+        processRunner: processRunner,
+        runnerProvider: { [weak self] in self?.runnerProvider() },
+        itemsProvider: { [weak self] in self?.items ?? [] },
+        updateState: { [weak self] in self?.updateState() },
+        setBatchETA: { [weak self] eta in self?.batchETA = eta }
     )
 
     init(
@@ -324,11 +360,10 @@ final class DocumentRedactionViewModel: ObservableObject {
     }
 
     deinit {
-        // Clean up all running tasks to prevent memory leaks
-        for (_, task) in processingTasks {
-            task.cancel()
-        }
-        processingTasks.removeAll()
+        // `processingTasks` now lives on `batchCoordinator` (#111); it cancels its own
+        // in-flight tasks on its own `deinit`, which runs automatically when this view model
+        // deallocates and releases its `lazy var batchCoordinator` -- the same pattern
+        // `ProgressMonitor` already uses for `heartbeatTasks`.
 
         for token in pythonInitObservers {
             NotificationCenter.default.removeObserver(token)
@@ -348,50 +383,6 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// (`docs/design/view_controller_decomposition.md` §3.2 item 5). Defaults to `.standard` in
     /// production; every call site keeps its plain-argument form unchanged.
     let defaults: UserDefaults
-    private var processingTasks: [UUID: Task<Void, Never>] = [:]
-
-    /// Identifies the *current* processing attempt for a document, keyed by item id. A fresh
-    /// token is minted each time `processDocumentWithPythonKit` starts a run. The completion
-    /// handler for that run captures the token and refuses to mutate `item.status` if it no
-    /// longer matches this dictionary's entry -- i.e. a newer attempt (a retry) has since
-    /// superseded it, or the attempt was explicitly abandoned (see `stopProcessing`).
-    ///
-    /// This exists because of B1's bridge-level watchdog: a truly wedged embedded Python call
-    /// cannot be killed, only abandoned (see `PythonBridgeError`), so its completion handler may
-    /// still run -- possibly much later, after the heartbeat watchdog below has already failed
-    /// the document and the user has retried it. Without this guard that late, stale completion
-    /// would silently overwrite the newer attempt's live status.
-    private var activeAttemptTokens: [UUID: UUID] = [:]
-
-    /// Mints a fresh attempt token for `itemId`, stores it in `activeAttemptTokens`, and returns
-    /// it. `processingTasks`/`activeAttemptTokens` stay owned by the view model until #111's
-    /// `BatchCoordinator` extraction, so `ProcessRunner.processDocumentWithPythonKit` reaches
-    /// back through this rather than holding the dictionary itself.
-    private func mintAttemptToken(for itemId: UUID) -> UUID {
-        let token = UUID()
-        activeAttemptTokens[itemId] = token
-        return token
-    }
-
-    /// Whether `token` is still the current attempt for `itemId` -- `false` means a newer attempt
-    /// (a retry) or an explicit abandon (`stopProcessing()`) has since superseded it. Used by
-    /// `ProcessRunner`'s completion handler.
-    private func isAttemptCurrent(_ itemId: UUID, _ token: UUID) -> Bool {
-        activeAttemptTokens[itemId] == token
-    }
-
-    /// Cancels any existing processing task for `itemId` and stores `task` as the new one. Used
-    /// by `ProcessRunner.processDocumentWithPythonKit`.
-    private func registerProcessingTask(_ itemId: UUID, _ task: Task<Void, Never>) {
-        processingTasks[itemId]?.cancel()
-        processingTasks[itemId] = task
-    }
-
-    /// Whether the processing task for `itemId` has been cancelled. Used by `ProcessRunner`'s
-    /// `cancellationChecker` closure.
-    private func isProcessingCancelled(_ itemId: UUID) -> Bool {
-        processingTasks[itemId]?.isCancelled ?? false
-    }
 
     /// Shown when the heartbeat watchdog or the bridge-level watchdog (`PythonRunOutcome
     /// .stalled`) gives up on a document. Covers both "this call itself timed out" and "the
@@ -519,283 +510,31 @@ final class DocumentRedactionViewModel: ObservableObject {
 
     // MARK: - Batch Processing
 
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `retryDocument` below, `ContentView.swift`, and the golden/characterization
+    /// tests all still call through this unchanged name.
     func processAllDocuments(to destination: URL? = nil, includeRetryItems: Bool = false) async {
-        // Clear any lingering cancellation flags from previous operations
-        pythonRunner?.clearCancellationRequest()
-
-        // Fresh ETA estimation for every run — never persisted across runs or app launches.
-        progressMonitor.batchProcessingStartTimes.removeAll()
-        progressMonitor.batchETASamples.removeAll()
-        batchETA = nil
-
-        let shouldLog = DebugPreferences.isEnabled()
-        let logPath = DebugLogger.shared.logPath
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-        DebugLogger.shared.log("=== processAllDocuments CALLED ===", component: "DocumentRedactionViewModel")
-
-        if shouldLog {
-            // Log all document statuses in a batch to avoid opening the file 1000s of times
-            var batchLog = ""
-            batchLog.reserveCapacity(items.count * 100)
-            batchLog += "[\(timestamp)] Total documents: \(items.count)\n"
-            for (index, item) in items.enumerated() {
-                batchLog += "[\(timestamp)] Doc \(index): \(item.id.uuidString) - Status: \(item.status)\n"
-            }
-            let validItems = items.filter { needsRedaction($0, includeRetryItems: includeRetryItems) }
-            batchLog += "[\(timestamp)] Valid items for processing: \(validItems.count)\n"
-
-            if let fileHandle = FileHandle(forWritingAtPath: logPath) {
-                fileHandle.seekToEndOfFile()
-                fileHandle.write(batchLog.data(using: .utf8) ?? Data())
-                fileHandle.closeFile()
-            }
-        }
-
-        var processedIDs = Set<UUID>()
-
-        while let item = items
-            .first(where: { needsRedaction($0, includeRetryItems: includeRetryItems) && !processedIDs.contains($0.id)
-            })
-        {
-            guard items.contains(where: { $0.id == item.id }) else {
-                DebugLogger.shared.log(
-                    "Skipping removed document: \(item.url.lastPathComponent)",
-                    component: "DocumentRedactionViewModel"
-                )
-                continue
-            }
-            processedIDs.insert(item.id)
-            // CRITICAL: Clear any lingering cancellation state before starting new document
-            // This prevents race conditions where the previous document's cleanup affects the next
-            pythonRunner?.clearCancellationRequest()
-            DebugLogger.shared.log(
-                "🔄 Cleared cancellation state before processing: \(item.url.lastPathComponent)",
-                component: "DocumentRedactionViewModel"
-            )
-
-            if Task.isCancelled {
-                DebugLogger.shared.log(
-                    "processAllDocuments cancelled before processing next item",
-                    component: "DocumentRedactionViewModel"
-                )
-                updateState()
-                return
-            }
-
-            if shouldLog {
-                let itemStartMessage = "[\(timestamp)] Starting processing for: \(item.url.lastPathComponent)\n"
-                if let fileHandle = FileHandle(forWritingAtPath: logPath) {
-                    fileHandle.seekToEndOfFile()
-                    fileHandle.write(itemStartMessage.data(using: .utf8) ?? Data())
-                    fileHandle.closeFile()
-                }
-            }
-
-            guard let resolvedDestination = await resolveOutputDirectory(
-                for: item,
-                baseDestination: destination,
-                isMetadataOperation: false
-            ) else {
-                let message = "\(item.url.lastPathComponent): \(outputLocationErrorMessage())"
-                await MainActor.run {
-                    item.status = .failed
-                    item.errorMessage = message
-                    setReportError(message)
-                    updateState()
-                }
-                continue
-            }
-
-            await processDocument(item, destination: resolvedDestination)
-            if let task = processingTasks[item.id] {
-                await task.value
-            }
-
-            // Clear cancellation again after document completion to ensure clean state
-            pythonRunner?.clearCancellationRequest()
-            DebugLogger.shared.log(
-                "🔄 Cleared cancellation state after completing: \(item.url.lastPathComponent)",
-                component: "DocumentRedactionViewModel"
-            )
-
-            if Task.isCancelled {
-                DebugLogger.shared.log(
-                    "processAllDocuments cancelled during processing",
-                    component: "DocumentRedactionViewModel"
-                )
-                updateState()
-                return
-            }
-        }
-
-        updateState()
-
-        if shouldLog {
-            let endMessage = "[\(timestamp)] === processAllDocuments COMPLETED ===\n"
-            if let fileHandle = FileHandle(forWritingAtPath: logPath) {
-                fileHandle.seekToEndOfFile()
-                fileHandle.write(endMessage.data(using: .utf8) ?? Data())
-                fileHandle.closeFile()
-            }
-        }
-
-        // Send completion notification with accurate counts
-        let processedItems = items.filter { processedIDs.contains($0.id) }
-        let succeeded = processedItems.filter { $0.status == .completed }.count
-        let failed = processedItems.filter { $0.status == .failed }.count
-        let title = "Redaction Complete"
-        let body = "Finished processing \(processedItems.count) document(s). Success: \(succeeded), Failed: \(failed)."
-        PermissionManager.shared.sendSystemNotification(title: title, body: body)
+        await batchCoordinator.processAllDocuments(to: destination, includeRetryItems: includeRetryItems)
     }
 
-    /// Scrub metadata only - no rules or LLM redaction
-    /// This is a fast operation that only applies metadata cleaning based on saved preferences
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `retryDocument` below, `ContentView.swift`, and the golden/characterization
+    /// tests all still call through this unchanged name.
     func scrubMetadataOnly(to destination: URL? = nil, includeRetryItems: Bool = true) async {
-        DebugLogger.shared.log("=== scrubMetadataOnly CALLED ===", component: "DocumentRedactionViewModel")
-
-        pythonRunner?.clearCancellationRequest()
-
-        if Task.isCancelled {
-            DebugLogger.shared.log("Metadata scrub cancelled before start", component: "DocumentRedactionViewModel")
-            return
-        }
-
-        let validItems = items.filter { item in
-            if item.status.canRetry && !includeRetryItems {
-                return false
-            }
-            let eligibleStatus = item.status == .validDocument || item.status.canRetry || item.status.isComplete
-            return eligibleStatus && item.scrubOutputURL == nil
-        }
-
-        guard !validItems.isEmpty else {
-            DebugLogger.shared.log("No valid items for metadata scrub", component: "DocumentRedactionViewModel")
-            return
-        }
-
-        for item in validItems {
-            if Task.isCancelled {
-                DebugLogger.shared.log(
-                    "Metadata scrub cancelled while processing queue",
-                    component: "DocumentRedactionViewModel"
-                )
-                await MainActor.run {
-                    item.status = .cancelled
-                    updateState()
-                }
-                return
-            }
-            guard let resolvedDestination = await resolveOutputDirectory(
-                for: item,
-                baseDestination: destination,
-                isMetadataOperation: true
-            ) else {
-                let message = "\(item.url.lastPathComponent): \(outputLocationErrorMessage())"
-                await MainActor.run {
-                    item.status = .failed
-                    item.errorMessage = message
-                    setMetadataReportError(message, needsPermissionRetry: true, item: item)
-                    updateState()
-                }
-                continue
-            }
-
-            await scrubDocumentMetadataOnly(item, destination: resolvedDestination)
-        }
-
-        updateState()
-
-        // Send completion notification
-        let succeeded = items.filter { $0.status == .completed }.count
-        PermissionManager.shared.sendSystemNotification(
-            title: "Metadata Scrub Complete",
-            body: "Scrubbed metadata from \(succeeded) document(s)."
-        )
+        await batchCoordinator.scrubMetadataOnly(to: destination, includeRetryItems: includeRetryItems)
     }
 
-    /// Generate metadata-only reports without modifying documents.
-    /// This captures the "before" view for compliance/preview and writes to the app cache.
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `ContentView.swift` and the golden/characterization tests both still call
+    /// through this unchanged name.
     func generateMetadataReportsInPlace(destination: URL? = nil) async {
-        DebugLogger.shared.log("=== metadataReportOnly IN-PLACE CALLED ===", component: "DocumentRedactionViewModel")
-        clearMetadataReportError()
-
-        pythonRunner?.clearCancellationRequest()
-
-        if Task.isCancelled {
-            DebugLogger.shared.log("Metadata report cancelled before start", component: "DocumentRedactionViewModel")
-            return
-        }
-
-        let validItems = items.filter { item in
-            let eligibleStatus = item.status == .validDocument || item.status == .completed || item.status.canRetry
-            let hasMetadataReport = item.metadataReportOutputURL != nil || item.metadataReportHTMLOutputURL != nil
-            return eligibleStatus && !hasMetadataReport
-        }
-
-        guard !validItems.isEmpty else {
-            DebugLogger.shared.log("No valid items for metadata report", component: "DocumentRedactionViewModel")
-            return
-        }
-
-        let metadataSettings = MetadataCleaningSettings.load(defaults: defaults)
-        applyMetadataSettingsEnvironment(metadataSettings, context: "report only")
-
-        guard let runner = pythonRunner else {
-            DebugLogger.shared.log(
-                "❌ Python runtime unavailable for metadata report",
-                component: "DocumentRedactionViewModel"
-            )
-            await MainActor.run {
-                setMetadataReportError(
-                    "Metadata reports are unavailable until the AI engine finishes starting.",
-                    needsPermissionRetry: false
-                )
-            }
-            return
-        }
-
-        for item in validItems {
-            if Task.isCancelled {
-                DebugLogger.shared.log(
-                    "Metadata report cancelled while processing queue",
-                    component: "DocumentRedactionViewModel"
-                )
-                await MainActor.run {
-                    item.status = .cancelled
-                    updateState()
-                }
-                return
-            }
-            if !item.ensureFileAccess() {
-                let message = "\(item.url.lastPathComponent): Document not accessible. Re-add the file and try again."
-                await MainActor.run {
-                    item.errorMessage = message
-                    setMetadataReportError(message, needsPermissionRetry: false, item: item)
-                    updateState()
-                }
-                continue
-            }
-            await generateMetadataReport(for: item, runner: runner, destination: destination)
-            await MainActor.run {
-                updateState()
-            }
-        }
-
-        updateState()
-    }
-
-    private func generateMetadataReport(
-        for item: DocumentItem,
-        runner: any RedactionRunning,
-        destination: URL?
-    ) async {
-        await processRunner.generateMetadataReport(for: item, runner: runner, destination: destination)
+        await batchCoordinator.generateMetadataReportsInPlace(destination: destination)
     }
 
     // Forwards to `outputArtifactManager` (`docs/design/view_controller_decomposition.md` §2.1,
-    // slice 7); `generateMetadataReportsInPlace` below and `ContentView.swift` both still call
-    // through these unchanged names. `generateMetadataReport`/`scrubDocumentMetadataOnly`
-    // themselves forward to `processRunner` (slice 8, #110).
+    // slice 7); `batchCoordinator` and `ContentView.swift` both still call through these unchanged
+    // names. `generateMetadataReport`/`scrubDocumentMetadataOnly` are `processRunner` methods
+    // (slice 8, #110) that `batchCoordinator` (#111) calls directly.
 
     private func metadataReportErrorPayload(for item: DocumentItem,
                                             error: String) -> (message: String, needsPermissionRetry: Bool)
@@ -869,14 +608,12 @@ final class DocumentRedactionViewModel: ObservableObject {
         outputArtifactManager.clearReportError()
     }
 
-    /// Process a single document for metadata-only scrubbing
-    private func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
-        await processRunner.scrubDocumentMetadataOnly(item, destination: destination)
-    }
-
     /// Forwards to `processRunner` (`docs/design/view_controller_decomposition.md` §2.1, slice 8,
-    /// #110); `retryDocument` below, `processAllDocuments`, and the golden/characterization tests
-    /// all still call through this unchanged name.
+    /// #110); `batchCoordinator`'s `retryDocument` and the golden/characterization tests both
+    /// still call through this unchanged name. `scrubDocumentMetadataOnly` had a matching private
+    /// forwarder here until #111: `batchCoordinator` now calls `processRunner
+    /// .scrubDocumentMetadataOnly` directly, so that forwarder had no remaining caller and was
+    /// removed rather than kept as dead code.
     func processDocument(_ item: DocumentItem, destination: URL) async {
         await processRunner.processDocument(item, destination: destination)
     }
@@ -902,120 +639,35 @@ final class DocumentRedactionViewModel: ObservableObject {
         )
     }
 
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `ContentView.swift` and the golden/characterization tests both still call
+    /// through this unchanged name.
     func stopProcessing() {
-        if !processingTasks.isEmpty, let runner = pythonRunner {
-            runner.cancelCurrentOperation(source: "stopProcessing_userStop")
-        }
-        // Cancel all running tasks
-        for (id, task) in processingTasks {
-            task.cancel()
-            pythonBridge.cancelProcess(for: id)
-            // Also cancel any ongoing model download
-            pythonBridge.cancelModelDownload()
-
-            // Update document status and release security scope
-            if let item = items.first(where: { $0.id == id }) {
-                item.status = .cancelled
-                item.cleanupProgressAnimations()
-                item.releaseSecurityScope()
-            }
-            // A wedged underlying call can only be abandoned, not killed (see
-            // `PythonBridgeError`), so its completion may still fire after this point.
-            // Dropping the attempt token here ensures that late result is ignored rather than
-            // silently overwriting the `.cancelled` status set above.
-            activeAttemptTokens.removeValue(forKey: id)
-        }
-        processingTasks.removeAll()
-
-        progressMonitor.cancelAllHeartbeats()
-        pythonRunner?.clearCancellationRequest()
-        updateState()
-        progressMonitor.updateBatchETA()
+        batchCoordinator.stopProcessing()
     }
 
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `ContentView.swift`'s `DocumentListView`/retry-alert call sites are unchanged.
     func retryDocument(_ item: DocumentItem, destination: URL? = nil, operation: DocumentOperation) {
-        item.errorMessage = nil
-        Task { [weak self, weak item] in
-            guard let self, let item else { return }
-            guard let resolvedDestination = await self.resolveOutputDirectory(
-                for: item,
-                baseDestination: destination,
-                isMetadataOperation: operation == .scrub
-            ) else {
-                let message = "\(item.url.lastPathComponent): \(self.outputLocationErrorMessage())"
-                await MainActor.run {
-                    item.status = .failed
-                    item.errorMessage = message
-                    self.setOutputAccessError(
-                        message,
-                        isMetadataOperation: operation == .scrub,
-                        needsPermissionRetry: true
-                    )
-                    self.updateState()
-                }
-                return
-            }
-            switch operation {
-            case .scrub:
-                await self.scrubDocumentMetadataOnly(item, destination: resolvedDestination)
-                if item.status == .completed {
-                    if self.outputSaveLocationPreference == .sameAsOriginal {
-                        await self.scrubMetadataOnly(to: nil, includeRetryItems: false)
-                    } else {
-                        await self.scrubMetadataOnly(to: resolvedDestination, includeRetryItems: false)
-                    }
-                }
-            case .redaction:
-                await self.processDocument(item, destination: resolvedDestination)
-                if let completionTask = self.processingTasks[item.id] {
-                    await completionTask.value
-                }
-                if item.status == .completed {
-                    if self.outputSaveLocationPreference == .sameAsOriginal {
-                        await self.processAllDocuments(to: nil, includeRetryItems: false)
-                    } else {
-                        await self.processAllDocuments(to: resolvedDestination, includeRetryItems: false)
-                    }
-                }
-            }
-        }
-        updateState()
+        batchCoordinator.retryDocument(item, destination: destination, operation: operation)
     }
 
-    /// Test-only injection point: when set, `retryFailedDocuments` calls this instead of
-    /// dispatching the real `retryDocument` processing, so tests can assert on exactly
-    /// which items were re-queued without a live Python runtime.
-    var retryFailedDocumentsHandler: ((DocumentItem, URL?, DocumentOperation) -> Void)?
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); tests set this directly on the view model, matching the pre-extraction
+    /// property's name and location.
+    var retryFailedDocumentsHandler: ((DocumentItem, URL?, DocumentOperation) -> Void)? {
+        get { batchCoordinator.retryFailedDocumentsHandler }
+        set { batchCoordinator.retryFailedDocumentsHandler = newValue }
+    }
 
-    /// Re-queues only the documents currently marked `.failed`, reusing whatever settings/
-    /// operation/destination were active for each document's original run. Documents with any
-    /// other status (including `.completed` and `.cancelled`) are left untouched.
+    /// Forwards to `batchCoordinator` (`docs/design/view_controller_decomposition.md` §2.1, final
+    /// slice, #111); `ContentView.swift`'s "Retry Failed" button and the tests both still call
+    /// through this unchanged name.
     func retryFailedDocuments(destination: URL? = nil) {
-        let failedItems = items.filter { $0.status == .failed }
-        guard !failedItems.isEmpty else { return }
-
-        for item in failedItems {
-            let operation = item.lastOperation ?? .redaction
-            let itemDestination = destination ?? item.lastDestinationURL
-            if let handler = retryFailedDocumentsHandler {
-                handler(item, itemDestination, operation)
-            } else {
-                retryDocument(item, destination: itemDestination, operation: operation)
-            }
-        }
+        batchCoordinator.retryFailedDocuments(destination: destination)
     }
 
     // MARK: - State Management
-
-    func needsRedaction(_ item: DocumentItem, includeRetryItems: Bool = true) -> Bool {
-        if item.status == .validDocument {
-            return true
-        }
-        if item.status.canRetry {
-            return includeRetryItems
-        }
-        return false
-    }
 
     func updateState() {
         hasDocuments = !items.isEmpty
@@ -1041,7 +693,7 @@ final class DocumentRedactionViewModel: ObservableObject {
         hasFailedDocuments = items.contains { $0.status == .failed }
 
         let hasPendingDocuments = items.contains { $0.status.isPendingReview }
-        let hasPendingRedaction = items.contains { needsRedaction($0) }
+        let hasPendingRedaction = items.contains { batchCoordinator.needsRedaction($0) }
         hasFinishedProcessing = hasCompletedDocuments && !hasProcessingDocuments && !hasPendingDocuments &&
             !hasPendingRedaction
         ProcessingState.isProcessing = hasProcessingDocuments
@@ -1123,10 +775,8 @@ final class DocumentRedactionViewModel: ObservableObject {
     }
 
     func removeDocument(_ item: DocumentItem) {
-        if let task = processingTasks[item.id] {
-            task.cancel()
+        if batchCoordinator.cancelProcessingTask(for: item.id) {
             pythonBridge.cancelProcess(for: item.id)
-            processingTasks.removeValue(forKey: item.id)
         }
         if item.status.isProcessing {
             pythonRunner?.cancelCurrentOperation(source: "removeDocument_itemProcessing")
@@ -1135,7 +785,7 @@ final class DocumentRedactionViewModel: ObservableObject {
         // See `stopProcessing` for why this matters: a wedged call's completion can still fire
         // after the document is gone from `items`, so drop its token rather than let it resolve
         // silently against a (by then, unrelated) reused id.
-        activeAttemptTokens.removeValue(forKey: item.id)
+        batchCoordinator.abandonAttempt(for: item.id)
 
         // Release security scope when document is removed
         item.releaseSecurityScope()
@@ -1243,7 +893,7 @@ final class DocumentRedactionViewModel: ObservableObject {
     }
 
     func finalizeProcessing(for item: DocumentItem) {
-        processingTasks.removeValue(forKey: item.id)
+        batchCoordinator.removeProcessingTask(for: item.id)
         progressMonitor.cancelHeartbeat(for: item.id)
         // Clean up progress animations for all terminal states
         item.cleanupProgressAnimations()
@@ -1544,9 +1194,8 @@ final class DocumentRedactionViewModel: ObservableObject {
     // MARK: - Pre-flight Validation
 
     // Forwards to `outputArtifactManager` (`docs/design/view_controller_decomposition.md` §2.1,
-    // slice 7); `generateMetadataReport`/`scrubDocumentMetadataOnly` above (staying on the view
-    // model until #110/#111) and `ContentView.swift`/`MarcutAppTests.swift` both still call
-    // through these unchanged names.
+    // slice 7); `processRunner`'s `generateMetadataReport`/`scrubDocumentMetadataOnly` (#110) and
+    // `ContentView.swift`/`MarcutAppTests.swift` both still call through these unchanged names.
 
     /// Preflight-validates a candidate output destination: confirms it's actually writable (a
     /// small create+delete test file, not just an existence check) and, when
@@ -1620,7 +1269,7 @@ extension DocumentRedactionViewModel {
         for item in processingItems {
             item.status = .failed
             item.errorMessage = Self.wakeHealthCheckFailedMessage
-            activeAttemptTokens.removeValue(forKey: item.id)
+            batchCoordinator.abandonAttempt(for: item.id)
             finalizeProcessing(for: item)
         }
         pythonRunner?.cancelCurrentOperation(source: "system_wake_health_check_failed")

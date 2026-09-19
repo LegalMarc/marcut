@@ -7,10 +7,11 @@ import Foundation
 /// `logAdvancedSettingsSnapshot`, `awaitPythonOutcome`, and the metadata counterpart
 /// `scrubDocumentMetadataOnly`/`generateMetadataReport`.
 ///
-/// `processingTasks`/`activeAttemptTokens` stay owned by the view model until #111's
-/// `BatchCoordinator` extraction (out of scope for this slice), so this collaborator reaches back
-/// through `mintAttemptToken`/`isAttemptCurrent`/`registerProcessingTask`/`isProcessingCancelled`
-/// rather than holding them itself. `finalizeProcessing`, `assignFailureMessageIfNeeded`,
+/// `processingTasks`/`activeAttemptTokens` now live on `BatchCoordinator` (#111), so this
+/// collaborator reaches back through `mintAttemptToken`/`isAttemptCurrent`/
+/// `registerProcessingTask`/`isProcessingCancelled` -- unchanged closures, just a different
+/// object answering them -- rather than holding them itself. `finalizeProcessing`,
+/// `assignFailureMessageIfNeeded`,
 /// `loadFailureReport`, `validateDocxStructure`, and `updateState` also stay on the view model
 /// per `docs/design/view_controller_decomposition.md` §2.1's explicit "stays" list -- the first
 /// three are additionally called directly by name from `@testable import MarcutApp` tests, so
