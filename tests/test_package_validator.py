@@ -374,3 +374,48 @@ class TestB1Regression:
         result = validate_package(str(path))
         assert "R_REF_DANGLING" not in {issue.code for issue in result.issues}
         assert result.ok
+
+
+class TestScrubMetadataOnlyWarningsReachTheReport:
+    """F4 (docs/design/metadata_inventory_v2.md): ``scrub_metadata_only``
+    used to validate the output against
+    ``scrub_warnings = getattr(dm, "warnings", None) or []`` -- a fresh,
+    detached list whenever ``dm.warnings`` was empty at that point, which it
+    always is this early. Every warning ``_validate_output_package``
+    appended into it (``INPUT_PACKAGE_INVALID``, ``PACKAGE_VALIDATION_FAILED``,
+    a warn-mode ``OUTPUT_PACKAGE_INVALID``) was invisible to the scrub
+    report and the inventory, both of which read ``dm.warnings`` fresh.
+    """
+
+    def test_validate_output_package_list_identity(self, tmp_path, monkeypatch):
+        """Narrower unit-level pin for the actual bug: whatever
+        ``_validate_output_package`` appends into the list it is handed
+        must land on ``dm.warnings`` itself, not a detached copy --
+        ``scrub_metadata_only`` reads ``dm.warnings`` fresh for the report
+        and the inventory, never the local ``scrub_warnings`` variable.
+        """
+        from marcut import pipeline
+
+        def fake_validate(output_path, baseline, warnings):
+            warnings.append({
+                "code": "INPUT_PACKAGE_INVALID",
+                "message": "synthetic, for the list-identity regression test",
+            })
+            return None, []
+
+        monkeypatch.setattr(pipeline, "_validate_output_package", fake_validate)
+        monkeypatch.delenv("MARCUT_METADATA_PRESET", raising=False)
+        monkeypatch.delenv("MARCUT_METADATA_ARGS", raising=False)
+
+        path = tmp_path / "in.docx"
+        document = Document()
+        document.add_paragraph("body")
+        document.save(str(path))
+        out = tmp_path / "out.docx"
+
+        success, error, report = pipeline.scrub_metadata_only(
+            input_path=str(path), output_path=str(out), debug=False,
+        )
+        assert success, error
+        codes = {w["code"] for w in report.get("warnings", [])}
+        assert "INPUT_PACKAGE_INVALID" in codes, report.get("warnings")

@@ -4949,7 +4949,19 @@ def scrub_metadata_only(
 
         # ``dm.save`` is the last write here (there is no post-save
         # accept-revisions pass on this path), so validate now (D4/R5).
-        scrub_warnings: List[Dict[str, Any]] = getattr(dm, "warnings", None) or []
+        #
+        # F4 (docs/design/metadata_inventory_v2.md): this must be the same
+        # list object as ``dm.warnings``, not a copy -- ``or []`` below used
+        # to detach a fresh list whenever ``dm.warnings`` was empty, so
+        # every warning ``_validate_output_package`` appends into it
+        # (INPUT_PACKAGE_INVALID, PACKAGE_VALIDATION_FAILED, and a warn-mode
+        # OUTPUT_PACKAGE_INVALID) was invisible to every downstream read of
+        # ``dm.warnings`` below (the scrub report and the inventory both
+        # read it fresh via ``getattr(dm, "warnings", ...)``, not this
+        # variable). Get-or-create the live list on ``dm`` instead.
+        if getattr(dm, "warnings", None) is None:
+            dm.warnings = []
+        scrub_warnings: List[Dict[str, Any]] = dm.warnings
         output_integrity, new_error_codes = _validate_output_package(
             output_path, package_baseline, scrub_warnings
         )
