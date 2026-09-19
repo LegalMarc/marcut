@@ -34,12 +34,12 @@ protocol RedactionRunning: AnyObject {
     func scrubMetadataOnlyAsync(
         inputPath: String,
         outputPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?)
+    ) async throws -> MetadataInventoryBridgeResult
 
-    func metadataReportOnlyAsync(
+    func inspectMetadataAsync(
         inputPath: String,
         reportPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?)
+    ) async throws -> MetadataInventoryBridgeResult
 
     func generateScrubHTML(from jsonPath: String) async -> String?
 

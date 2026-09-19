@@ -1013,7 +1013,7 @@ enum JSONValue: Decodable {
 /// `pipeline._build_scrub_report()`, so they share this identical
 /// `Decodable` shape on the Swift side rather than duplicating it.
 struct MetadataReportBridgePayload: Decodable {
-    let summary: [String: JSONValue]
+    let summary: LegacySummary
     let groups: [String: JSONValue]
     let fileInfo: [String: JSONValue]?
     let warnings: [JSONValue]?
@@ -1021,6 +1021,13 @@ struct MetadataReportBridgePayload: Decodable {
     let deepExplorer: [String: JSONValue]?
     let binaryExports: [JSONValue]?
     let largeExports: [JSONValue]?
+    /// Stamped by Python whenever the report was built by a v2-capable build,
+    /// even when `MARCUT_INVENTORY_V2` gated the `inventory` body off. `nil`
+    /// marks a pre-v2 report (`docs/design/metadata_inventory_v2.md`).
+    let inventoryVersion: Int?
+    /// The typed v2 inventory (`MetadataInventory.swift`), present only when the
+    /// Python side was asked to emit it.
+    let inventory: MetadataInventory?
 
     enum CodingKeys: String, CodingKey {
         case summary
@@ -1031,34 +1038,103 @@ struct MetadataReportBridgePayload: Decodable {
         case deepExplorer = "deep_explorer"
         case binaryExports = "binary_exports"
         case largeExports = "large_exports"
+        case inventoryVersion = "inventory_version"
+        case inventory
+    }
+}
+
+/// The handful of `summary` counters the Swift side actually reads, typed
+/// rather than flattened back into `[String: Any]`. Everything else in the
+/// legacy report body (`groups`, `file_info`, the HTML renderer's own inputs)
+/// stays on disk and in the HTML export; the app reads the inventory instead.
+///
+/// Every field is `decodeIfPresent`: `metadata_report_only` and
+/// `scrub_metadata_only` populate different subsets of the summary, and a
+/// report written by an older build may carry neither `total_observed` nor
+/// `report_type`.
+struct LegacySummary: Decodable {
+    let totalCleaned: Int?
+    let totalPreserved: Int?
+    let totalUnchanged: Int?
+    let totalObserved: Int?
+    let metadataPreset: String?
+    let reportType: String?
+
+    enum CodingKeys: String, CodingKey {
+        case totalCleaned = "total_cleaned"
+        case totalPreserved = "total_preserved"
+        case totalUnchanged = "total_unchanged"
+        case totalObserved = "total_observed"
+        case metadataPreset = "metadata_preset"
+        case reportType = "report_type"
     }
 
-    /// Reconstructs the `[String: Any]` shape existing downstream consumers
-    /// expect (see `JSONValue.anyValue` above).
-    var asDictionary: [String: Any] {
-        var dict: [String: Any] = [
-            "summary": summary.mapValues { $0.anyValue },
-            "groups": groups.mapValues { $0.anyValue },
-        ]
-        if let fileInfo {
-            dict["file_info"] = fileInfo.mapValues { $0.anyValue }
-        }
-        if let warnings {
-            dict["warnings"] = warnings.map(\.anyValue)
-        }
-        if let forensicFindings {
-            dict["forensic_findings"] = forensicFindings.mapValues { $0.anyValue }
-        }
-        if let deepExplorer {
-            dict["deep_explorer"] = deepExplorer.mapValues { $0.anyValue }
-        }
-        if let binaryExports {
-            dict["binary_exports"] = binaryExports.map(\.anyValue)
-        }
-        if let largeExports {
-            dict["large_exports"] = largeExports.map(\.anyValue)
-        }
-        return dict
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        totalCleaned = try container.decodeIfPresent(Int.self, forKey: .totalCleaned)
+        totalPreserved = try container.decodeIfPresent(Int.self, forKey: .totalPreserved)
+        totalUnchanged = try container.decodeIfPresent(Int.self, forKey: .totalUnchanged)
+        totalObserved = try container.decodeIfPresent(Int.self, forKey: .totalObserved)
+        metadataPreset = try container.decodeIfPresent(String.self, forKey: .metadataPreset)
+        reportType = try container.decodeIfPresent(String.self, forKey: .reportType)
+    }
+}
+
+/// The two header keys of a report, decoded on their own when the payload is
+/// too large to decode whole (see `PythonKitRunner.inlineInventoryDecodeLimit`).
+struct DeferredReportHeader: Decodable {
+    let summary: LegacySummary?
+    let inventoryVersion: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case summary
+        case inventoryVersion = "inventory_version"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try container.decodeIfPresent(LegacySummary.self, forKey: .summary)
+        inventoryVersion = try container.decodeIfPresent(Int.self, forKey: .inventoryVersion)
+    }
+}
+
+/// What both metadata bridge entry points return: the schema-gated legacy
+/// counters, the typed v2 inventory when one could be decoded, and the paths
+/// of whatever Python wrote.
+///
+/// `inventory` is `nil` in three benign cases -- the Python side emitted none
+/// (`MARCUT_INVENTORY_V2` unset), the payload was larger than
+/// `PythonKitRunner.inlineInventoryDecodeLimit` and is left for
+/// `MetadataInventoryStore` to load lazily from `jsonPath`, or the decode
+/// failed (logged as `PK_INVENTORY_DECODE_FAILED`). None of them makes the run
+/// a failure: the HTML report path is unaffected.
+struct MetadataInventoryBridgeResult {
+    let success: Bool
+    let error: String?
+    let summary: LegacySummary?
+    /// The report's `inventory_version` stamp, which Python writes even when the
+    /// inventory body is gated off or was too large to decode inline. `nil`
+    /// marks a pre-v2 report.
+    let inventoryVersion: Int?
+    let inventory: MetadataInventory?
+    let jsonPath: String?
+    let htmlPath: String?
+    /// The report exactly as Python serialized it. `scrub_metadata_only` returns
+    /// its report without writing a file, so the caller writes these bytes
+    /// verbatim rather than re-encoding a lossy dictionary round-trip.
+    let rawJSON: Data?
+
+    static func failure(_ message: String?) -> MetadataInventoryBridgeResult {
+        MetadataInventoryBridgeResult(
+            success: false,
+            error: message,
+            summary: nil,
+            inventoryVersion: nil,
+            inventory: nil,
+            jsonPath: nil,
+            htmlPath: nil,
+            rawJSON: nil
+        )
     }
 }
 
@@ -1077,6 +1153,9 @@ public final class PythonKitRunner {
         "MARCUT_METADATA_SETTINGS_JSON",
         "MARCUT_SCRUB_REPORT_PATH",
         "MARCUT_METADATA_ONLY",
+        "MARCUT_INVENTORY_V2",
+        "MARCUT_ENABLE_DEEP_EXPLORER",
+        "MARCUT_DEEP_EXPLORER_MAX_BYTES",
         "MARCUT_RULE_FILTER",
         "MARCUT_EXCLUDED_WORDS_PATH",
         "MARCUT_SYSTEM_PROMPT_PATH",
@@ -1925,20 +2004,98 @@ public final class PythonKitRunner {
         return (stream: streamContinuation.stream, result: processingTask)
     }
 
+    /// Caps the payload we decode in memory. A report larger than this is left
+    /// on disk for `MetadataInventoryStore` to load lazily off the main actor
+    /// (plan risk R8), so a media-heavy batch never materializes several
+    /// multi-megabyte inventories at once.
+    static let inlineInventoryDecodeLimit = 8 * 1024 * 1024
+
+    /// Decodes a report JSON string into the bridge result, off the Python
+    /// worker's GIL/watchdog closure (the closure only marshals the string out).
+    /// A decode failure is logged and degrades to `inventory == nil`: the HTML
+    /// report path still works, so the run stays a success (plan risk R3).
+    private func decodeMetadataPayload(
+        jsonString: String,
+        success: Bool,
+        error: String?,
+        jsonPath: String?,
+        htmlPath: String?,
+        context: String
+    ) -> MetadataInventoryBridgeResult {
+        guard let data = jsonString.data(using: .utf8), !data.isEmpty else {
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: nil
+            )
+        }
+
+        if data.count > Self.inlineInventoryDecodeLimit {
+            logger("PK_INVENTORY_DECODE_DEFERRED: \(context) bytes=\(data.count)")
+            // Only the header keys -- decoding the whole payload here would
+            // materialize the very inventory this branch exists to skip.
+            let header = try? JSONDecoder().decode(DeferredReportHeader.self, from: data)
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: header?.summary,
+                inventoryVersion: header?.inventoryVersion,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: data
+            )
+        }
+
+        do {
+            let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: payload.summary,
+                inventoryVersion: payload.inventoryVersion,
+                inventory: payload.inventory,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: data
+            )
+        } catch let decodeError {
+            logger("PK_INVENTORY_DECODE_FAILED: \(context) \(decodeError)")
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: data
+            )
+        }
+    }
+
     /// Scrub metadata only - no rules or LLM redaction
     /// This is a fast operation that uses the Python pipeline's scrub_metadata_only function
     func scrubMetadataOnlyAsync(
         inputPath: String,
         outputPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
+    ) async throws -> MetadataInventoryBridgeResult {
         let startTime = Date()
         logger("PK_METADATA_SCRUB_START: \(inputPath)")
 
         // Perform Python call on worker thread, bounded by the bridge-level watchdog (see
         // `PythonBridgeError`) -- this is a fast, deterministic, non-LLM operation, so a
         // generous-but-finite bound is enough to catch a genuine hang without false positives.
+        //
+        // The closure marshals the report out as a JSON *string* only; decoding happens
+        // after it returns, so neither the GIL nor the watchdog budget is spent on it.
         let scrubWatchdogTimeout = Self.watchdogTimeout(for: "METADATA_SCRUB", default: 120.0)
-        let result: (Bool, String?, [String: Any]?) = try worker.performWithWatchdog(
+        let raw: (success: Bool, error: String?, json: String) = try worker.performWithWatchdog(
             timeout: scrubWatchdogTimeout,
             operation: "metadata_scrub"
         ) { [logger, self] in
@@ -1969,140 +2126,163 @@ public final class PythonKitRunner {
                     ]
                 )
 
-                // Parse tuple result (success: bool, error: str, report: dict)
+                // Parse tuple result (success: bool, error: str, report: dict). The report is
+                // validated in Python (report_schema.MetadataScrubPayload) before the tuple is
+                // returned; here it is only serialized (step 3 of
+                // docs/design/bridge_schema_migration.md).
                 if Bool(Python.isinstance(rawResult, Python.tuple)) == true {
                     let success = Bool(rawResult[0]) == true
                     let errorMsg = String(rawResult[1]) ?? ""
-
-                    // Extract report dictionary (full payload with groups). Validated in
-                    // Python (report_schema.MetadataScrubPayload) before this tuple was
-                    // returned; decode into the matching named type here rather than
-                    // guessing the shape with an `as? [String: Any]` cast (step 3 of
-                    // docs/design/bridge_schema_migration.md).
-                    var reportDict: [String: Any]? = nil
+                    var jsonString = ""
                     let pyReport = rawResult[2]
                     if Bool(Python.isinstance(pyReport, Python.dict)) == true {
-                        do {
-                            let json = try Python.attemptImport("json")
-                            let jsonString = String(json.dumps(pyReport)) ?? ""
-                            if let data = jsonString.data(using: .utf8) {
-                                let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
-                                reportDict = payload.asDictionary
-                            }
-                        } catch {
-                            reportDict = nil
-                        }
+                        let json = try Python.attemptImport("json")
+                        jsonString = String(json.dumps(pyReport)) ?? ""
                     }
-
-                    return (success, errorMsg.isEmpty ? nil : errorMsg, reportDict)
+                    return (success, errorMsg.isEmpty ? nil : errorMsg, jsonString)
                 }
-                return (false, "Unexpected result from Python", nil)
+                return (false, "Unexpected result from Python", "")
             } catch {
                 logger("PK_METADATA_SCRUB_PYTHON_ERROR: \(error)")
-                return (false, "Python error: \(error)", nil)
+                return (false, "Python error: \(error)", "")
             }
         }
 
+        // `scrub_metadata_only` returns its report without writing a file -- the caller
+        // writes `rawJSON` -- so there is no `jsonPath` to hand back here.
+        let result = decodeMetadataPayload(
+            jsonString: raw.json,
+            success: raw.success,
+            error: raw.error,
+            jsonPath: nil,
+            htmlPath: nil,
+            context: "metadata_scrub"
+        )
+
         let totalElapsed = Date().timeIntervalSince(startTime)
-        if result.0 {
+        if result.success {
             logger("PK_METADATA_SCRUB_OK total=\(String(format: "%.2f", totalElapsed))s")
-            if let report = result.2, let summary = report["summary"] as? [String: Any] {
-                let cleaned = summary["total_cleaned"] as? Int ?? 0
-                let preserved = summary["total_preserved"] as? Int ?? 0
-                let embedded = summary["embedded_docs_count"] as? Int ?? 0
-                logger("PK_METADATA_REPORT: cleaned=\(cleaned) preserved=\(preserved) embedded=\(embedded)")
+            if let summary = result.summary {
+                let cleaned = summary.totalCleaned ?? 0
+                let preserved = summary.totalPreserved ?? 0
+                let unchanged = summary.totalUnchanged ?? 0
+                logger("PK_METADATA_REPORT: cleaned=\(cleaned) preserved=\(preserved) unchanged=\(unchanged)")
+            }
+            if let inventory = result.inventory {
+                logger(
+                    "PK_INVENTORY: v\(inventory.inventoryVersion) mode=\(inventory.mode.rawValue) "
+                        + "observations=\(inventory.observations.count)"
+                )
             }
         } else {
-            logger("PK_METADATA_SCRUB_FAILED: \(result.1 ?? "Unknown") total=\(String(format: "%.2f", totalElapsed))s")
+            logger("PK_METADATA_SCRUB_FAILED: \(result.error ?? "Unknown") total=\(String(format: "%.2f", totalElapsed))s")
         }
 
         return result
     }
 
-    /// Generate a read-only metadata report (no scrubbing)
+    /// Inspect a document's metadata without modifying it (Python's
+    /// `metadata_report_only`, the `marcut inspect` path). Writes the JSON report
+    /// at `reportPath` and, unless Python was told otherwise, an HTML sibling.
+    func inspectMetadataAsync(
+        inputPath: String,
+        reportPath: String
+    ) async throws -> MetadataInventoryBridgeResult {
+        logger("PK_METADATA_REPORT_START: \(inputPath)")
+
+        // Same bridge-level watchdog rationale as `scrubMetadataOnlyAsync` above, and the
+        // same string-out/decode-after split.
+        let reportWatchdogTimeout = Self.watchdogTimeout(for: "METADATA_REPORT", default: 120.0)
+        let raw: (success: Bool, error: String?, json: String, jsonPath: String, htmlPath: String) =
+            try worker.performWithWatchdog(
+                timeout: reportWatchdogTimeout,
+                operation: "metadata_report"
+            ) { [logger, self] in
+                guard let state = PyGILState_Ensure() else {
+                    let missing = PythonSymbolState.missingList().joined(separator: ", ")
+                    let detail = missing.isEmpty ? "Missing CPython symbols" : "Missing CPython symbols: \(missing)"
+                    throw PythonInitError.loadFailed(detail)
+                }
+                defer { PyGILState_Release(state) }
+
+                let signalStatus = PyErr_CheckSignals()
+                if signalStatus != 0 {
+                    PyErr_Clear()
+                    logger("PK_METADATA_REPORT_SIGNAL_CLEARED")
+                } else {
+                    PyErr_Clear()
+                }
+
+                do {
+                    let py_os = try Python.attemptImport("os")
+                    self.syncEmbeddedEnvToPython(py_os)
+                    let pipeline = try Python.attemptImport("marcut.pipeline")
+                    let rawResult = try pipeline.metadata_report_only.throwing.dynamicallyCall(
+                        withKeywordArguments: [
+                            "input_path": inputPath,
+                            "report_path": reportPath,
+                            "debug": false,
+                        ]
+                    )
+
+                    if Bool(Python.isinstance(rawResult, Python.tuple)) == true {
+                        let success = Bool(rawResult[0]) == true
+                        let errorMsg = String(rawResult[1]) ?? ""
+                        var jsonString = ""
+                        let pyReport = rawResult[2]
+                        if Bool(Python.isinstance(pyReport, Python.dict)) == true {
+                            let json = try Python.attemptImport("json")
+                            jsonString = String(json.dumps(pyReport)) ?? ""
+                        }
+                        return (
+                            success,
+                            errorMsg.isEmpty ? nil : errorMsg,
+                            jsonString,
+                            String(rawResult[3]) ?? "",
+                            String(rawResult[4]) ?? ""
+                        )
+                    }
+                    return (false, "Unexpected result from Python", "", "", "")
+                } catch {
+                    logger("PK_METADATA_REPORT_PYTHON_ERROR: \(error)")
+                    return (false, "Python error: \(error)", "", "", "")
+                }
+            }
+
+        let result = decodeMetadataPayload(
+            jsonString: raw.json,
+            success: raw.success,
+            error: raw.error,
+            jsonPath: raw.jsonPath.isEmpty ? nil : raw.jsonPath,
+            htmlPath: raw.htmlPath.isEmpty ? nil : raw.htmlPath,
+            context: "metadata_report"
+        )
+
+        if result.success {
+            logger("PK_METADATA_REPORT_OK path=\(reportPath)")
+            if let inventory = result.inventory {
+                logger(
+                    "PK_INVENTORY: v\(inventory.inventoryVersion) mode=\(inventory.mode.rawValue) "
+                        + "observations=\(inventory.observations.count)"
+                )
+            }
+        } else {
+            logger("PK_METADATA_REPORT_FAILED: \(result.error ?? "Unknown")")
+        }
+
+        return result
+    }
+
+    /// Pre-S1 name for `inspectMetadataAsync`. One-release forwarding shim
+    /// (`docs/plans/2026-09-10-metadata-inventory-v2.md`, S1).
+    @available(*, deprecated, renamed: "inspectMetadataAsync(inputPath:reportPath:)")
     func metadataReportOnlyAsync(
         inputPath: String,
         reportPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-        logger("PK_METADATA_REPORT_START: \(inputPath)")
-
-        // Same bridge-level watchdog rationale as `scrubMetadataOnlyAsync` above.
-        let reportWatchdogTimeout = Self.watchdogTimeout(for: "METADATA_REPORT", default: 120.0)
-        let result: (Bool, String?, [String: Any]?, String?, String?) = try worker.performWithWatchdog(
-            timeout: reportWatchdogTimeout,
-            operation: "metadata_report"
-        ) { [logger, self] in
-            guard let state = PyGILState_Ensure() else {
-                let missing = PythonSymbolState.missingList().joined(separator: ", ")
-                let detail = missing.isEmpty ? "Missing CPython symbols" : "Missing CPython symbols: \(missing)"
-                throw PythonInitError.loadFailed(detail)
-            }
-            defer { PyGILState_Release(state) }
-
-            let signalStatus = PyErr_CheckSignals()
-            if signalStatus != 0 {
-                PyErr_Clear()
-                logger("PK_METADATA_REPORT_SIGNAL_CLEARED")
-            } else {
-                PyErr_Clear()
-            }
-
-            do {
-                let py_os = try Python.attemptImport("os")
-                self.syncEmbeddedEnvToPython(py_os)
-                let pipeline = try Python.attemptImport("marcut.pipeline")
-                let rawResult = try pipeline.metadata_report_only.throwing.dynamicallyCall(
-                    withKeywordArguments: [
-                        "input_path": inputPath,
-                        "report_path": reportPath,
-                        "debug": false,
-                    ]
-                )
-
-                if Bool(Python.isinstance(rawResult, Python.tuple)) == true {
-                    let success = Bool(rawResult[0]) == true
-                    let errorMsg = String(rawResult[1]) ?? ""
-                    // Validated in Python (report_schema.MetadataReportPayload) before this
-                    // tuple was returned; decode into the matching named type here (step 3
-                    // of docs/design/bridge_schema_migration.md).
-                    var reportDict: [String: Any]? = nil
-                    let pyReport = rawResult[2]
-                    if Bool(Python.isinstance(pyReport, Python.dict)) == true {
-                        do {
-                            let json = try Python.attemptImport("json")
-                            let jsonString = String(json.dumps(pyReport)) ?? ""
-                            if let data = jsonString.data(using: .utf8) {
-                                let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
-                                reportDict = payload.asDictionary
-                            }
-                        } catch {
-                            reportDict = nil
-                        }
-                    }
-                    let htmlPath = String(rawResult[4]) ?? ""
-                    return (
-                        success,
-                        errorMsg.isEmpty ? nil : errorMsg,
-                        reportDict,
-                        String(rawResult[3]) ?? "",
-                        htmlPath
-                    )
-                }
-                return (false, "Unexpected result from Python", nil, "", "")
-            } catch {
-                logger("PK_METADATA_REPORT_PYTHON_ERROR: \(error)")
-                return (false, "Python error: \(error)", nil, "", "")
-            }
-        }
-
-        if result.0 {
-            logger("PK_METADATA_REPORT_OK path=\(reportPath)")
-        } else {
-            logger("PK_METADATA_REPORT_FAILED: \(result.1 ?? "Unknown")")
-        }
-
-        return (result.0, result.1, result.2, result.4?.isEmpty == true ? nil : result.4)
+    ) async throws -> MetadataInventoryBridgeResult {
+        try await inspectMetadataAsync(inputPath: inputPath, reportPath: reportPath)
     }
+
 
     /// Generate HTML for an existing scrub/metadata JSON report
     func generateScrubHTML(from jsonPath: String) async -> String? {

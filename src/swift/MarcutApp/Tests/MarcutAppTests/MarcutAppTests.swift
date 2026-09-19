@@ -2272,15 +2272,21 @@ final class MarcutAppTests: XCTestCase {
         func scrubMetadataOnlyAsync(
             inputPath _: String,
             outputPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
-            (success: true, error: nil, report: nil)
+        ) async throws -> MetadataInventoryBridgeResult {
+            MetadataInventoryBridgeResult(
+                success: true, error: nil, summary: nil, inventoryVersion: nil,
+                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+            )
         }
 
-        func metadataReportOnlyAsync(
+        func inspectMetadataAsync(
             inputPath _: String,
             reportPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-            (success: true, error: nil, report: nil, htmlPath: nil)
+        ) async throws -> MetadataInventoryBridgeResult {
+            MetadataInventoryBridgeResult(
+                success: true, error: nil, summary: nil, inventoryVersion: nil,
+                inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+            )
         }
 
         func generateScrubHTML(from _: String) async -> String? {
@@ -2540,9 +2546,9 @@ final class MarcutAppTests: XCTestCase {
     /// already validated in Python against `report_schema.MetadataScrubPayload`/
     /// `MetadataReportPayload` -- must decode via `JSONDecoder` into the named
     /// `MetadataReportBridgePayload` type (step 3 of
-    /// docs/design/bridge_schema_migration.md), and `asDictionary` must
-    /// round-trip every value back to the loosely-typed shape existing
-    /// callers rely on.
+    /// docs/design/bridge_schema_migration.md). Since S1 the counters the app
+    /// actually reads come off the typed `LegacySummary`, not a re-flattened
+    /// `[String: Any]`.
     func testMetadataReportBridgePayloadDecodesWellFormedReport() throws {
         let json = """
         {
@@ -2555,21 +2561,17 @@ final class MarcutAppTests: XCTestCase {
 
         let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
 
-        let dict = payload.asDictionary
-        let summary = try XCTUnwrap(dict["summary"] as? [String: Any])
-        XCTAssertEqual(summary["total_cleaned"] as? Int, 2)
-        XCTAssertEqual(summary["total_preserved"] as? Int, 1)
-        XCTAssertEqual(summary["report_type"] as? String, "scrub")
+        XCTAssertEqual(payload.summary.totalCleaned, 2)
+        XCTAssertEqual(payload.summary.totalPreserved, 1)
+        XCTAssertEqual(payload.summary.reportType, "scrub")
+        XCTAssertNil(payload.summary.totalObserved, "an absent counter stays nil, not zero")
 
-        let groups = try XCTUnwrap(dict["groups"] as? [String: Any])
-        let coreProps = try XCTUnwrap(groups["Core Properties"] as? [Any])
-        XCTAssertEqual(coreProps.count, 1)
-        let firstField = try XCTUnwrap(coreProps.first as? [String: Any])
-        XCTAssertEqual(firstField["field"] as? String, "author")
-
-        let warnings = try XCTUnwrap(dict["warnings"] as? [Any])
-        XCTAssertEqual(warnings.count, 1)
-        XCTAssertNil(dict["file_info"], "absent optional fields must stay absent, not become null")
+        XCTAssertEqual(payload.groups.count, 1)
+        XCTAssertNotNil(payload.groups["Core Properties"])
+        XCTAssertEqual(payload.warnings?.count, 1)
+        XCTAssertNil(payload.fileInfo, "absent optional fields must stay absent, not become null")
+        XCTAssertNil(payload.inventoryVersion, "a v1 payload carries no inventory_version stamp")
+        XCTAssertNil(payload.inventory)
     }
 
     /// A payload missing a required top-level key (`groups`) -- the same

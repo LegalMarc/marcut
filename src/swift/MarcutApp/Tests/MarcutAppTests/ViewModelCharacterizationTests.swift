@@ -453,7 +453,16 @@ final class ViewModelCharacterizationTests: XCTestCase {
     /// Minimal `RedactionRunning` fake for the share-copy env-restore tests -- only
     /// `scrubMetadataOnlyAsync` is exercised by `shareFinalRedactedCopy`.
     private final class ShareCopyFakeRunner: RedactionRunning {
-        var result: (success: Bool, error: String?, report: [String: Any]?) = (true, nil, nil)
+        var result = MetadataInventoryBridgeResult(
+            success: true,
+            error: nil,
+            summary: nil,
+            inventoryVersion: nil,
+            inventory: nil,
+            jsonPath: nil,
+            htmlPath: nil,
+            rawJSON: nil
+        )
         var thrownError: Error?
 
         func runEnhancedOllamaWithProgress(
@@ -469,18 +478,27 @@ final class ViewModelCharacterizationTests: XCTestCase {
         func scrubMetadataOnlyAsync(
             inputPath _: String,
             outputPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
+        ) async throws -> MetadataInventoryBridgeResult {
             if let thrownError {
                 throw thrownError
             }
             return result
         }
 
-        func metadataReportOnlyAsync(
+        func inspectMetadataAsync(
             inputPath _: String,
             reportPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-            (success: true, error: nil, report: nil, htmlPath: nil)
+        ) async throws -> MetadataInventoryBridgeResult {
+            MetadataInventoryBridgeResult(
+                success: true,
+                error: nil,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: nil,
+                htmlPath: nil,
+                rawJSON: nil
+            )
         }
 
         func generateScrubHTML(from _: String) async -> String? {
@@ -505,7 +523,10 @@ final class ViewModelCharacterizationTests: XCTestCase {
         setenv("MARCUT_METADATA_SETTINGS_JSON", "{\"prior\":true}", 1)
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: true, error: nil, report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
@@ -523,7 +544,10 @@ final class ViewModelCharacterizationTests: XCTestCase {
         unsetenv("MARCUT_METADATA_SETTINGS_JSON")
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: true, error: nil, report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
@@ -541,7 +565,10 @@ final class ViewModelCharacterizationTests: XCTestCase {
         setenv("MARCUT_METADATA_SETTINGS_JSON", "{\"prior\":true}", 1)
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: false, error: "boom", report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: false, error: "boom", summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")

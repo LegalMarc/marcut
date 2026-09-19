@@ -78,6 +78,9 @@ final class RecordingRedactionRunner: RedactionRunning {
     struct ScrubScript {
         var success = true
         var error: String?
+        /// Report JSON the fake hands back as the bridge's `rawJSON`/`summary`
+        /// (the caller writes these bytes to disk verbatim, as the real bridge
+        /// path does).
         var report: [String: Any]?
         var outputFixture: OutputFixture = .validDocx
         /// When set, `scrubMetadataOnlyAsync` throws this instead of returning -- exercises the
@@ -159,7 +162,7 @@ final class RecordingRedactionRunner: RedactionRunning {
     func scrubMetadataOnlyAsync(
         inputPath: String,
         outputPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
+    ) async throws -> MetadataInventoryBridgeResult {
         recorder.record("scrubMetadataOnlyAsync", [inputPath, outputPath])
         let script = scrubScript
         if let error = script.throwsError {
@@ -179,14 +182,14 @@ final class RecordingRedactionRunner: RedactionRunning {
         case .none:
             break
         }
-        return (success: script.success, error: script.error, report: script.report)
+        return Self.bridgeResult(success: script.success, error: script.error, report: script.report)
     }
 
-    func metadataReportOnlyAsync(
+    func inspectMetadataAsync(
         inputPath: String,
         reportPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-        recorder.record("metadataReportOnlyAsync", [inputPath, reportPath])
+    ) async throws -> MetadataInventoryBridgeResult {
+        recorder.record("inspectMetadataAsync", [inputPath, reportPath])
         let script = reportScript
         if let error = script.throwsError {
             throw error
@@ -201,7 +204,50 @@ final class RecordingRedactionRunner: RedactionRunning {
                 try? "<html>fake report</html>".write(toFile: htmlPath, atomically: true, encoding: .utf8)
             }
         }
-        return (success: script.success, error: script.error, report: script.report, htmlPath: script.htmlPath)
+        return Self.bridgeResult(
+            success: script.success,
+            error: script.error,
+            report: script.report,
+            jsonPath: script.writeReportFile ? reportPath : nil,
+            htmlPath: script.htmlPath
+        )
+    }
+
+    /// Builds a bridge result from a scripted `[String: Any]` report, decoding it
+    /// through the same `MetadataReportBridgePayload` path the real bridge uses so
+    /// a script carrying a v2 `inventory` exercises the real decode.
+    static func bridgeResult(
+        success: Bool,
+        error: String?,
+        report: [String: Any]?,
+        jsonPath: String? = nil,
+        htmlPath: String? = nil
+    ) -> MetadataInventoryBridgeResult {
+        guard let report,
+              let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
+        else {
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: nil
+            )
+        }
+        let payload = try? JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
+        return MetadataInventoryBridgeResult(
+            success: success,
+            error: error,
+            summary: payload?.summary,
+            inventoryVersion: payload?.inventoryVersion,
+            inventory: payload?.inventory,
+            jsonPath: jsonPath,
+            htmlPath: htmlPath,
+            rawJSON: data
+        )
     }
 
     func generateScrubHTML(from jsonPath: String) async -> String? {

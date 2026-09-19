@@ -29,7 +29,13 @@ let package = Package(
         .testTarget(
             name: "MarcutAppTests",
             dependencies: ["MarcutApp"],
-            path: "Tests/MarcutAppTests"
+            path: "Tests/MarcutAppTests",
+            resources: [
+                // Real `marcut inspect` / `scrub_metadata_only` output over the
+                // synthetic kitchen-sink DOCX, used by the metadata-inventory v2
+                // decode tests.
+                .copy("Fixtures"),
+            ]
         )
     ]
 )

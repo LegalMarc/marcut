@@ -31,6 +31,10 @@ final class ProcessRunner {
     private let pythonBridge: PythonBridgeService
     private let outputArtifactManager: OutputArtifactManager
     private let progressMonitor: ProgressMonitor
+    /// Where a successful inspect/scrub run's inventory is recorded
+    /// (`MetadataInventoryStore`). Held directly, like `outputArtifactManager`:
+    /// it is owned by the view model and never reaches back into this one.
+    private let metadataInventoryStore: MetadataInventoryStore
 
     private let runnerProvider: () -> (any RedactionRunning)?
     private let settingsProvider: () -> RedactionSettings
@@ -60,6 +64,7 @@ final class ProcessRunner {
         pythonBridge: PythonBridgeService,
         outputArtifactManager: OutputArtifactManager,
         progressMonitor: ProgressMonitor,
+        metadataInventoryStore: MetadataInventoryStore,
         runnerProvider: @escaping () -> (any RedactionRunning)?,
         settingsProvider: @escaping () -> RedactionSettings,
         itemsProvider: @escaping () -> [DocumentItem],
@@ -80,6 +85,7 @@ final class ProcessRunner {
         self.pythonBridge = pythonBridge
         self.outputArtifactManager = outputArtifactManager
         self.progressMonitor = progressMonitor
+        self.metadataInventoryStore = metadataInventoryStore
         self.runnerProvider = runnerProvider
         self.settingsProvider = settingsProvider
         self.itemsProvider = itemsProvider
@@ -146,7 +152,7 @@ final class ProcessRunner {
         let reportURL = reportDirectory.appendingPathComponent(reportFileName)
 
         do {
-            let result = try await runner.metadataReportOnlyAsync(
+            let result = try await runner.inspectMetadataAsync(
                 inputPath: item.path,
                 reportPath: reportURL.path
             )
@@ -174,7 +180,21 @@ final class ProcessRunner {
                         "✅ Metadata report generated in-place: \(reportURL.path)",
                         component: "DocumentRedactionViewModel"
                     )
-                    item.metadataReport = result.report
+                    if let summary = result.summary {
+                        DebugLogger.shared.log(
+                            "📊 Inspect summary: observed=\(summary.totalObserved ?? 0) "
+                                + "preset=\(summary.metadataPreset ?? "unknown") "
+                                + "type=\(summary.reportType ?? "unknown")",
+                            component: "DocumentRedactionViewModel"
+                        )
+                    }
+                    recordInventory(
+                        result,
+                        for: item,
+                        kind: .inspect,
+                        jsonURL: reportURL,
+                        htmlURL: htmlURL
+                    )
                     item.metadataReportOutputURL = reportURL
                     item.errorMessage = nil
                     item.metadataReportErrorMessage = nil
@@ -307,18 +327,17 @@ final class ProcessRunner {
 
                 if outputValid {
                     // Log and store the metadata cleaning report
-                    if let report = result.report {
-                        let summary = report["summary"] as? [String: Any]
-                        let cleaned = summary?["total_cleaned"] as? Int ?? 0
-                        let preserved = summary?["total_preserved"] as? Int ?? 0
-                        let embedded = (report["embedded_docs_found"] as? [String])?.count ?? 0
+                    if let reportData = result.rawJSON {
+                        let cleaned = result.summary?.totalCleaned ?? 0
+                        let preserved = result.summary?.totalPreserved ?? 0
+                        let unchanged = result.summary?.totalUnchanged ?? 0
 
                         DebugLogger.shared.log(
                             "✅ Metadata scrub complete: \(outputPath)",
                             component: "DocumentRedactionViewModel"
                         )
                         DebugLogger.shared.log(
-                            "📊 Report: \(cleaned) cleaned, \(preserved) preserved, \(embedded) embedded docs",
+                            "📊 Report: \(cleaned) cleaned, \(preserved) preserved, \(unchanged) unchanged",
                             component: "DocumentRedactionViewModel"
                         )
 
@@ -327,10 +346,10 @@ final class ProcessRunner {
                         let reportOutputPath = destination.appendingPathComponent(reportFileName)
 
                         do {
-                            let reportData = try JSONSerialization.data(
-                                withJSONObject: report,
-                                options: [.prettyPrinted, .sortedKeys]
-                            )
+                            // The bytes exactly as Python serialized them: `scrub_metadata_only`
+                            // returns its report without writing a file, and re-encoding a
+                            // flattened dictionary would drop whatever the typed payload does
+                            // not model (the v2 `inventory` among it).
                             try reportData.write(to: reportOutputPath)
                             DocumentRedactionViewModel.makeSensitiveReportFilePrivate(reportOutputPath)
                             scrubReportURL = reportOutputPath
@@ -369,13 +388,6 @@ final class ProcessRunner {
                             )
                         }
 
-                        // Log embedded docs warning if any
-                        if let embeddedDocs = report["embedded_docs_found"] as? [String], !embeddedDocs.isEmpty {
-                            DebugLogger.shared.log(
-                                "⚠️ Embedded documents found (need recursive cleaning): \(embeddedDocs)",
-                                component: "DocumentRedactionViewModel"
-                            )
-                        }
                     } else {
                         DebugLogger.shared.log(
                             "✅ Metadata scrub complete: \(outputPath)",
@@ -392,7 +404,6 @@ final class ProcessRunner {
                         // Set output URLs for document and report
                         item.redactedOutputURL = outputURL
                         item.scrubOutputURL = outputURL
-                        item.metadataReport = result.report
                         if let scrubReportURL {
                             item.scrubReportOutputURL = scrubReportURL
                             item.metadataReportOutputURL = scrubReportURL
@@ -401,6 +412,14 @@ final class ProcessRunner {
                             item.scrubReportHTMLOutputURL = scrubHTMLURL
                             item.metadataReportHTMLOutputURL = scrubHTMLURL
                         }
+                        recordInventory(
+                            result,
+                            for: item,
+                            kind: .scrub,
+                            jsonURL: scrubReportURL,
+                            htmlURL: scrubHTMLURL,
+                            scrubbedOutputURL: outputURL
+                        )
                     } else {
                         item.status = .failed
                         item.errorMessage = "Scrubbed file appears to be a corrupt DOCX package"
@@ -568,7 +587,58 @@ final class ProcessRunner {
         setenv("MARCUT_ADVANCED_CONFIDENCE", "\(advancedConfidence)", 1)
     }
 
+    /// Records a completed inspect/scrub run's inventory in the store and mirrors its
+    /// header onto the item, so a row can show a severity pill without holding a decoded
+    /// inventory (`MetadataInventoryStore`). A run whose payload carried no inventory --
+    /// an older Python, or a payload too large to decode inline -- still registers when a
+    /// JSON path is known, so the store can load it lazily later.
+    private func recordInventory(
+        _ result: MetadataInventoryBridgeResult,
+        for item: DocumentItem,
+        kind: MetadataInventoryStore.Kind,
+        jsonURL: URL?,
+        htmlURL: URL?,
+        scrubbedOutputURL: URL? = nil
+    ) {
+        let header: InventoryHeader?
+        if let inventory = result.inventory {
+            header = InventoryHeader(inventory: inventory, reportType: result.summary?.reportType)
+        } else if jsonURL != nil, (result.inventoryVersion ?? 0) >= 2 {
+            // Deferred decode: header stays empty until the store loads the file.
+            header = InventoryHeader(
+                mode: kind == .scrub ? .scrub : .inspect,
+                reportType: result.summary?.reportType,
+                inventoryVersion: result.inventoryVersion ?? 0,
+                severityCounts: [:],
+                integrityOK: nil,
+                topSeverity: nil
+            )
+        } else {
+            header = nil
+        }
+        guard let header else { return }
+
+        metadataInventoryStore.register(
+            documentID: item.id,
+            kind: kind,
+            inventory: result.inventory,
+            header: header,
+            jsonURL: jsonURL,
+            htmlURL: htmlURL,
+            scrubbedOutputURL: scrubbedOutputURL,
+            jsonByteCount: result.rawJSON?.count
+        )
+        item.inventoryHeaders = metadataInventoryStore.headers(for: item.id)
+    }
+
     func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
+        // The v2 inventory and its deep-explorer part exports are opt-in on the Python
+        // side; the app always wants both, because the native explorer is fed by them
+        // (docs/design/metadata_inventory_v2.md, "Environment variables"). Both keys are
+        // in `PythonKitRunner.pythonEnvKeys` and `PythonBridge`'s mirror list, so they
+        // reach the embedded interpreter either way it is entered.
+        setenv("MARCUT_INVENTORY_V2", "1", 1)
+        setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1", 1)
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")
         setenv("MARCUT_METADATA_ARGS", metadataArgs, 1)
         setenv("MARCUT_METADATA_PRESET", metadataSettings.detectPreset().rawValue, 1)

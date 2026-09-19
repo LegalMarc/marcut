@@ -232,11 +232,17 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// required for the same circular-reference reason as `progressMonitor` above:
     /// `batchCoordinator`'s initializer further down embeds `processRunner` as a value.
     // swiftformat:disable:next redundantType
+    /// Every metadata inventory this session has produced, header-resident with an
+    /// LRU of decoded bodies (`MetadataInventoryStore`). Owned here because both
+    /// `ProcessRunner` (which registers) and the explorer (S2, which reads) need it.
+    let metadataInventoryStore = MetadataInventoryStore()
+
     lazy var processRunner: ProcessRunner = ProcessRunner(
         defaults: defaults,
         pythonBridge: pythonBridge,
         outputArtifactManager: outputArtifactManager,
         progressMonitor: progressMonitor,
+        metadataInventoryStore: metadataInventoryStore,
         runnerProvider: { [weak self] in self?.runnerProvider() },
         settingsProvider: { [weak self] in self?.settings ?? RedactionSettings() },
         itemsProvider: { [weak self] in self?.items ?? [] },
