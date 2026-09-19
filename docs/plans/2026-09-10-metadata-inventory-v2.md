@@ -24,7 +24,7 @@ Container / OPC
 - F2 No integrity validator: dangling `r:id`/`r:embed` after part removal, orphan `Override`, never-pruned `Default` extensions (`zip_postprocess.py:389-399`).
 - F3 `[trash]/*`, `_xmlsignatures/*`, `docMetadata/LabelInfo.xml`, case-variant part names (`customXML/` in a fixture) not modeled.
 - F4 `clean_vba_macros`/`clean_glossary`/`clean_digital_signatures` delete relationships only; part removal depends on `clean_orphaned_parts` (`hardening.py:640-680`).
-- B1 `zip_postprocess.py:366,482`: `"ink" in r_type` also matches the hyperlink relationship type. Masked in shipped presets because both flags move together.
+- B1 `zip_postprocess.py:366,482`: `"ink" in r_type` also matches the hyperlink relationship type, so `clean_ink_annotations` deleted every hyperlink relationship it saw. `clean_hyperlink_urls` plays no role in that module. In the maximum preset the bug fired but was partly masked because `harden_document` had already deleted hyperlink rels from `word/_rels/document.xml.rels`; hyperlink rels in header, footer, footnote and endnote `.rels` were deleted with nothing masking them, leaving dangling `r:id`s. Fixed in P1 (exact relationship-name match, differential test, validator `R_REF_DANGLING` in P2).
 
 docProps
 - F5 Dublin Core extras, `HeadingPairs`/`TitlesOfParts`/`HLinks` reported and attributed to settings but never scrubbed.
