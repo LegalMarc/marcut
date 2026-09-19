@@ -776,7 +776,12 @@ struct ContentView: View {
                             )
                     )
                 }
-                .disabled(!hasReadyDocuments || !viewModel.isEnvironmentReady || isPreparing || viewModel
+                // This button already only renders in the `else` arm once `hasProcessingDocuments`
+                // is true elsewhere in this `if`/`else if` chain (the Stop button takes over), but
+                // N1 asks for the same explicit condition the Inspect/Scrub buttons use here too,
+                // belt-and-braces against that structural guarantee moving under a future edit.
+                .disabled(!hasReadyDocuments || !viewModel.isEnvironmentReady || isPreparing || isStopping ||
+                    viewModel.hasProcessingDocuments || currentProcessingTask != nil || viewModel
                     .isPythonInitializing || viewModel.pythonInitializationError != nil)
                 .buttonStyle(.plain)
                 .scaleEffect(hasReadyDocuments ? 1.0 : 0.98)
@@ -1579,6 +1584,14 @@ struct DocumentRow: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        // Belt-and-braces (N1): a retry queues its Python call onto the same
+                        // shared worker the Inspect/Scrub buttons use, so it must be gated the
+                        // same way they are -- not just on this row's own `item.status
+                        // .isProcessing`, which says nothing about a batch inspect/scrub
+                        // currently in flight on a *different* row. The real guard is
+                        // `BatchCoordinator.retryDocument`'s own `hasProcessingDocuments` check;
+                        // this disables the button too so it never looks clickable.
+                        .disabled(viewModel.hasProcessingDocuments)
                         .accessibilityIdentifier("document.retry.\(item.id.uuidString)")
                     }
                 }

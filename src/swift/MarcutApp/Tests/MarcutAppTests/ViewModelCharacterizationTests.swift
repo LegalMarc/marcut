@@ -465,6 +465,11 @@ final class ViewModelCharacterizationTests: XCTestCase {
             rawJSONByteCount: nil
         )
         var thrownError: Error?
+        /// Every `includeInventoryV2Flags` value `scrubMetadataOnlyAsync` was called with --
+        /// lets `testShareFinalRedactedCopyNeverSetsInventoryV2Environment` assert the share
+        /// path passes `false` directly (N1), not just that the process environment (which this
+        /// parameter no longer touches at all) happens to be empty.
+        private(set) var includeInventoryV2FlagsCalls: [Bool] = []
 
         func runEnhancedOllamaWithProgress(
             inputPath _: String, outputPath _: String, reportPath _: String, model _: String, debug _: Bool,
@@ -478,8 +483,10 @@ final class ViewModelCharacterizationTests: XCTestCase {
 
         func scrubMetadataOnlyAsync(
             inputPath _: String,
-            outputPath _: String
+            outputPath _: String,
+            includeInventoryV2Flags: Bool
         ) async throws -> MetadataInventoryBridgeResult {
+            includeInventoryV2FlagsCalls.append(includeInventoryV2Flags)
             if let thrownError {
                 throw thrownError
             }
@@ -641,11 +648,15 @@ final class ViewModelCharacterizationTests: XCTestCase {
         }
     }
 
-    /// F1: the share ("final redacted copy") path must never set
-    /// `ProcessRunner.inventoryV2EnvironmentKeys` -- only the inspect and metadata-scrub-only
-    /// entry points do, because Python responds to `MARCUT_ENABLE_DEEP_EXPLORER` by writing a
-    /// `forensic_explorer/pre_scrub/` byte copy of the unredacted source next to the output,
-    /// which the share path (like the redact path) must not trigger.
+    /// F1/N1: the share ("final redacted copy") path must never carry the v2-inventory flags
+    /// (`MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/`MARCUT_METADATA_ONLY`) -- only the
+    /// inspect and metadata-scrub-only entry points do, because Python responds to
+    /// `MARCUT_ENABLE_DEEP_EXPLORER` by writing a `forensic_explorer/pre_scrub/` byte copy of the
+    /// unredacted source next to the output, which the share path (like the redact path) must not
+    /// trigger. N1 moved this off the process-global environment (which this test used to
+    /// snapshot/assert on) and into an explicit `includeInventoryV2Flags` parameter on
+    /// `scrubMetadataOnlyAsync` -- asserted directly here, on the shared bridge call the share
+    /// path and the metadata-scrub-only path both make.
     func testShareFinalRedactedCopyNeverSetsInventoryV2Environment() async {
         for key in ProcessRunner.inventoryV2EnvironmentKeys {
             unsetenv(key)
@@ -663,6 +674,10 @@ final class ViewModelCharacterizationTests: XCTestCase {
 
         await viewModel.shareFinalRedactedCopy(item)
 
+        XCTAssertEqual(
+            runner.includeInventoryV2FlagsCalls, [false],
+            "the share path must pass includeInventoryV2Flags: false (N1)"
+        )
         for key in ProcessRunner.inventoryV2EnvironmentKeys {
             XCTAssertNil(getenv(key), "\(key) must never be set by the share path (F1)")
         }

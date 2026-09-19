@@ -1059,6 +1059,15 @@ struct LegacySummary: Decodable {
     let totalObserved: Int?
     let metadataPreset: String?
     let reportType: String?
+    /// Un-cleaned nested packages (a DOCX/XLSX/etc. embedded inside this document) the legacy
+    /// scrub flagged but did not clean -- a real gap, not just noise: a nested package carries
+    /// its own metadata the outer scrub's settings never reach. Restored on `LegacySummary`
+    /// (N4) after its previous reader (`ProcessRunner`'s scrub path reading
+    /// `report["embedded_docs_found"]` off the untyped dictionary) was found dead and deleted
+    /// rather than re-typed (#91, `docs/design/metadata_inventory_v2.md`) -- logged again below
+    /// wherever the old warning used to fire, this time from a typed field instead of a raw key
+    /// lookup.
+    let embeddedDocsFound: [String]?
 
     enum CodingKeys: String, CodingKey {
         case totalCleaned = "total_cleaned"
@@ -1067,6 +1076,7 @@ struct LegacySummary: Decodable {
         case totalObserved = "total_observed"
         case metadataPreset = "metadata_preset"
         case reportType = "report_type"
+        case embeddedDocsFound = "embedded_docs_found"
     }
 
     init(from decoder: Decoder) throws {
@@ -1077,6 +1087,7 @@ struct LegacySummary: Decodable {
         totalObserved = try container.decodeIfPresent(Int.self, forKey: .totalObserved)
         metadataPreset = try container.decodeIfPresent(String.self, forKey: .metadataPreset)
         reportType = try container.decodeIfPresent(String.self, forKey: .reportType)
+        embeddedDocsFound = try container.decodeIfPresent([String].self, forKey: .embeddedDocsFound)
     }
 }
 
@@ -1280,15 +1291,53 @@ public final class PythonKitRunner {
         "MARCUT_METADATA_PRESET",
         "MARCUT_METADATA_SETTINGS_JSON",
         "MARCUT_SCRUB_REPORT_PATH",
-        "MARCUT_METADATA_ONLY",
-        "MARCUT_INVENTORY_V2",
-        "MARCUT_ENABLE_DEEP_EXPLORER",
         "MARCUT_DEEP_EXPLORER_MAX_BYTES",
         "MARCUT_RULE_FILTER",
         "MARCUT_EXCLUDED_WORDS_PATH",
         "MARCUT_SYSTEM_PROMPT_PATH",
         "MARCUT_LOG_PATH",
     ]
+
+    /// Per-operation flags (N1): applied only inside the worker-thread closure of the one
+    /// bridge call that asked for them (`syncEmbeddedEnvToPython`'s `extraEnv`), never through
+    /// the process-global environment. Unlike `pythonEnvKeys`, these are never mirrored from
+    /// `getenv` -- their absence from a call's `extraEnv` means "clear for this operation",
+    /// regardless of what any other in-flight or just-finished operation set. This is what
+    /// makes a redaction queued behind an inspect immune to the inspect's flags: the FIFO
+    /// `PythonWorkerThread` picks up each task under the GIL and re-syncs the *complete*
+    /// embedded environment for that task alone before doing anything else, so there is no
+    /// window where one operation's flags can leak into the next.
+    private static let perOperationEnvKeys = [
+        "MARCUT_INVENTORY_V2",
+        "MARCUT_ENABLE_DEEP_EXPLORER",
+        "MARCUT_METADATA_ONLY",
+    ]
+
+    /// Pure computation of the environment `syncEmbeddedEnvToPython` mirrors into the embedded
+    /// interpreter for one worker-thread call: `pythonEnvKeys`' current values (read through
+    /// `processEnv`, normally `getenv`), plus `extraEnv`'s per-operation flags layered on top --
+    /// present only when the caller actually supplied them in `extraEnv`, never inferred from
+    /// `processEnv`, so a stale or racing process-global value for one of `perOperationEnvKeys`
+    /// can never leak into an operation that did not ask for it. Extracted as a free function,
+    /// independent of `PythonObject`/the GIL, so the N1 env-scoping fix is unit-testable without
+    /// a live embedded interpreter.
+    static func resolvedEmbeddedEnv(
+        processEnv: (String) -> String?,
+        extraEnv: [String: String]
+    ) -> [String: String] {
+        var result: [String: String] = [:]
+        for key in pythonEnvKeys {
+            if let value = processEnv(key) {
+                result[key] = value
+            }
+        }
+        for key in perOperationEnvKeys {
+            if let value = extraEnv[key] {
+                result[key] = value
+            }
+        }
+        return result
+    }
 
     /// Resolves the outer bridge-level watchdog bound for `operation`, or `nil` for an
     /// unbounded wait when watchdog timeouts have been explicitly disabled for debugging
@@ -1375,13 +1424,21 @@ public final class PythonKitRunner {
         return token
     }
 
-    private func syncEmbeddedEnvToPython(_ py_os: PythonObject) {
+    /// Syncs the embedded interpreter's `os.environ` for one worker-thread call. `extraEnv`
+    /// (default empty) carries this operation's per-operation flags -- see
+    /// `perOperationEnvKeys`/`resolvedEmbeddedEnv` above; every other operation's env is
+    /// unaffected because this runs fresh, under the GIL, at the start of every call.
+    private func syncEmbeddedEnvToPython(_ py_os: PythonObject, extraEnv: [String: String] = [:]) {
         for key in ["MARCUT_ALLOW_REMOTE_OLLAMA", "MARCUT_DEVELOPER_UNSAFE_ALLOW_REMOTE_OLLAMA"] {
             _ = py_os.environ.pop(PythonObject(key), Python.None)
         }
-        for key in Self.pythonEnvKeys {
-            if let raw = getenv(key) {
-                py_os.environ[key] = PythonObject(String(cString: raw))
+        let resolved = Self.resolvedEmbeddedEnv(
+            processEnv: { key in getenv(key).map { String(cString: $0) } },
+            extraEnv: extraEnv
+        )
+        for key in Self.pythonEnvKeys + Self.perOperationEnvKeys {
+            if let value = resolved[key] {
+                py_os.environ[key] = PythonObject(value)
             } else {
                 _ = py_os.environ.pop(PythonObject(key), Python.None)
             }
@@ -2166,12 +2223,30 @@ public final class PythonKitRunner {
 
     /// Scrub metadata only - no rules or LLM redaction
     /// This is a fast operation that uses the Python pipeline's scrub_metadata_only function
+    /// `includeInventoryV2Flags` scopes `MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/
+    /// `MARCUT_METADATA_ONLY` to this one call, via `extraEnv` (N1) -- never through the
+    /// process-global environment. `true` for the metadata-scrub-only entry point
+    /// (`ProcessRunner.scrubDocumentMetadataOnly`), which wants the v2 inventory and its
+    /// deep-explorer part exports; `false` for the share ("final redacted copy") entry point
+    /// (`DocumentShareService.shareFinalRedactedCopy`), which calls this same Python function
+    /// but must never trigger `pipeline.py`'s `forensic_explorer/pre_scrub/` byte-for-byte copy
+    /// of the unredacted source next to the user's output -- a privacy leak neither the redact
+    /// nor the share path may trigger. This is a call-site parameter rather than a hardcoded
+    /// default specifically because both callers share this one bridge method.
     func scrubMetadataOnlyAsync(
         inputPath: String,
-        outputPath: String
+        outputPath: String,
+        includeInventoryV2Flags: Bool
     ) async throws -> MetadataInventoryBridgeResult {
         let startTime = Date()
         logger("PK_METADATA_SCRUB_START: \(inputPath)")
+        let extraEnv: [String: String] = includeInventoryV2Flags
+            ? [
+                "MARCUT_INVENTORY_V2": "1",
+                "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+                "MARCUT_METADATA_ONLY": "1",
+            ]
+            : [:]
 
         // Perform Python call on worker thread, bounded by the bridge-level watchdog (see
         // `PythonBridgeError`) -- this is a fast, deterministic, non-LLM operation, so a
@@ -2201,7 +2276,7 @@ public final class PythonKitRunner {
 
             do {
                 let py_os = try Python.attemptImport("os")
-                self.syncEmbeddedEnvToPython(py_os)
+                self.syncEmbeddedEnvToPython(py_os, extraEnv: extraEnv)
                 let pipeline = try Python.attemptImport("marcut.pipeline")
                 let rawResult = try pipeline.scrub_metadata_only.throwing.dynamicallyCall(
                     withKeywordArguments: [
@@ -2274,11 +2349,21 @@ public final class PythonKitRunner {
     /// Inspect a document's metadata without modifying it (Python's
     /// `metadata_report_only`, the `marcut inspect` path). Writes the JSON report
     /// at `reportPath` and, unless Python was told otherwise, an HTML sibling.
+    ///
+    /// Always sets `MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER` via `extraEnv` (N1),
+    /// scoped to this one call -- inspect has exactly one caller
+    /// (`ProcessRunner.generateMetadataReport`) and it always wants the v2 inventory and its
+    /// deep-explorer part exports, so unlike `scrubMetadataOnlyAsync` there is no call site
+    /// that needs to opt out.
     func inspectMetadataAsync(
         inputPath: String,
         reportPath: String
     ) async throws -> MetadataInventoryBridgeResult {
         logger("PK_METADATA_REPORT_START: \(inputPath)")
+        let extraEnv: [String: String] = [
+            "MARCUT_INVENTORY_V2": "1",
+            "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+        ]
 
         // Same bridge-level watchdog rationale as `scrubMetadataOnlyAsync` above, and the
         // same string-out/decode-after split.
@@ -2305,7 +2390,7 @@ public final class PythonKitRunner {
 
                 do {
                     let py_os = try Python.attemptImport("os")
-                    self.syncEmbeddedEnvToPython(py_os)
+                    self.syncEmbeddedEnvToPython(py_os, extraEnv: extraEnv)
                     let pipeline = try Python.attemptImport("marcut.pipeline")
                     let rawResult = try pipeline.metadata_report_only.throwing.dynamicallyCall(
                         withKeywordArguments: [

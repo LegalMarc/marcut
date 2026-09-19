@@ -23,8 +23,13 @@ import Foundation
 ///
 /// The environment-variable order the goldens pin is preserved exactly: `clearCancellationRequest`
 /// -> `MARCUT_LOG_PATH` -> `MARCUT_ADVANCED_*` -> `MARCUT_METADATA_*` -> model readiness (LLM
-/// only) -> `MARCUT_SCRUB_REPORT_PATH` -> runner; and for scrub: `MARCUT_METADATA_*` ->
-/// `MARCUT_METADATA_ONLY` -> runner, `MARCUT_METADATA_ONLY` unset on return.
+/// only) -> `MARCUT_SCRUB_REPORT_PATH` -> runner; and for scrub: `MARCUT_METADATA_*` -> runner.
+/// `MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/`MARCUT_METADATA_ONLY` are no longer part
+/// of that process-global sequence at all (N1): they travel as `extraEnv` into the specific
+/// bridge call that wants them (`PythonKitRunner.inspectMetadataAsync`/
+/// `scrubMetadataOnlyAsync(includeInventoryV2Flags:)`), applied under the GIL for that one
+/// worker-thread task only, so a queued redaction or a concurrent share/scrub call can never
+/// observe them.
 @MainActor
 final class ProcessRunner {
     private let defaults: UserDefaults
@@ -124,11 +129,10 @@ final class ProcessRunner {
     ) async {
         let originalStatus = item.status
         _ = item.acquireSecurityScope()
-        // Inspect is one of the two entry points that wants the v2 inventory and its
-        // deep-explorer part exports (F1) -- scoped to this call only, cleared on every
-        // return path via `defer`.
-        setInventoryV2Environment()
-        defer { clearInventoryV2Environment() }
+        // Inspect wants the v2 inventory and its deep-explorer part exports (F1) -- N1: this is
+        // now scoped inside `PythonKitRunner.inspectMetadataAsync` itself, applied only inside
+        // that one worker-thread call via `extraEnv`, rather than through the process-global
+        // environment set/cleared here.
         await MainActor.run {
             item.status = .processing
             item.metadataReportErrorMessage = nil
@@ -303,21 +307,19 @@ final class ProcessRunner {
         let metadataSettings = MetadataCleaningSettings.load(defaults: defaults)
         applyMetadataSettingsEnvironment(metadataSettings, context: "metadata scrub")
 
-        // Also set flag to skip rules and LLM
-        setenv("MARCUT_METADATA_ONLY", "1", 1)
-        defer {
-            unsetenv("MARCUT_METADATA_ONLY")
-        }
         // Metadata-scrub-only is the other entry point that wants the v2 inventory and its
-        // deep-explorer part exports (F1) -- scoped to this call only, cleared on return.
-        setInventoryV2Environment()
-        defer { clearInventoryV2Environment() }
+        // deep-explorer part exports, plus the skip-rules-and-LLM flag (F1) -- N1: all three
+        // (`MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/`MARCUT_METADATA_ONLY`) are now
+        // scoped inside `PythonKitRunner.scrubMetadataOnlyAsync` itself, applied only inside
+        // that one worker-thread call via `extraEnv`, rather than through the process-global
+        // environment set/cleared here.
 
         // Process using Python
         do {
             let result = try await runner.scrubMetadataOnlyAsync(
                 inputPath: inputPath,
-                outputPath: outputPath
+                outputPath: outputPath,
+                includeInventoryV2Flags: true
             )
 
             if Task.isCancelled {
@@ -651,32 +653,23 @@ final class ProcessRunner {
     ]
 
     /// The two keys that gate the v2 inventory and its deep-explorer part exports on the
-    /// Python side. Deliberately *not* set here: this method is shared by the redact path
-    /// (`processDocumentWithPythonKit`) and the share path (`DocumentShareService
-    /// .shareFinalRedactedCopy`) as well as the inspect/scrub-only ones, and on the redact
-    /// path `pipeline.py` responds to `MARCUT_ENABLE_DEEP_EXPLORER` by writing a
-    /// `forensic_explorer/pre_scrub/` byte-for-byte copy of every part of the *unredacted*
-    /// source, plus a raw text index, next to the user's redacted output (F1) -- a privacy
-    /// leak neither the redact nor the share ("final redacted copy") path may trigger.
-    /// `generateMetadataReport` (inspect) and `scrubDocumentMetadataOnly`
-    /// (metadata-scrub-only) are the only two entry points that want the explorer data, so
-    /// they set/clear these two keys themselves, scoped to their own Python call, via
-    /// `setInventoryV2Environment()`/`clearInventoryV2Environment()` below.
+    /// Python side. Never set through the process-global environment (N1, superseding the
+    /// prior `setInventoryV2Environment()`/`clearInventoryV2Environment()` pair that lived
+    /// here): this method is shared by the redact path (`processDocumentWithPythonKit`) and
+    /// the share path (`DocumentShareService.shareFinalRedactedCopy`) as well as the
+    /// inspect/scrub-only ones, and on the redact path `pipeline.py` responds to
+    /// `MARCUT_ENABLE_DEEP_EXPLORER` by writing a `forensic_explorer/pre_scrub/` byte-for-byte
+    /// copy of every part of the *unredacted* source, plus a raw text index, next to the
+    /// user's redacted output (F1) -- a privacy leak neither the redact nor the share ("final
+    /// redacted copy") path may trigger, and a process-global `setenv` could let a concurrent
+    /// inspect/scrub-only call leak into whichever of those two runs next on the shared FIFO
+    /// Python worker thread. `generateMetadataReport` (inspect) and `scrubDocumentMetadataOnly`
+    /// (metadata-scrub-only) are the only two entry points that want the explorer data; each
+    /// now asks for it directly on its own bridge call (`PythonKitRunner.inspectMetadataAsync`
+    /// always includes it, `scrubMetadataOnlyAsync(includeInventoryV2Flags:)` includes it only
+    /// when `true`), scoped under the GIL to that one worker-thread task. Kept here purely as a
+    /// shared name list for tests/comments that enumerate the two keys.
     static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
-
-    /// Sets both `inventoryV2EnvironmentKeys`. `setenv` is process-global, so callers must
-    /// pair this with `clearInventoryV2Environment()` in a `defer` around exactly the
-    /// Python call that should see them -- see the doc comment above.
-    private func setInventoryV2Environment() {
-        setenv("MARCUT_INVENTORY_V2", "1", 1)
-        setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1", 1)
-    }
-
-    private func clearInventoryV2Environment() {
-        for key in Self.inventoryV2EnvironmentKeys {
-            unsetenv(key)
-        }
-    }
 
     func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")

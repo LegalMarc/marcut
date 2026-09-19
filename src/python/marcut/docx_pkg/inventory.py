@@ -349,15 +349,21 @@ def _derive_action(
     mode: InventoryMode,
     before: Optional[ProbeFinding],
     after: Optional[ProbeFinding],
-    setting_enabled: Optional[bool],
     scrub_action: Optional[ScrubAction],
 ) -> Action:
+    """F11/N8: this never sees ``before is None and after is None`` -- its
+    one caller (``_build_observations``) already skips a key when both
+    sides are absent (``source = before or after; if source is None:
+    continue``), so that branch, and the ``Action.NOT_PRESENT`` value it
+    used to return, are unreachable from here. The enum member itself
+    stays defined on ``Action`` for contract stability (removing a value
+    from a frozen, additive-only vocabulary is not backward compatible);
+    it is simply reserved and currently unused.
+    """
     if mode is InventoryMode.INSPECT:
         return Action.REPORT_ONLY
     if scrub_action is not None and scrub_action.action is Action.FAILED:
         return Action.FAILED
-    if before is None and after is None:
-        return Action.NOT_PRESENT
     if before is None:
         return Action.INTRODUCED
     if after is None:
@@ -880,11 +886,8 @@ def _build_observations(
                 mode=mode,
                 before=before,
                 after=after,
-                setting_enabled=setting_enabled,
                 scrub_action=matching_action,
             )
-            if action is Action.NOT_PRESENT:
-                continue
             if (
                 mode is InventoryMode.SCRUB
                 and action is Action.PRESERVED

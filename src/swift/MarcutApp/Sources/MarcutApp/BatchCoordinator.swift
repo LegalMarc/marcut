@@ -461,6 +461,22 @@ final class BatchCoordinator {
     }
 
     func retryDocument(_ item: DocumentItem, destination: URL? = nil, operation: DocumentOperation) {
+        // Belt-and-braces (N1): the per-row Retry button is disabled whenever
+        // `hasProcessingDocuments` is true, but this guard is the real backstop -- it protects
+        // against any caller (a future UI path, `retryFailedDocuments`, a test) reaching this
+        // method while a batch inspect/scrub/redact is already in flight on a *different* item.
+        // Without it, a redaction queued here would race a concurrent inspect/scrub-only call on
+        // the shared FIFO Python worker thread for the reason N1 describes. Items freshly marked
+        // `.failed` by `retryFailedDocuments`'s own loop are not `.processing` yet at this point
+        // (their retry `Task`s haven't started), so this does not block that existing multi-retry
+        // behavior.
+        guard !items.contains(where: { $0.status.isProcessing }) else {
+            DebugLogger.shared.log(
+                "⛔️ Retry ignored while another document is processing: \(item.url.lastPathComponent)",
+                component: "BatchCoordinator"
+            )
+            return
+        }
         item.errorMessage = nil
         Task { [weak self, weak item] in
             guard let self, let item else { return }

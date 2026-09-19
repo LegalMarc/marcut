@@ -81,6 +81,10 @@ class Action(str, Enum):
     UNSUPPORTED = "unsupported"
     FAILED = "failed"
     INTRODUCED = "introduced"
+    #: Reserved (F11/N8): no observation carries this today -- the inventory
+    #: builder never emits a finding for a surface that is absent on both
+    #: sides -- but a frozen, additive-only vocabulary keeps the member so a
+    #: future producer of ``Observation`` may use it without a contract bump.
     NOT_PRESENT = "not_present"
 
 

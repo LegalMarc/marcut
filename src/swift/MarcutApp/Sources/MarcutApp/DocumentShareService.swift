@@ -105,9 +105,11 @@ final class DocumentShareService {
         // Snapshot/restore exactly the keys `applyMetadataSettingsEnvironment` touches --
         // read from `ProcessRunner.metadataSettingsEnvironmentKeys` rather than a
         // hand-maintained list here, so the two cannot drift apart (F2). Note this share
-        // path deliberately does *not* touch `ProcessRunner.inventoryV2EnvironmentKeys`:
-        // `applyMetadataSettingsEnvironment` itself no longer sets them (F1), so there is
-        // nothing here to snapshot/restore -- this call carries neither key.
+        // path passes `includeInventoryV2Flags: false` below (N1, superseding the prior F1
+        // note about `ProcessRunner.inventoryV2EnvironmentKeys`): `scrubMetadataOnlyAsync` now
+        // takes that as an explicit per-call parameter rather than reading it from the process
+        // environment, so the share path opts out directly instead of relying on nothing here
+        // having set it.
         let previousValues = Self.snapshotMetadataSettingsEnvironment()
 
         applyMetadataSettingsEnvironment(.maximumPrivacy, "final share copy")
@@ -118,7 +120,8 @@ final class DocumentShareService {
         do {
             let result = try await runner.scrubMetadataOnlyAsync(
                 inputPath: sourceURL.path,
-                outputPath: finalURL.path
+                outputPath: finalURL.path,
+                includeInventoryV2Flags: false
             )
             guard result.success else {
                 try? FileManager.default.removeItem(at: finalURL)

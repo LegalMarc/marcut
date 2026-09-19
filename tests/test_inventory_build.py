@@ -392,8 +392,7 @@ class TestActionDerivationBeyondTheSampleCap:
             part="word/styles.xml", locator_value="w:styles", before=list(capped_names), count=80,
         )
         action = _derive_action(
-            mode=InventoryMode.SCRUB, before=before, after=after,
-            setting_enabled=True, scrub_action=None,
+            mode=InventoryMode.SCRUB, before=before, after=after, scrub_action=None,
         )
         assert action is not Action.PRESERVED
         assert action is Action.REPLACED
@@ -402,10 +401,33 @@ class TestActionDerivationBeyondTheSampleCap:
         before = ProbeFinding(part="p", locator_value="l", before=["a"], count=1)
         after = ProbeFinding(part="p", locator_value="l", before=["a"], count=1)
         action = _derive_action(
-            mode=InventoryMode.SCRUB, before=before, after=after,
-            setting_enabled=False, scrub_action=None,
+            mode=InventoryMode.SCRUB, before=before, after=after, scrub_action=None,
         )
         assert action is Action.PRESERVED
+
+
+class TestDeadDeriveActionParameterRemoved:
+    """F11/N8: ``_derive_action`` no longer takes ``setting_enabled`` (it
+    never read it), and its one caller no longer needs to guard against
+    ``Action.NOT_PRESENT`` (unreachable, since the caller already skips a
+    key when both sides are absent). The enum member itself stays defined
+    for contract stability.
+    """
+
+    def test_signature_has_no_setting_enabled_parameter(self):
+        import inspect as _inspect
+
+        params = _inspect.signature(_derive_action).parameters
+        assert "setting_enabled" not in params
+
+    def test_not_present_is_still_a_valid_reserved_enum_member(self):
+        assert Action.NOT_PRESENT.value == "not_present"
+
+    def test_inventory_build_never_emits_a_not_present_observation(self, kitchen_sink):
+        """Nothing in a real build ever hits the unreachable branch: every
+        observation's action is one of the reachable values."""
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        assert all(obs.action is not Action.NOT_PRESENT for obs in inventory.observations)
 
 
 class TestIdentityRolesAndTimelineActors:

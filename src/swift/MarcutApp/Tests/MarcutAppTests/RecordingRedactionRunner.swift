@@ -15,12 +15,28 @@ final class EventRecorder {
 
     private(set) var events: [Event] = []
 
-    func record(_ method: String, _ args: [String]) {
-        events.append(Event(
-            method: method,
-            args: args,
-            envAtCall: RedactionCharacterizationHarness.currentEnvSnapshot()
-        ))
+    /// The three per-operation flags N1 moved off the process-global environment and into
+    /// `PythonKitRunner.syncEmbeddedEnvToPython`'s `extraEnv`, applied inside the worker-thread
+    /// closure for one call only. The real bridge never reads these off `getenv` any more (see
+    /// `PythonKitRunner.perOperationEnvKeys`), so this fake mirrors that: it always strips them
+    /// from the process-env snapshot before layering `extraEnv` back on top, rather than relying
+    /// on the process environment to simply not have them set.
+    static let perOperationEnvKeys: Set<String> = [
+        "MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY",
+    ]
+
+    /// `extraEnv` mirrors what the real bridge call would apply via `syncEmbeddedEnvToPython`'s
+    /// `extraEnv` parameter for this specific operation -- present only for `inspectMetadataAsync`
+    /// and `scrubMetadataOnlyAsync`, empty for everything else.
+    func record(_ method: String, _ args: [String], extraEnv: [String: String] = [:]) {
+        var env = RedactionCharacterizationHarness.currentEnvSnapshot()
+        for key in Self.perOperationEnvKeys {
+            env.removeValue(forKey: key)
+        }
+        for (key, value) in extraEnv {
+            env[key] = value
+        }
+        events.append(Event(method: method, args: args, envAtCall: env))
     }
 }
 
@@ -87,6 +103,11 @@ final class RecordingRedactionRunner: RedactionRunning {
         /// `catch` path callers use to surface a raw runner/bridge exception.
         var throwsError: Error?
     }
+
+    /// Every `includeInventoryV2Flags` value `scrubMetadataOnlyAsync` was called with, in call
+    /// order -- lets a test assert the metadata-scrub-only path passed `true` and the share
+    /// ("final redacted copy") path passed `false` (N1), without needing to inspect `envAtCall`.
+    private(set) var scrubIncludeInventoryV2FlagsCalls: [Bool] = []
 
     struct ReportScript {
         var success = true
@@ -161,9 +182,18 @@ final class RecordingRedactionRunner: RedactionRunning {
 
     func scrubMetadataOnlyAsync(
         inputPath: String,
-        outputPath: String
+        outputPath: String,
+        includeInventoryV2Flags: Bool
     ) async throws -> MetadataInventoryBridgeResult {
-        recorder.record("scrubMetadataOnlyAsync", [inputPath, outputPath])
+        scrubIncludeInventoryV2FlagsCalls.append(includeInventoryV2Flags)
+        let extraEnv: [String: String] = includeInventoryV2Flags
+            ? [
+                "MARCUT_INVENTORY_V2": "1",
+                "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+                "MARCUT_METADATA_ONLY": "1",
+            ]
+            : [:]
+        recorder.record("scrubMetadataOnlyAsync", [inputPath, outputPath], extraEnv: extraEnv)
         let script = scrubScript
         if let error = script.throwsError {
             throw error
@@ -189,7 +219,10 @@ final class RecordingRedactionRunner: RedactionRunning {
         inputPath: String,
         reportPath: String
     ) async throws -> MetadataInventoryBridgeResult {
-        recorder.record("inspectMetadataAsync", [inputPath, reportPath])
+        recorder.record("inspectMetadataAsync", [inputPath, reportPath], extraEnv: [
+            "MARCUT_INVENTORY_V2": "1",
+            "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+        ])
         let script = reportScript
         if let error = script.throwsError {
             throw error
