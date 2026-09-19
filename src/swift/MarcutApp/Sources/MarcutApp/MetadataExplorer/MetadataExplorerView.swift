@@ -24,7 +24,11 @@ struct MetadataExplorerView: View {
             "Setting Not Available",
             isPresented: Binding(
                 get: { viewModel.settingUnavailableMessage != nil },
-                set: { if !$0 { viewModel.settingUnavailableMessage = nil } }
+                set: {
+                    if !$0 {
+                        viewModel.settingUnavailableMessage = nil
+                    }
+                }
             )
         ) {
             Button("OK", role: .cancel) {}

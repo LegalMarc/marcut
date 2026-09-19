@@ -20,8 +20,13 @@ extension JSONValue {
 }
 
 extension InventoryObservation {
-    var beforeText: String { before?.displayText ?? "" }
-    var afterText: String { after?.displayText ?? "" }
+    var beforeText: String {
+        before?.displayText ?? ""
+    }
+
+    var afterText: String {
+        after?.displayText ?? ""
+    }
 }
 
 /// Pure reducer over an inventory's observations: no SwiftUI, no store, no I/O, so
@@ -38,8 +43,13 @@ enum InventoryFilter {
         /// The document as it was written: everything still present in the output.
         case after
 
-        var id: String { rawValue }
-        var title: String { self == .before ? "Before" : "After" }
+        var id: String {
+            rawValue
+        }
+
+        var title: String {
+            self == .before ? "Before" : "After"
+        }
     }
 
     /// The user's current filter state. All four sets are "match any within the
@@ -74,11 +84,21 @@ enum InventoryFilter {
         /// Number of active filter dimensions, for the toolbar's badge.
         var activeDimensionCount: Int {
             var count = 0
-            if !query.trimmingCharacters(in: .whitespaces).isEmpty { count += 1 }
-            if !severities.isEmpty { count += 1 }
-            if !categories.isEmpty { count += 1 }
-            if !actions.isEmpty { count += 1 }
-            if !parts.isEmpty { count += 1 }
+            if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                count += 1
+            }
+            if !severities.isEmpty {
+                count += 1
+            }
+            if !categories.isEmpty {
+                count += 1
+            }
+            if !actions.isEmpty {
+                count += 1
+            }
+            if !parts.isEmpty {
+                count += 1
+            }
             return count
         }
 
@@ -124,9 +144,15 @@ enum InventoryFilter {
     }
 
     static func matches(_ observation: InventoryObservation, _ criteria: Criteria) -> Bool {
-        if !criteria.severities.isEmpty, !criteria.severities.contains(observation.severity) { return false }
-        if !criteria.categories.isEmpty, !criteria.categories.contains(observation.category) { return false }
-        if !criteria.actions.isEmpty, !criteria.actions.contains(observation.action) { return false }
+        if !criteria.severities.isEmpty, !criteria.severities.contains(observation.severity) {
+            return false
+        }
+        if !criteria.categories.isEmpty, !criteria.categories.contains(observation.category) {
+            return false
+        }
+        if !criteria.actions.isEmpty, !criteria.actions.contains(observation.action) {
+            return false
+        }
         if !criteria.parts.isEmpty {
             guard let part = observation.part, criteria.parts.contains(part) else { return false }
         }

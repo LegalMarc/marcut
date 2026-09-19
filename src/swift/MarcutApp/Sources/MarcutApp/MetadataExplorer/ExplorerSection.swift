@@ -10,7 +10,9 @@ enum ExplorerSectionGroup: String, CaseIterable, Identifiable, Hashable {
     case whatLeaks
     case container
 
-    var id: String { rawValue }
+    var id: String {
+        rawValue
+    }
 
     var title: String {
         switch self {
@@ -44,7 +46,9 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
     case package
     case warnings
 
-    var id: String { rawValue }
+    var id: String {
+        rawValue
+    }
 
     var title: String {
         switch self {

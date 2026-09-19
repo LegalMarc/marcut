@@ -44,7 +44,9 @@ struct ExplorerCategoryCard: Identifiable, Equatable {
     /// what this category means in *this* document rather than in the abstract.
     let example: String?
 
-    var id: String { category.rawValue }
+    var id: String {
+        category.rawValue
+    }
 }
 
 /// The Overview's whole model, derived once per (inventory, filter, snapshot).
@@ -80,9 +82,17 @@ struct ExplorerOverview {
     let remaining: [InventoryObservation]
     let residualCount: Int
 
-    var criticalCount: Int { severityCounts[.critical] ?? 0 }
-    var highCount: Int { severityCounts[.high] ?? 0 }
-    var observationCount: Int { severityCounts.values.reduce(0, +) }
+    var criticalCount: Int {
+        severityCounts[.critical] ?? 0
+    }
+
+    var highCount: Int {
+        severityCounts[.high] ?? 0
+    }
+
+    var observationCount: Int {
+        severityCounts.values.reduce(0, +)
+    }
 
     /// Ordered severity buckets for the stacked bar, always in the fixed contract
     /// order with zeroes included so the bar's segment order never depends on data.
@@ -139,7 +149,9 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// a misleading label. The picker is hidden in that case (`supportsSnapshots`).
     @Published var snapshot: InventoryFilter.Snapshot = .before {
         didSet {
-            if !supportsSnapshots, snapshot != .before { snapshot = .before }
+            if !supportsSnapshots, snapshot != .before {
+                snapshot = .before
+            }
         }
     }
 
@@ -166,15 +178,21 @@ final class MetadataExplorerViewModel: ObservableObject {
     // MARK: Loading
 
     var inventory: MetadataInventory? {
-        if case let .loaded(inventory) = state { return inventory }
+        if case let .loaded(inventory) = state {
+            return inventory
+        }
         return nil
     }
 
     /// True once a body is resident. The toolbar and every section gate on this.
-    var isLoaded: Bool { inventory != nil }
+    var isLoaded: Bool {
+        inventory != nil
+    }
 
     /// Only a scrub inventory has two sides to compare.
-    var supportsSnapshots: Bool { inventory?.mode == .scrub }
+    var supportsSnapshots: Bool {
+        inventory?.mode == .scrub
+    }
 
     func load(from store: MetadataInventoryStore) async {
         state = .loading
@@ -192,7 +210,9 @@ final class MetadataExplorerViewModel: ObservableObject {
         generation += 1
         derivedKey = nil
         state = .loaded(inventory)
-        if inventory.mode != .scrub { snapshot = .before }
+        if inventory.mode != .scrub {
+            snapshot = .before
+        }
         section = .overview
         selectedObservationIDs = []
     }
@@ -260,12 +280,17 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     // MARK: Facets
 
-    var availableParts: [String] { InventoryFilter.availableParts(inventory?.observations ?? []) }
+    var availableParts: [String] {
+        InventoryFilter.availableParts(inventory?.observations ?? [])
+    }
+
     var availableCategories: [InventoryCategory] {
         InventoryFilter.availableCategories(inventory?.observations ?? [])
     }
 
-    var availableActions: [InventoryAction] { InventoryFilter.availableActions(inventory?.observations ?? []) }
+    var availableActions: [InventoryAction] {
+        InventoryFilter.availableActions(inventory?.observations ?? [])
+    }
 
     var availableSeverities: [InventorySeverity] {
         let present = Set((inventory?.observations ?? []).map(\.severity))

@@ -8,7 +8,9 @@ struct KeyValueRow: Identifiable {
     var isMonospaced: Bool = false
     var isCopyable: Bool = false
 
-    var id: String { label }
+    var id: String {
+        label
+    }
 }
 
 /// A two-column label/value grid with optional per-row Copy buttons. Used by the

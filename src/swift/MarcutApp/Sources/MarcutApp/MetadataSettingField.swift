@@ -20,9 +20,13 @@ struct MetadataSettingField: Identifiable, Hashable {
     /// The sheet's visible label for this field.
     let label: String
 
-    var id: String { pythonKey }
+    var id: String {
+        pythonKey
+    }
 
-    var anchorID: String { "metadata.\(group).item.\(label)" }
+    var anchorID: String {
+        "metadata.\(group).item.\(label)"
+    }
 
     static func == (lhs: MetadataSettingField, rhs: MetadataSettingField) -> Bool {
         lhs.pythonKey == rhs.pythonKey

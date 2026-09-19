@@ -205,9 +205,23 @@ extension InventoryObservation {
     /// Sort key that orders critical first. `InventorySeverity.order` already ranks
     /// critical highest, so the ascending sort a `Table` column defaults to would
     /// put `info` on top; negating it makes the default sort the useful one.
-    var severityRank: Int { -severity.order }
-    var categorySortKey: String { category.title }
-    var actionSortKey: String { action.title }
-    var partSortKey: String { part ?? "" }
-    var settingSortKey: String { setting ?? "" }
+    var severityRank: Int {
+        -severity.order
+    }
+
+    var categorySortKey: String {
+        category.title
+    }
+
+    var actionSortKey: String {
+        action.title
+    }
+
+    var partSortKey: String {
+        part ?? ""
+    }
+
+    var settingSortKey: String {
+        setting ?? ""
+    }
 }

@@ -24,7 +24,6 @@ struct ResidualsIntegritySectionView: View {
         .accessibilityIdentifier("explorer.section.residualsIntegrity")
     }
 
-    @ViewBuilder
     private var residualsTable: some View {
         VStack(alignment: .leading, spacing: 0) {
             sectionHeader("Residual tokens", count: residuals.count)
@@ -72,7 +71,6 @@ struct ResidualsIntegritySectionView: View {
         }
     }
 
-    @ViewBuilder
     private var integrityList: some View {
         VStack(alignment: .leading, spacing: 0) {
             sectionHeader("Package integrity", count: integrity?.issues.count ?? 0)
@@ -158,7 +156,15 @@ struct ResidualsIntegritySectionView: View {
 }
 
 extension InventoryResidual {
-    var severityRank: Int { -severity.order }
-    var partSortKey: String { part ?? "" }
-    var expectedSortKey: String { expectedPreserved ? "expected" : "unexpected" }
+    var severityRank: Int {
+        -severity.order
+    }
+
+    var partSortKey: String {
+        part ?? ""
+    }
+
+    var expectedSortKey: String {
+        expectedPreserved ? "expected" : "unexpected"
+    }
 }
