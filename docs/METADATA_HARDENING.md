@@ -166,7 +166,7 @@ This document describes the comprehensive metadata redaction and hardening syste
 ### Tier 15: Critical Risk (Fixes 97-104)
 | Fix | Target | Implementation |
 |-----|--------|----------------|
-| 97 | **Image EXIF/XMP** | Strips GPS, camera serial, author from JPEG/PNG |
+| 97 | **Image metadata** | Strips Exif/XMP/IPTC/GPS/comments and ICC identity from JPEG, PNG, GIF, TIFF, HD Photo and WebP |
 | 98 | Revision authors | Anonymizes w:author attributes |
 | 99 | Style names | Renames identifying style names |
 | 100 | Hyperlink tooltips | Removes tooltip attributes |
@@ -189,7 +189,7 @@ Cleans identifying metadata while preserving document formatting and functionali
 - Custom properties, document GUID, RSIDs
 - Track changes, review comments
 - Digital signatures, VBA macros
-- Image EXIF data
+- Image metadata, all formats (Exif, XMP, IPTC, GPS, ICC identity)
 - External paths, UNC paths, user paths
 
 **Preserved (OFF):**
@@ -210,37 +210,52 @@ container is still finalized -- see the table below -- so a `none`-preset
 save never stamps the redaction wall clock on its ZIP entries either; it
 puts the *input's* entry metadata back instead.
 
-### Container & Revisions
+### Container, Revisions & Media
 
-Two settings do not clean a document *field*, so they sit outside the
+Three settings do not clean a document *field*, so they sit outside the
 tiers above.
 
 | Setting | Maximum | Balanced | None | Effect | CLI |
 |---|---|---|---|---|---|
 | `normalize_container` | ON | ON | OFF | Rewrites the output package into one canonical shape: fixed entry order, 1980-01-01 timestamps, `create_system` 0, no ZIP extra fields or comments, sorted and pruned `[Content_Types].xml`, XML re-serialized behind Word's declaration, `[trash]`/`__MACOSX`/directory entries dropped, case-variant part names renamed to the spelling their own relationship uses. Off restores the input's per-entry ZIP metadata instead. Either way the redaction time never reaches the file. See `docs/adr/0002-deterministic-container-normalization.md`. | `--no-normalize-container` / `--normalize-container` |
+| `replace_unparseable_media` | OFF | OFF | OFF | An image in a recognized raster format that the fail-closed parser refused is removed along with its relationship and `Override`, and the `w:drawing`/`w:pict` that referenced it becomes a `[REDACTED IMAGE]` run. Off everywhere: it trades fidelity for certainty. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-replace-unparseable-media` / `--replace-unparseable-media` |
 | `anonymize_revision_authors` | ON | ON | OFF | For tracked changes and comments that are *retained*: `w:author` becomes "Author", `w:initials` becomes "A", `w:date` and `w16cex:dateUtc` are removed, and `w16cid:durableId` is renumbered consistently across the whole comments family. Marcut's own redaction revisions keep their author so redlines stay attributable in Word's review pane. | `--no-anonymize-revision-authors` / `--anonymize-revision-authors` |
 
-## Image EXIF Stripping
+## Image Metadata Stripping
 
-### JPEG Processing
-The system removes APP1 (EXIF/XMP) and APP13 (IPTC) markers while preserving:
-- SOI (Start of Image)
-- DQT (Quantization tables)
-- DHT (Huffman tables)
-- SOF (Frame markers)
-- SOS (Start of Scan)
-- Image data
+`clean_image_exif` covers **every raster format Marcut can parse, wherever
+the picture lives** -- `word/media/`, a header's own image relationship, an
+embedding, chart or diagram media, the `docProps` thumbnail. Parts are
+identified by magic bytes, not by directory. The parsers are dependency-free
+and fail closed: any bounds, checksum, structure or inflate failure returns
+the original bytes untouched and the part is reported `unsupported` rather
+than half-rewritten. Pixel data is never re-encoded. See
+`docs/adr/0003-fail-closed-binary-parsers.md`.
 
-### PNG Processing
-Removes text metadata chunks:
-- tEXt, iTXt, zTXt (text metadata)
-- eXIf (EXIF data)
+| Format | Removed | Kept |
+|---|---|---|
+| **JPEG** | `APP1` (Exif, XMP, ExtendedXMP), `APP2` MPF, `APP3`-`APP13`, `APP15`, `COM` comments, the JFIF thumbnail, any trailer after `EOI` | `APP0` JFIF header (thumbnail trimmed off), `APP14` Adobe, `APP2` ICC (scrubbed), quantization/Huffman/frame tables, and the entropy-coded scan byte for byte |
+| **PNG** | `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `dSIG`, Apple/editor private chunks (`iDOT`, `caNv`, `mkBF`, `mkBS`, `mkBT`, `mkTS`, `orNT`), unrecognized ancillary chunks, anything after `IEND` | `IHDR`, `PLTE`, `IDAT`, `IEND`, `tRNS`, `gAMA`, `cHRM`, `sRGB`, `sBIT`, `bKGD`, `pHYs`, `hIST`, `sPLT`, the APNG chunks, and `iCCP` (inflated, scrubbed, recompressed). Every chunk's CRC is verified; an unknown *critical* chunk makes the whole part `unsupported`. |
+| **GIF** | Comment extensions, Application extensions | `NETSCAPE2.0`/`ANIMEXTS1.0` loop blocks, graphic control extensions, image data |
+| **TIFF / HD Photo (WDP)** | Tags 270, 271, 272, 305, 306, 315, 316, 700 (XMP), 33432, 33723 (IPTC), 34377 (Photoshop), 34665 (Exif IFD), 34853 (GPS IFD), 40965 (Interop), plus the sub-IFDs those pointers orphan | Everything else, at the **same file length** -- entries are shifted within their IFD and the vacated bytes zero-filled, because TIFF offsets would otherwise all break. Tag 34675 (ICC) is scrubbed in place. BigTIFF is reported `unsupported`. |
+| **WebP** | `EXIF` and `XMP ` chunks, with the matching `VP8X` feature flags cleared and the `RIFF` size recomputed | `VP8 `/`VP8L`/`ALPH`/`ANIM`/`ANMF` image data, `ICCP` (scrubbed) |
+| **ICC** (standalone, and inside JPEG/PNG/TIFF/WebP) | Creation date/time, primary platform, device manufacturer and model, profile creator, profile ID; the `desc`, `cprt`, `dmnd`, `dmdd`, `targ` and `meta` tag payloads | The colour transform itself. Rewritten in place at the same length, each text tag keeping its type signature so it reads back as empty rather than malformed. |
 
-**Preserves color management:**
-- sRGB (color space)
-- gAMA (gamma)
-- iCCP (color profile)
-- cHRM (chromaticity)
+GPS is reported as its own **critical** observation in the metadata
+inventory, separate from the image's other metadata.
+
+### Unparseable images
+
+`replace_unparseable_media` (**OFF in every preset**, `--replace-unparseable-media`)
+decides what happens to an image in a recognized format that the parser
+refused. Off, the part survives untouched, carrying its metadata, and the
+report says so. On, the part is quarantined: it is removed along with its
+relationship and its `[Content_Types].xml` `Override`, and every
+`w:drawing`/`w:pict` that referenced it -- in any story part, headers and
+footers included -- is replaced by a `[REDACTED IMAGE]` run. It is off by
+default because it trades document fidelity for certainty, which is the
+user's call, not ours. It never applies to a format Marcut does not yet
+parse at all (SVG, EMF/WMF); those are untouched either way.
 
 ## Metadata Cleaning Report
 
@@ -373,9 +388,10 @@ Related, less commonly needed knobs also gated by the same forensic-export flags
 ## Future Considerations
 
 ### Not Yet Implemented
-- Recursive cleaning of embedded Office documents
-- GIF/TIFF/BMP metadata stripping
-- EMF/WMF vector metadata
+- Recursive cleaning of embedded Office documents (nested `.docx`/`.xlsx`/`.pptx`, OLE property sets, PDF Info/XMP) -- plan phase P4
+- SVG metadata (`<metadata>`, `<title>`, `<desc>`, editor namespaces) -- plan phase P4
+- EMF/WMF vector metadata (`EMR_COMMENT`, EMF+, `MFCOMMENT`) -- plan phase P4
+- BMP (carries no metadata block of its own) and any raster format not listed in the table above: reported, never rewritten
 
 ### Recommended Testing
 1. Run on various real-world documents

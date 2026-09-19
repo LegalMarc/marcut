@@ -1,6 +1,6 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1 and P2 implemented.** P1: the OPC package layer
+Status: **Phases P1, S1, P2 and P3 implemented.** P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 71
 `MetadataCleaningSettings` fields, the plan/stream restructure of
@@ -69,7 +69,15 @@ instead of silently diverging from what Word's own accept-all would do
 (`revisions.authorship`/`story.track_changes` row duplication -- an S3
 rendering decision) and F11 (`preserve_authors` matching on display name)
 are deliberately deferred; see "Deferred from the P2 review" below.
-Phases P3-P9 and S2-S7 remain (see the plan,
+**P3 is landed:** the raster half of `docx_pkg/binary/` (JPEG, PNG, GIF,
+TIFF/HD Photo, WebP, ICC, on a bounds-checked reader), `probes/media.py`
+rewritten to own image inspection *and* scrubbing for all formats wherever a
+picture lives, the `clean_image_exif` deepening (the JPEG/PNG branch is gone
+from `LegacyZipProbe`, which is one setting smaller), the new
+`replace_unparseable_media` setting and its quarantine path, and
+`pipeline._read_metadata_values`'s image sniff replaced by the same parsers
+-- see `docs/adr/0003-fail-closed-binary-parsers.md`.
+Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -87,9 +95,9 @@ in P5/P7), `word/glossary/*` content (`clean_glossary`, P5), `word/webextensions
 `docMetadata/LabelInfo.xml` (`clean_sensitivity_labels`, P6), `w:numbering`'s
 `nsid`/`tmpl` identity (`clean_numbering_ids`, P6), theme identity beyond the
 bare `name` attribute -- `thm15:themeFamily`, theme `extLst`, custom color
-names (`clean_theme_identity`, P6) -- and everything under `binary/` (raster
-EXIF/ICC detail beyond the existing marker-sniffed observation, SVG, EMF/WMF,
-CFB/OLE property sets, PDF Info/XMP; P3-P4). `container.py`'s part-presence
+names (`clean_theme_identity`, P6) -- and the rest of `binary/` (SVG, EMF/WMF,
+CFB/OLE property sets, PDF Info/XMP; P4). Raster image metadata is no longer
+deferred: P3 inspects and scrubs it in full. `container.py`'s part-presence
 probes report *whether* these parts exist and their gross size today; they
 do not yet report the identity-bearing content inside them.
 
@@ -364,6 +372,51 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   the plan's probe-registry list are covered in `tests/test_inventory_build.py`
   instead of `tests/test_probe_registry.py`, since they test the inventory
   builder's action derivation rather than the registry's static shape.
+
+## Deviations from the plan (P3)
+
+- **Image parts are found by magic bytes, not by directory.** The plan's
+  settings table says media "outside `word/media/`" must also be handled;
+  rather than enumerate `word/embeddings`, `word/charts/media`, glossary and
+  diagram media and hope the list is complete, the stream phase sniffs every
+  entry it is handed and scrubs whatever turns out to be an image. The
+  inspect side still uses content types and part kinds, which it has.
+- **`clean_image_exif` keeps its severity model but gains a second
+  observation.** GPS is emitted as its own `critical`, `locations_paths`
+  observation alongside the per-part metadata list, because "this document
+  knows where the photo was taken" is a different finding from "this image
+  has metadata" and would otherwise be one line inside a sample list.
+- **`inspect` costs a strip attempt.** `binary.examine()` runs the strip and
+  drops its output purely to learn whether the part is parseable. Without it
+  an `unsupported` observation would mean "inspection found nothing", which
+  is indistinguishable from a clean image; with it, `unsupported` means the
+  scrub really would refuse this part. The extra pass is bounded by the same
+  per-part media cap.
+- **Quarantine reads media in the plan phase**, which the P1 memory rule
+  otherwise forbids. It is unavoidable -- the story parts that reference an
+  unparseable image must be rewritten in the same stream pass that would
+  otherwise have already flown past them -- so it is gated on
+  `replace_unparseable_media`, which is off in every preset, and it reads one
+  part at a time and keeps nothing, so the peak-RSS bound still holds.
+- **`_derive_action` gained an `UNSUPPORTED` branch.** A part a parser
+  refused is byte-identical before and after by design, which the existing
+  rules read as `preserved` and then flagged with a misleading
+  `SCRUB_NO_EFFECT` warning.
+- **The P1 differential gate gained a media exception.** `clean_image_exif`
+  now removes a strict superset of what the frozen pre-P1 module removed, so
+  byte identity is no longer the right assertion for a media part. The
+  exception is narrow: only `word/media/`/`docProps/thumbnail` entries, only
+  with the setting on, only when the new side's chunk or marker types are a
+  subset of the old side's, and only when the pixel payload is identical.
+  Everything else still has to be byte for byte, and the two exceptions
+  compose rather than shadow each other.
+- **The large-DOCX memory fixture was building unparseable JPEGs.** Its
+  filler was raw `os.urandom`, which contains an `FF xx` sequence roughly
+  every 256 bytes; a real marker walk reads that as the end of the scan, so
+  the new parser failed closed on every image and the RSS bound was
+  measuring a code path that did no work. The filler now maps `0xFF` away,
+  the APP1 is a real Exif segment, and a companion test pins that every
+  image is genuinely stripped.
 
 ## Deviations from the plan (S1)
 
