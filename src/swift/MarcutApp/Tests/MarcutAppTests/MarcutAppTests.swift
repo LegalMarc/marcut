@@ -2586,6 +2586,404 @@ final class MarcutAppTests: XCTestCase {
 
         XCTAssertThrowsError(try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data))
     }
+
+    // MARK: - Metadata inventory v2
+
+    /// Loads one of the committed v2 fixtures -- real `marcut inspect` /
+    /// `scrub_metadata_only` output over the synthetic kitchen-sink DOCX
+    /// (`tests/docx_io_golden/fixtures.build_kitchen_sink_docx`), never a
+    /// hand-written approximation of the contract.
+    private func loadInventoryFixture(_ name: String) throws -> Data {
+        let url = try XCTUnwrap(
+            Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"),
+            "missing fixture \(name).json -- see Package.swift's test-target resources"
+        )
+        return try Data(contentsOf: url)
+    }
+
+    /// The inspect fixture must decode whole: mode, every populated section, and
+    /// the P1-empty sections (`sessions`/`integrity` are filled by P7/P2) as
+    /// absent rather than as a decode failure.
+    func testInventoryDecodesInspectFixture() throws {
+        let data = try loadInventoryFixture("inventory_v2_inspect")
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(data))
+
+        XCTAssertEqual(inventory.inventoryVersion, 2)
+        XCTAssertEqual(inventory.mode, .inspect)
+        XCTAssertFalse(inventory.observations.isEmpty)
+        XCTAssertFalse(inventory.identities.isEmpty)
+        XCTAssertFalse(inventory.timeline.isEmpty)
+        XCTAssertNil(inventory.package?.post, "an inspect run has no post-scrub package side")
+        XCTAssertNotNil(inventory.package?.pre)
+        XCTAssertFalse(inventory.package?.pre?.parts.isEmpty ?? true)
+
+        // Every enum must have resolved to a real case, not the tolerant fallback.
+        XCTAssertFalse(
+            inventory.observations.contains { $0.category == .unknown || $0.severity == .unknown },
+            "the committed fixture must not exercise the unknown-case fallback"
+        )
+        XCTAssertTrue(
+            inventory.observations.allSatisfy { $0.action == .reportOnly },
+            "in inspect mode the contract derives report_only for every observation"
+        )
+
+        let creator = try XCTUnwrap(inventory.observations.first { $0.probeID == "docprops.core.creator" })
+        XCTAssertEqual(creator.severity, .critical)
+        XCTAssertEqual(creator.setting, "clean_author")
+        XCTAssertEqual(creator.locator?.kind, .xpath)
+        XCTAssertEqual(creator.part, "docProps/core.xml")
+        XCTAssertNotNil(inventory.document?.generatedAt?.date, "generated_at must parse to a Date")
+    }
+
+    /// The scrub fixture carries the post side, the real per-observation actions
+    /// and a `document.output`, none of which the inspect fixture exercises.
+    func testInventoryDecodesScrubFixture() throws {
+        let data = try loadInventoryFixture("inventory_v2_scrub")
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(data))
+
+        XCTAssertEqual(inventory.inventoryVersion, 2)
+        XCTAssertEqual(inventory.mode, .scrub)
+        XCTAssertNotNil(inventory.package?.post, "a scrub run inventories both package sides")
+        XCTAssertEqual(inventory.document?.preset, "maximum")
+        XCTAssertNotNil(inventory.document?.output)
+        XCTAssertTrue(
+            inventory.observations.contains { $0.action == .removed },
+            "a maximum-preset scrub of the kitchen sink must record removals"
+        )
+        XCTAssertFalse(inventory.observations.contains { $0.action == .unknown })
+    }
+
+    /// An enum value Python adds in a later phase (the contract explicitly allows
+    /// new members without a version bump) must decode to `.unknown` and leave the
+    /// rest of the document intact.
+    func testInventoryDecodesUnknownEnumCasesAsUnknown() throws {
+        let json = """
+        {
+          "inventory_version": 2,
+          "inventory": {
+            "inventory_version": 2,
+            "mode": "quantum_inspect",
+            "document": {"input": "/tmp/a.docx", "generated_at": "2026-09-19T12:00:00+00:00"},
+            "observations": [
+              {
+                "id": "obs_000001", "probe_id": "future.probe", "surface": "s",
+                "category": "telepathy", "severity": "apocalyptic", "action": "vaporized",
+                "locator": {"kind": "quantum_entry", "value": "x"}
+              }
+            ],
+            "identities": [
+              {"id": "idn_1", "kind": "hologram", "value": "v", "normalized": "v", "confidence": "vibes"}
+            ],
+            "package": {"pre": {"parts": [{"name": "word/document.xml", "kind": "hologram_part"}]}}
+          }
+        }
+        """
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+
+        XCTAssertEqual(inventory.mode, .unknown)
+        let observation = try XCTUnwrap(inventory.observations.first)
+        XCTAssertEqual(observation.category, .unknown)
+        XCTAssertEqual(observation.severity, .unknown)
+        XCTAssertEqual(observation.action, .unknown)
+        XCTAssertEqual(observation.locator?.kind, .unknown)
+        XCTAssertEqual(observation.probeID, "future.probe", "unknown enums must not damage sibling fields")
+        XCTAssertEqual(inventory.identities.first?.kind, .unknown)
+        XCTAssertEqual(inventory.identities.first?.confidence, .unknown)
+        XCTAssertEqual(inventory.package?.pre?.parts.first?.kind, .unknown)
+    }
+
+    /// Every list section is `decodeIfPresent ?? []`, so a minimal inventory --
+    /// the shape a future phase could emit while a section is still unpopulated --
+    /// decodes to empty collections rather than throwing.
+    func testInventoryDecodesMissingSectionsAsEmpty() throws {
+        let json = """
+        {"inventory_version": 2, "inventory": {"inventory_version": 2, "mode": "inspect"}}
+        """
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+
+        XCTAssertEqual(inventory.mode, .inspect)
+        XCTAssertNil(inventory.document)
+        XCTAssertNil(inventory.package)
+        XCTAssertNil(inventory.sessions)
+        XCTAssertNil(inventory.integrity)
+        XCTAssertNil(inventory.diff)
+        XCTAssertTrue(inventory.observations.isEmpty)
+        XCTAssertTrue(inventory.identities.isEmpty)
+        XCTAssertTrue(inventory.timeline.isEmpty)
+        XCTAssertTrue(inventory.locations.isEmpty)
+        XCTAssertTrue(inventory.residuals.isEmpty)
+        XCTAssertTrue(inventory.contentLeakage.isEmpty)
+        XCTAssertTrue(inventory.correlationIDs.isEmpty)
+        XCTAssertTrue(inventory.forensicFindings.isEmpty)
+        XCTAssertTrue(inventory.warnings.isEmpty)
+        XCTAssertNil(inventory.softwareFingerprint.application)
+        XCTAssertFalse(inventory.observationsTruncated)
+    }
+
+    /// A timestamp Foundation cannot parse (the contract keeps `ts_raw` verbatim
+    /// precisely because DOCX timestamps are often malformed) must decode, keep
+    /// its raw text, and simply have no `Date`.
+    func testInventoryToleratesUnparseableTimestamp() throws {
+        let json = """
+        {
+          "inventory_version": 2,
+          "inventory": {
+            "inventory_version": 2, "mode": "inspect",
+            "document": {"input": "/tmp/a.docx", "generated_at": "not a timestamp at all"},
+            "timeline": [
+              {"id": "tl_1", "ts_raw": "0000-00-00T99:99:99", "ts_iso": "also not a timestamp", "kind": "created"},
+              {"id": "tl_2", "ts_raw": "2026-09-19T12:00:00Z", "ts_iso": "2026-09-19T12:00:00Z", "kind": "modified"},
+              {"id": "tl_3", "ts_raw": "x", "ts_iso": "2026-09-19T12:00:00.123456+00:00", "kind": "printed"}
+            ]
+          }
+        }
+        """
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+
+        XCTAssertEqual(inventory.timeline.count, 3)
+        XCTAssertEqual(inventory.timeline[0].tsRaw, "0000-00-00T99:99:99")
+        XCTAssertNil(inventory.timeline[0].date, "an unparseable timestamp yields no Date")
+        XCTAssertNotNil(inventory.timeline[1].date, "plain ISO-8601 with Z must parse")
+        XCTAssertNotNil(inventory.timeline[2].date, "fractional seconds with a numeric offset must parse")
+        XCTAssertNil(inventory.document?.generatedAt?.date)
+        XCTAssertEqual(inventory.document?.generatedAt?.raw, "not a timestamp at all")
+        XCTAssertNotNil(
+            InventoryTimestamp.parse("2026-09-19T12:00:00"),
+            "a naive Python isoformat() value is read as UTC"
+        )
+    }
+
+    /// A pre-v2 report -- everything written before this feature -- must decode
+    /// without error and simply carry no inventory.
+    func testInventoryDecodeReturnsNilForV1Report() throws {
+        let json = """
+        {
+            "summary": {"total_cleaned": 2, "total_preserved": 1, "report_type": "scrub"},
+            "groups": {"Core Properties": [{"field": "author", "status": "cleaned"}]}
+        }
+        """
+        let data = try XCTUnwrap(json.data(using: .utf8))
+
+        XCTAssertNil(try MetadataInventory.decode(data))
+        XCTAssertNil(try MetadataInventory.decodeInventoryVersion(data))
+    }
+
+    /// The header is what a document row renders, so its severity counts must
+    /// match the fixture's observations exactly.
+    func testInventoryHeaderCarriesSeverityCounts() throws {
+        let data = try loadInventoryFixture("inventory_v2_inspect")
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(data))
+        let header = InventoryHeader(inventory: inventory, reportType: "metadata_only")
+
+        for severity in InventorySeverity.displayOrder {
+            let expected = inventory.observations.filter { $0.severity == severity }.count
+            XCTAssertEqual(header.count(severity), expected, "count mismatch for \(severity.rawValue)")
+        }
+        XCTAssertEqual(header.observationCount, inventory.observations.count)
+        XCTAssertEqual(header.topSeverity, .critical)
+        XCTAssertEqual(header.inventoryVersion, 2)
+        XCTAssertEqual(header.reportType, "metadata_only")
+        XCTAssertNil(header.integrityOK, "P1 emits no integrity section yet")
+        XCTAssertGreaterThan(header.count(.critical), 0)
+    }
+
+    /// `.critical` is the greatest severity, so `max()` and a descending sort read
+    /// naturally at every call site.
+    func testInventorySeverityComparesByForensicWeight() {
+        XCTAssertGreaterThan(InventorySeverity.critical, InventorySeverity.high)
+        XCTAssertGreaterThan(InventorySeverity.high, InventorySeverity.medium)
+        XCTAssertGreaterThan(InventorySeverity.info, InventorySeverity.unknown)
+        XCTAssertEqual([.low, .critical, .medium].max(), InventorySeverity.critical)
+    }
+
+    /// The inspect and scrub runs of one document are separate records, each with
+    /// its own header and paths.
+    @MainActor
+    func testInventoryStoreRegistersInspectAndScrubSeparately() throws {
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: inspect,
+            jsonURL: URL(fileURLWithPath: "/tmp/inspect.json")
+        )
+        store.register(
+            documentID: documentID, kind: .scrub, inventory: scrub,
+            jsonURL: URL(fileURLWithPath: "/tmp/scrub.json"),
+            scrubbedOutputURL: URL(fileURLWithPath: "/tmp/scrubbed.docx")
+        )
+
+        XCTAssertEqual(store.records(for: documentID).count, 2)
+        XCTAssertEqual(store.record(for: documentID, kind: .inspect)?.header.mode, .inspect)
+        XCTAssertEqual(store.record(for: documentID, kind: .scrub)?.header.mode, .scrub)
+        XCTAssertEqual(
+            store.record(for: documentID, kind: .scrub)?.scrubbedOutputURL?.lastPathComponent,
+            "scrubbed.docx"
+        )
+        XCTAssertNil(store.record(for: documentID, kind: .postScrubInspect))
+
+        let headers = store.headers(for: documentID)
+        XCTAssertEqual(Set(headers.keys), [.inspect, .scrub])
+    }
+
+    /// A record registered without a decoded body -- the >8 MB deferred-decode
+    /// path -- must load and decode from `jsonURL` on first access.
+    @MainActor
+    func testInventoryStoreLoadsFromDiskWhenNotCached() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let reportURL = tempDir.appendingPathComponent("inspect_report.json")
+        try loadInventoryFixture("inventory_v2_inspect").write(to: reportURL)
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        store.register(
+            documentID: documentID,
+            kind: .inspect,
+            inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: "metadata_only", inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: reportURL
+        )
+
+        let loaded = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(loaded.mode, .inspect)
+        XCTAssertFalse(loaded.observations.isEmpty)
+
+        // Second read comes from the cache the first one populated.
+        let cached = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(cached.observations.count, loaded.observations.count)
+    }
+
+    /// Evicting a document drops every kind, and a later read fails rather than
+    /// returning a stale inventory whose report file may already be burned.
+    @MainActor
+    func testInventoryStoreEvictRemovesEveryKind() async throws {
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let other = UUID()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+
+        store.register(documentID: documentID, kind: .inspect, inventory: inventory)
+        store.register(documentID: documentID, kind: .scrub, inventory: inventory)
+        store.register(documentID: documentID, kind: .postScrubInspect, inventory: inventory)
+        store.register(documentID: other, kind: .inspect, inventory: inventory)
+
+        store.evict(documentID: documentID)
+
+        XCTAssertTrue(store.records(for: documentID).isEmpty)
+        XCTAssertEqual(store.records(for: other).count, 1, "eviction is per document")
+        do {
+            _ = try await store.inventory(for: documentID, kind: .inspect)
+            XCTFail("reading an evicted record must throw")
+        } catch {
+            // expected
+        }
+
+        store.clearAll()
+        XCTAssertTrue(store.records(for: other).isEmpty)
+    }
+
+    /// A report whose JSON is not a v2 report at all must surface as an error from
+    /// the store, not as an empty inventory.
+    @MainActor
+    func testInventoryStoreThrowsWhenReportCarriesNoInventory() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let reportURL = tempDir.appendingPathComponent("v1_report.json")
+        try #"{"summary": {"total_cleaned": 0}, "groups": {}}"#.write(to: reportURL, atomically: true, encoding: .utf8)
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 0,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: reportURL
+        )
+
+        do {
+            _ = try await store.inventory(for: documentID, kind: .inspect)
+            XCTFail("a v1 report must not decode as an empty inventory")
+        } catch {
+            // expected
+        }
+    }
+
+    /// `LegacySummary` is the only part of the legacy report body the app still
+    /// reads. Every field is optional because inspect and scrub populate
+    /// different subsets.
+    func testLegacySummaryDecodesPartialPayloads() throws {
+        let scrub = try XCTUnwrap(#"{"total_cleaned": 27, "total_unchanged": 61, "metadata_preset": "maximum", "report_type": "scrub"}"#.data(using: .utf8))
+        let decodedScrub = try JSONDecoder().decode(LegacySummary.self, from: scrub)
+        XCTAssertEqual(decodedScrub.totalCleaned, 27)
+        XCTAssertEqual(decodedScrub.totalUnchanged, 61)
+        XCTAssertEqual(decodedScrub.metadataPreset, "maximum")
+        XCTAssertEqual(decodedScrub.reportType, "scrub")
+        XCTAssertNil(decodedScrub.totalObserved)
+
+        let inspect = try XCTUnwrap(#"{"total_observed": 88, "report_type": "metadata_only"}"#.data(using: .utf8))
+        let decodedInspect = try JSONDecoder().decode(LegacySummary.self, from: inspect)
+        XCTAssertEqual(decodedInspect.totalObserved, 88)
+        XCTAssertNil(decodedInspect.totalCleaned)
+
+        let empty = try JSONDecoder().decode(LegacySummary.self, from: try XCTUnwrap("{}".data(using: .utf8)))
+        XCTAssertNil(empty.reportType)
+    }
+
+    /// The full inspect fixture must decode through the bridge payload type with
+    /// its inventory attached -- the path `PythonKitRunner.decodeMetadataPayload`
+    /// takes for an in-memory-sized report.
+    func testMetadataReportBridgePayloadCarriesInventory() throws {
+        let data = try loadInventoryFixture("inventory_v2_inspect")
+        let payload = try JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
+
+        XCTAssertEqual(payload.inventoryVersion, 2)
+        XCTAssertEqual(payload.inventory?.mode, .inspect)
+        XCTAssertEqual(payload.summary.reportType, "metadata_only")
+        XCTAssertEqual(payload.summary.totalObserved, 88)
+    }
+
+    /// `MARCUT_INVENTORY_MAX_OBSERVATIONS` is 5000, so the largest inventory the
+    /// contract permits must decode fast enough to stay off the critical path of
+    /// a batch run. The bound is deliberately loose -- this catches an accidental
+    /// quadratic, not a few milliseconds of drift.
+    func testInventoryDecodesBudgetSizedDocumentQuickly() throws {
+        var observations: [String] = []
+        observations.reserveCapacity(5000)
+        for index in 0 ..< 5000 {
+            observations.append("""
+            {"id": "obs_\(String(format: "%06d", index))", "probe_id": "p.\(index % 71)", \
+            "surface": "surface \(index)", "category": "identity", "severity": "high", \
+            "part": "word/document.xml", "locator": {"kind": "xpath", "value": "/w:p[\(index)]"}, \
+            "before": "value \(index)", "after": null, "count": 1, "samples": ["a", "b"], \
+            "action": "report_only", "setting": "clean_author", "setting_enabled": true, \
+            "evidence": ["e1"], "identity_refs": ["idn_1"]}
+            """)
+        }
+        let json = """
+        {"inventory_version": 2, "inventory": {"inventory_version": 2, "mode": "inspect",
+         "document": {"input": "/tmp/a.docx", "generated_at": "2026-09-19T12:00:00+00:00"},
+         "observations": [\(observations.joined(separator: ","))]}}
+        """
+        let data = try XCTUnwrap(json.data(using: .utf8))
+
+        let start = Date()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(data))
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(inventory.observations.count, 5000)
+        XCTAssertEqual(inventory.severityCounts[.high], 5000)
+        XCTAssertLessThan(elapsed, 5.0, "decoding a budget-sized inventory took \(elapsed)s")
+    }
 }
 
 // MARK: - Test Extensions
