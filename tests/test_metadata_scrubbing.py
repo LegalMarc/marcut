@@ -582,6 +582,50 @@ class TestMetadataScrubReport(unittest.TestCase):
             "word/settings.xml": updated_settings,
         })
 
+    def _inject_complex_mail_merge_field(self, path: str) -> None:
+        """A *complex* (fldChar begin/separate/end) MERGEFIELD, unlike
+        ``_inject_mail_merge``'s ``fldSimple`` case, with a bold ``begin``
+        run and a plain (no ``w:rPr``, N10's "childless template run")
+        result run -- so a wrong fallback to the begin run's formatting is
+        observable: the replacement run would come out bold when it must
+        not.
+        """
+        document_xml = self._read_zip_entry(path, "word/document.xml")
+        root = ET.fromstring(document_xml)
+        w_ns = root.tag.split("}")[0].strip("{")
+
+        def q(tag: str) -> str:
+            return f"{{{w_ns}}}{tag}"
+
+        body = root.find(q("body"))
+        para = ET.SubElement(body, q("p"))
+
+        begin_run = ET.SubElement(para, q("r"))
+        begin_rpr = ET.SubElement(begin_run, q("rPr"))
+        ET.SubElement(begin_rpr, q("b"))
+        begin_fld = ET.SubElement(begin_run, q("fldChar"))
+        begin_fld.set(q("fldCharType"), "begin")
+
+        instr_run = ET.SubElement(para, q("r"))
+        instr = ET.SubElement(instr_run, q("instrText"))
+        instr.text = " MERGEFIELD LastName \\* MERGEFORMAT "
+
+        sep_run = ET.SubElement(para, q("r"))
+        sep_fld = ET.SubElement(sep_run, q("fldChar"))
+        sep_fld.set(q("fldCharType"), "separate")
+
+        # The template/result run: no w:rPr at all.
+        result_run = ET.SubElement(para, q("r"))
+        result_t = ET.SubElement(result_run, q("t"))
+        result_t.text = "LastName"
+
+        end_run = ET.SubElement(para, q("r"))
+        end_fld = ET.SubElement(end_run, q("fldChar"))
+        end_fld.set(q("fldCharType"), "end")
+
+        updated_doc = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+        self._patch_zip(path, {"word/document.xml": updated_doc})
+
     def _inject_hidden_text(self, path: str) -> None:
         document_xml = self._read_zip_entry(path, "word/document.xml")
         root = ET.fromstring(document_xml)
@@ -888,6 +932,48 @@ class TestMetadataScrubReport(unittest.TestCase):
         self.assertIn("<<FirstName>>", text)
         self.assertNotIn("MERGEFIELD", text)
         self.assertNotIn(b"MERGEFIELD", doc_xml)
+
+    @unittest.skipUnless(DOCX_AVAILABLE and IMPORTS_SUCCESS, "python-docx or marcut not available")
+    def test_complex_mail_merge_field_with_childless_template_run(self):
+        """N10: ``_convert_mail_merge_fields`` used to pick the replacement
+        run's formatting with ``template_run or run``, which truth-tests an
+        lxml element instead of comparing it to ``None`` -- a FutureWarning
+        today, and (per lxml's own deprecation notice) headed toward always
+        evaluating truthy regardless of children in a future release, which
+        would silently start preferring the wrong run's formatting. Here
+        the begin run is bold and the template (result) run has no
+        ``w:rPr`` at all; the replacement must come out with the template
+        run's (plain) formatting, never the begin run's bold.
+        """
+        import warnings
+
+        input_docx = self._copy_docx(self.input_docx, "complex_mail_merge_input.docx")
+        self._inject_complex_mail_merge_field(input_docx)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", FutureWarning)
+            output_docx, _report = self._run_scrub(input_docx, "complex_mail_merge_output.docx")
+
+        doc_xml = self._read_zip_entry(output_docx, "word/document.xml")
+        text = self._extract_text(doc_xml)
+        self.assertIn("<<LastName>>", text)
+        self.assertNotIn("MERGEFIELD", text)
+
+        root = ET.fromstring(doc_xml)
+        w_ns = root.tag.split("}")[0].strip("{")
+        replacement_run = None
+        for run in root.iter(f"{{{w_ns}}}r"):
+            t = run.find(f"{{{w_ns}}}t")
+            if t is not None and t.text == "<<LastName>>":
+                replacement_run = run
+                break
+        self.assertIsNotNone(replacement_run, "expected the replacement run in the output")
+        rpr = replacement_run.find(f"{{{w_ns}}}rPr")
+        self.assertIsNone(
+            rpr,
+            "replacement run must carry the childless template run's (no) "
+            "formatting, not the bold begin run's",
+        )
 
     @unittest.skipUnless(DOCX_AVAILABLE and IMPORTS_SUCCESS, "python-docx or marcut not available")
     def test_data_bindings_removed(self):

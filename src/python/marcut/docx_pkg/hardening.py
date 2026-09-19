@@ -307,7 +307,14 @@ class MetadataHardener:
                         name = trimmed if trimmed else None
 
                     if name and end_idx is not None:
-                        new_run = self._build_merge_field_run(f"<<{name}>>", template_run or run)
+                        # N10: ``template_run or run`` truth-tests an lxml
+                        # element -- one with no children is falsy today
+                        # (a future lxml release is expected to make this
+                        # always True), so a childless template run used to
+                        # be silently replaced by ``run``. Compare to
+                        # ``None`` explicitly instead.
+                        effective_template_run = template_run if template_run is not None else run
+                        new_run = self._build_merge_field_run(f"<<{name}>>", effective_template_run)
                         for k in range(end_idx, i - 1, -1):
                             para.remove(runs[k])
                         para.insert(i, new_run)
