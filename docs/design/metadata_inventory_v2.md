@@ -210,17 +210,42 @@ gains `inventory_version`/`inventory`; the `[String: Any]` flattening
 replaced by the typed `LegacySummary` counters and
 `DocumentItem.inventoryHeaders`.
 
-`ProcessRunner.setInventoryV2Environment()`/`clearInventoryV2Environment()` set and clear
-`MARCUT_INVENTORY_V2=1` and `MARCUT_ENABLE_DEEP_EXPLORER=1`, scoped to exactly the inspect
-(`generateMetadataReport`) and metadata-scrub-only (`scrubDocumentMetadataOnly`) runner calls --
-never the redact path or the share ("final redacted copy") path, both of which use the same
-shared `applyMetadataSettingsEnvironment` for the `MARCUT_METADATA_*` keys but must not carry
-these two. On the redact path, `MARCUT_ENABLE_DEEP_EXPLORER` makes `pipeline.py` write a
-`forensic_explorer/pre_scrub/` byte-for-byte copy of every part of the *unredacted* source next
-to the user's redacted output -- a privacy leak neither the redact nor the share path may
-trigger. Both keys, plus `MARCUT_DEEP_EXPLORER_MAX_BYTES`, are in `PythonKitRunner.pythonEnvKeys`
-and `PythonBridge`'s mirror list, so they reach the embedded interpreter either way it is
-entered.
+**Per-operation env mechanism (N1, superseding the original process-env design below).**
+`MARCUT_INVENTORY_V2`, `MARCUT_ENABLE_DEEP_EXPLORER` and `MARCUT_METADATA_ONLY` never touch the
+process-global environment at all. `PythonKitRunner.syncEmbeddedEnvToPython(_:extraEnv:)` takes
+an `extraEnv: [String: String]` applied inside the worker-thread closure, under the GIL, for that
+one call only; the three keys live in a separate `perOperationEnvKeys` list (not
+`pythonEnvKeys`, which still mirrors from `getenv` for keys like `MARCUT_METADATA_ARGS`) whose
+absence from a given call's `extraEnv` means "clear for this operation" regardless of what any
+other call just set or is still running. `inspectMetadataAsync` always supplies
+`MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER` (it has exactly one caller,
+`generateMetadataReport`, which always wants them); `scrubMetadataOnlyAsync` takes an explicit
+`includeInventoryV2Flags: Bool` parameter instead of hardcoding them, because it has two callers
+with different needs -- `scrubDocumentMetadataOnly` passes `true` (all three keys, including
+`MARCUT_METADATA_ONLY`) and the share path (`DocumentShareService.shareFinalRedactedCopy`)
+passes `false`. `runEnhancedOllama`/`runRulesMock` pass no `extraEnv`, so the redact path never
+carries any of the three regardless of what another operation is concurrently doing.
+
+**The redact-path guarantee this replaces a race with.** The prior process-env design (`setenv`/
+`unsetenv` wrapping the Python call, cleared in a `defer`) worked for the common case but had a
+real hazard: `PythonWorkerThread` is a single FIFO queue, and the `defer` that cleared the
+process-global env ran on the caller's (`MainActor`) thread, unordered relative to when the
+worker thread actually picked up the *next* queued task. A redaction queued immediately behind an
+in-flight inspect or scrub-only call could have its worker-thread task start (and therefore call
+`syncEmbeddedEnvToPython`) before the inspect/scrub-only call's `defer` ran, and would then see
+its flags -- `MARCUT_ENABLE_DEEP_EXPLORER` making `pipeline.py` export the unredacted source next
+to the redacted output; `MARCUT_METADATA_ONLY` making it skip redaction entirely. Because the new
+mechanism resolves each call's complete env (`pythonEnvKeys` from `getenv`, plus that call's own
+`extraEnv`) fresh, inside the worker-thread closure that is about to run, there is no window in
+which one operation's `extraEnv` can be visible to another: the redact/share paths' calls, having
+no `extraEnv` (or `includeInventoryV2Flags: false`) for these three keys, cannot see them no
+matter what else is queued before or after. `PythonKitRunner.resolvedEmbeddedEnv` is this
+computation pulled out as a pure function (independent of `PythonObject`/the GIL) specifically so
+it is unit-testable without a live embedded interpreter.
+
+Both keys, plus `MARCUT_DEEP_EXPLORER_MAX_BYTES`, are in `PythonKitRunner.pythonEnvKeys`/
+`perOperationEnvKeys` and `PythonBridge`'s mirror list, so they reach the embedded interpreter
+either way it is entered.
 
 ## Environment variables
 
