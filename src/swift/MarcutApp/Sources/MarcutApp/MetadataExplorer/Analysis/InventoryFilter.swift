@@ -131,7 +131,15 @@ enum InventoryFilter {
     }
 
     static func inSnapshot(_ observation: InventoryObservation, _ snapshot: Snapshot) -> Bool {
-        switch observation.action {
+        inSnapshot(action: observation.action, snapshot)
+    }
+
+    /// The action-only half of `inSnapshot(_:_:)`, generalized so any
+    /// contract type carrying its own `action` -- not only `InventoryObservation`
+    /// -- can be scoped to a snapshot the same way. `InventoryContentLeak` is the
+    /// other one today (F1).
+    static func inSnapshot(action: InventoryAction, _ snapshot: Snapshot) -> Bool {
+        switch action {
         case .notPresent:
             false
         case .introduced:
@@ -141,6 +149,34 @@ enum InventoryFilter {
         default:
             true
         }
+    }
+
+    /// Which of `ids(...)`'s referenced ids -- collected from every observation,
+    /// regardless of snapshot -- are still backed by at least one in-snapshot
+    /// observation.
+    ///
+    /// F1: identities, locations and other join targets have no `action` of their
+    /// own; whether they belong in a snapshot is only known through the
+    /// observations that reference them. An id no observation ever referenced is
+    /// not in `all` at all, so it is never hidden by this check -- the join is the
+    /// only information a snapshot has about it, and having none is not the same
+    /// as having only out-of-snapshot ones.
+    static func idsVisibleInSnapshot(
+        observations: [InventoryObservation],
+        snapshot: Snapshot,
+        refs: (InventoryObservation) -> [String]
+    ) -> (all: Set<String>, inSnapshot: Set<String>) {
+        var all: Set<String> = []
+        var visible: Set<String> = []
+        for observation in observations {
+            let ids = refs(observation)
+            guard !ids.isEmpty else { continue }
+            all.formUnion(ids)
+            if inSnapshot(observation, snapshot) {
+                visible.formUnion(ids)
+            }
+        }
+        return (all, visible)
     }
 
     static func matches(_ observation: InventoryObservation, _ criteria: Criteria) -> Bool {
@@ -196,14 +232,27 @@ enum InventoryFilter {
         }
     }
 
-    static func locations(_ all: [InventoryLocation], query: String) -> [InventoryLocation] {
+    /// F1: a location referenced only by an out-of-snapshot observation (a path
+    /// removed by the scrub, viewed `.after`) is dropped, through the same
+    /// `location_refs` join `LocationsSectionView`'s Reveal action already uses. A
+    /// location no observation ever referenced is unaffected -- see
+    /// `idsVisibleInSnapshot`.
+    static func locations(
+        _ all: [InventoryLocation],
+        query: String,
+        snapshot: Snapshot = .before,
+        observations: [InventoryObservation] = []
+    ) -> [InventoryLocation] {
         let needle = normalize(query)
-        guard !needle.isEmpty else { return all }
+        let (allRefs, visibleRefs) = idsVisibleInSnapshot(observations: observations, snapshot: snapshot) {
+            $0.locationRefs
+        }
         return all.filter { location in
-            contains([
-                location.value, location.kind.rawValue, location.kind.title,
-                location.derivedUsername ?? "", location.derivedHost ?? "",
-            ] + location.sources, needle)
+            (!allRefs.contains(location.id) || visibleRefs.contains(location.id))
+                && (needle.isEmpty || contains([
+                    location.value, location.kind.rawValue, location.kind.title,
+                    location.derivedUsername ?? "", location.derivedHost ?? "",
+                ] + location.sources, needle))
         }
     }
 
@@ -223,11 +272,18 @@ enum InventoryFilter {
         return all.filter { contains([$0.kind, $0.value] + $0.sources, needle) }
     }
 
-    static func contentLeaks(_ all: [InventoryContentLeak], query: String) -> [InventoryContentLeak] {
+    /// F1: unlike identities/locations, a content leak carries its own `action`
+    /// (`InventoryContentLeak.action`), so its snapshot membership is direct --
+    /// `inSnapshot(action:_:)` -- rather than joined through an observation.
+    static func contentLeaks(
+        _ all: [InventoryContentLeak],
+        query: String,
+        snapshot: Snapshot = .before
+    ) -> [InventoryContentLeak] {
         let needle = normalize(query)
-        guard !needle.isEmpty else { return all }
         return all.filter { leak in
-            contains([leak.kind, leak.part ?? "", leak.excerpt ?? "", leak.source], needle)
+            inSnapshot(action: leak.action, snapshot)
+                && (needle.isEmpty || contains([leak.kind, leak.part ?? "", leak.excerpt ?? "", leak.source], needle))
         }
     }
 

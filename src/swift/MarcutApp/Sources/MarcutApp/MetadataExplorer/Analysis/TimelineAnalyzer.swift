@@ -65,6 +65,14 @@ enum TimelineAnalyzer {
     }
 
     struct Anomaly: Identifiable, Equatable {
+        /// F4: stored rather than derived from `code`/`eventIDs`. A codeless
+        /// Python finding (`forensic_findings` writes no `code` today; see the S3
+        /// deviation note) has no `eventIDs` either, so the old computed
+        /// `[code] + eventIDs` formula collapsed every codeless finding onto the
+        /// same literal `"FORENSIC_FINDING"` id -- only one such finding ever
+        /// rendered. `merge(swiftAnomalies:pythonFindings:)` derives a unique id
+        /// per finding instead.
+        let id: String
         let code: String
         let title: String
         let detail: String
@@ -76,8 +84,13 @@ enum TimelineAnalyzer {
         /// The band to shade on the chart, when the anomaly names an interval.
         let start: Date?
         let end: Date?
-
-        var id: String { ([code] + eventIDs).joined(separator: "|") }
+        /// F1: true when every event in `eventIDs` is referenced only by
+        /// observations that are out of the current snapshot (e.g. a
+        /// created-after-modified anomaly whose modified date came from a part the
+        /// scrub removed, viewed `.after`). Always `false` for a Python finding
+        /// (`eventIDs` is empty -- there is nothing to check) and for a rule whose
+        /// events have no observation linkage at all.
+        var isOutOfSnapshot: Bool = false
     }
 
     /// The whole section model.
@@ -127,14 +140,35 @@ enum TimelineAnalyzer {
 
     // MARK: - Build
 
-    static func build(inventory: MetadataInventory, now: Date = Date()) -> Model {
+    /// F1: `snapshot` never changes which timeline points are placed or which
+    /// anomaly rules fire -- `severityByEvent`/`observationsByEvent` and the rules
+    /// in `anomalies(points:now:)` still see the whole timeline, as the design doc
+    /// requires (running the rules over a subset would invent or hide anomalies
+    /// that do not exist). It is used only to mark an anomaly whose *every* cited
+    /// event is backed solely by out-of-snapshot observations
+    /// (`Anomaly.isOutOfSnapshot`), e.g. a created-after-modified anomaly whose
+    /// modified date came from a part the scrub removed, viewed `.after`.
+    static func build(
+        inventory: MetadataInventory,
+        now: Date = Date(),
+        snapshot: InventoryFilter.Snapshot = .before
+    ) -> Model {
         var severityByEvent: [String: InventorySeverity] = [:]
         var observationsByEvent: [String: Set<String>] = [:]
+        var eventHasObservation: Set<String> = []
+        var eventHasInSnapshotObservation: Set<String> = []
         for observation in inventory.observations {
             for eventID in Set(observation.timelineRefs) {
                 severityByEvent[eventID] = max(severityByEvent[eventID] ?? .info, observation.severity)
                 observationsByEvent[eventID, default: []].insert(observation.id)
+                eventHasObservation.insert(eventID)
+                if InventoryFilter.inSnapshot(observation, snapshot) {
+                    eventHasInSnapshotObservation.insert(eventID)
+                }
             }
+        }
+        func isEventOutOfSnapshot(_ eventID: String) -> Bool {
+            eventHasObservation.contains(eventID) && !eventHasInSnapshotObservation.contains(eventID)
         }
 
         var points: [Point] = []
@@ -168,7 +202,10 @@ enum TimelineAnalyzer {
         points.sort { $0.date == $1.date ? $0.id < $1.id : $0.date < $1.date }
         unplaced.sort { $0.id < $1.id }
 
-        let swiftAnomalies = anomalies(points: points, now: now)
+        var swiftAnomalies = anomalies(points: points, now: now)
+        for index in swiftAnomalies.indices where !swiftAnomalies[index].eventIDs.isEmpty {
+            swiftAnomalies[index].isOutOfSnapshot = swiftAnomalies[index].eventIDs.allSatisfy(isEventOutOfSnapshot)
+        }
         return Model(
             points: points,
             unplaced: unplaced,
@@ -204,6 +241,7 @@ enum TimelineAnalyzer {
 
         if let created, let modified, created.date > modified.date {
             found.append(Anomaly(
+                id: makeID("TIMELINE_CREATED_AFTER_MODIFIED", [created.id, modified.id]),
                 code: "TIMELINE_CREATED_AFTER_MODIFIED",
                 title: "Created after last modified",
                 detail: "The document reports a creation time (\(created.tsRaw)) later than its last "
@@ -221,6 +259,7 @@ enum TimelineAnalyzer {
            printed.date > modified.date
         {
             found.append(Anomaly(
+                id: makeID("TIMELINE_PRINTED_AFTER_MODIFIED", [printed.id, modified.id]),
                 code: "TIMELINE_PRINTED_AFTER_MODIFIED",
                 title: "Printed after last modified",
                 detail: "The last print (\(printed.tsRaw)) is later than the last recorded modification "
@@ -239,6 +278,7 @@ enum TimelineAnalyzer {
                 && capture.date > created.date
             {
                 found.append(Anomaly(
+                    id: makeID("TIMELINE_CAPTURE_AFTER_CREATED", [capture.id]),
                     code: "TIMELINE_CAPTURE_AFTER_CREATED",
                     title: "Embedded image captured after the document was created",
                     detail: "An embedded image carries a capture time (\(capture.tsRaw)) later than the "
@@ -259,6 +299,7 @@ enum TimelineAnalyzer {
                 && (point.date < created.date || point.date > modified.date)
             {
                 found.append(Anomaly(
+                    id: makeID("TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME", [point.id]),
                     code: "TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME",
                     title: "\(point.kindTitle) dated outside the document's lifetime",
                     detail: "A \(point.kindTitle.lowercased()) is dated \(point.tsRaw), outside the "
@@ -276,6 +317,7 @@ enum TimelineAnalyzer {
         let futureCutoff = now.addingTimeInterval(futureTolerance)
         for point in points where !point.isNormalizedSentinel && point.date > futureCutoff {
             found.append(Anomaly(
+                id: makeID("TIMELINE_FUTURE_TIMESTAMP", [point.id]),
                 code: "TIMELINE_FUTURE_TIMESTAMP",
                 title: "Timestamp in the future",
                 detail: "\(point.kindTitle) is dated \(point.tsRaw), more than a day ahead of this "
@@ -295,6 +337,7 @@ enum TimelineAnalyzer {
             && (calendar.component(.year, from: point.date) < implausiblyOldCutoffYear)
         {
             found.append(Anomaly(
+                id: makeID("TIMELINE_IMPLAUSIBLY_OLD", [point.id]),
                 code: "TIMELINE_IMPLAUSIBLY_OLD",
                 title: "Timestamp predates the format",
                 detail: "\(point.kindTitle) is dated \(point.tsRaw), before \(implausiblyOldCutoffYear). "
@@ -311,6 +354,13 @@ enum TimelineAnalyzer {
         return found
     }
 
+    /// The id a Swift rule's anomaly used before `id` became a stored field --
+    /// kept as the exact same formula so existing ids (and the tests that pin
+    /// them through `Reveal`/accessibility identifiers) are unchanged.
+    private static func makeID(_ code: String, _ eventIDs: [String]) -> String {
+        ([code] + eventIDs).joined(separator: "|")
+    }
+
     /// EXIF capture events. The contract has no dedicated `capture` kind (P3 adds
     /// the media probes that will emit these), so they are recognized by source:
     /// `media.exif.*`/`...DateTimeOriginal`. Kept in one predicate so the rule and
@@ -325,10 +375,26 @@ enum TimelineAnalyzer {
     /// is what the contract's `ForensicFinding` carries.
     static func merge(swiftAnomalies: [Anomaly], pythonFindings: [InventoryForensicFinding]) -> [Anomaly] {
         let pythonCodes = Set(pythonFindings.map { $0.code.uppercased() }.filter { !$0.isEmpty })
-        let fromPython = pythonFindings.map { finding in
-            Anomaly(
-                code: finding.code.isEmpty ? "FORENSIC_FINDING" : finding.code,
-                title: finding.title.isEmpty ? finding.code : finding.title,
+        let fromPython = pythonFindings.enumerated().map { index, finding -> Anomaly in
+            let hasCode = !finding.code.isEmpty
+            let codeText = hasCode ? finding.code : "FORENSIC_FINDING"
+            // F4: `pipeline._perform_forensic_analysis` writes no `code` today (see
+            // the S3 deviation note), and `eventIDs` is always `[]` for a Python
+            // finding, so the old `[code] + eventIDs` id formula gave every
+            // codeless finding the same literal id -- only one such finding ever
+            // rendered, and the rest silently vanished from the list. The id is
+            // the real code when there is one, else this finding's position plus a
+            // hash of its detail text, so two codeless findings never collide.
+            let id = hasCode ? finding.code : "FORENSIC_FINDING_\(index)_\(finding.detail.hashValue)"
+            // The old fallback (`finding.code`) produced a blank title for a
+            // codeless finding with no title either. Fall back to the detail text
+            // first -- it is prose meant to be read -- and only to the code label
+            // as a last resort when both are empty.
+            let title = !finding.title.isEmpty ? finding.title : (!finding.detail.isEmpty ? finding.detail : codeText)
+            return Anomaly(
+                id: id,
+                code: codeText,
+                title: title,
                 detail: finding.detail,
                 severity: finding.severity,
                 origin: .pythonFinding,

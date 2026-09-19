@@ -250,6 +250,16 @@ struct TimelineSectionView: View {
                         .padding(.vertical, 1)
                         .background(Capsule().fill(Color.secondary.opacity(0.15)))
                 }
+                if anomaly.isOutOfSnapshot {
+                    Text("not in this snapshot")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().stroke(Color.secondary.opacity(0.3)))
+                        .help("Every event this anomaly cites is backed only by an observation the current "
+                            + "snapshot does not include.")
+                }
                 Spacer()
                 if let observationID = observationID(for: anomaly) {
                     Button("Reveal") { viewModel.revealObservation(id: observationID) }

@@ -5221,6 +5221,39 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(merged.map(\.code), ["RESIDUAL_AFTER_SCRUB", "TIMELINE_CREATED_AFTER_MODIFIED"])
     }
 
+    /// F4: `pipeline._perform_forensic_analysis` writes no `code` today, and the
+    /// old id formula (`[code] + eventIDs`, `eventIDs` always `[]` for a Python
+    /// finding) collapsed every codeless finding onto the literal
+    /// `"FORENSIC_FINDING"` id, so a `ForEach`/`List` over `model.anomalies` kept
+    /// only one of them and the other's (also-blank, since it fell back to the
+    /// empty `code`) title never appeared at all.
+    func testTimelineMergeGivesEachCodelessFindingItsOwnIDAndTitle() throws {
+        let inventory = try makeInventoryJSON(
+            forensicFindings: [
+                ["code": "", "severity": "high", "title": "", "detail": "First anomaly detail.", "evidence": []],
+                ["code": "", "severity": "medium", "title": "", "detail": "Second anomaly detail.", "evidence": []],
+            ]
+        )
+        let anomalies = TimelineAnalyzer.build(inventory: inventory).anomalies
+
+        XCTAssertEqual(anomalies.count, 2, "both codeless findings must survive the merge")
+        XCTAssertEqual(Set(anomalies.map(\.id)).count, 2, "each codeless finding needs its own Identifiable id")
+        XCTAssertEqual(Set(anomalies.map(\.title)), ["First anomaly detail.", "Second anomaly detail."],
+                       "a blank title falls back to the finding's own detail text, not a blank string")
+    }
+
+    /// A title is present, so it wins over the detail fallback even when the
+    /// finding is codeless.
+    func testTimelineMergeCodelessFindingPrefersItsOwnTitleOverDetail() throws {
+        let inventory = try makeInventoryJSON(
+            forensicFindings: [[
+                "code": "", "severity": "high", "title": "Named anomaly", "detail": "Detail text.", "evidence": [],
+            ]]
+        )
+        let anomaly = try XCTUnwrap(TimelineAnalyzer.build(inventory: inventory).anomalies.first)
+        XCTAssertEqual(anomaly.title, "Named anomaly")
+    }
+
     /// A span over five years scrolls rather than squeezing every mark into one
     /// column, and the x domain is padded so the extremes are never on the axis.
     func testTimelineDomainPaddingAndScrollThreshold() throws {
@@ -5308,6 +5341,140 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertFalse(leak.scannedByRedaction, "the flag this whole section exists for")
         XCTAssertEqual(leak.action, .preserved)
         XCTAssertEqual(viewModel.count(for: .contentLeakage), 1)
+    }
+
+    /// F1: the Before/After snapshot picker used to be observation-only --
+    /// Identities, Locations and Content Leakage kept showing an entry that only
+    /// ever existed through a `removed` observation even after switching to
+    /// After. All three must drop it exactly as the Observations table would.
+    func testExplorerSnapshotScopesIdentitiesLocationsAndContentLeaks() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": ["idn_removed"], "timeline_refs": [], "location_refs": ["loc_removed"],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            identities: [
+                identityJSON(id: "idn_kept", kind: "person", value: "Kept Author"),
+                identityJSON(id: "idn_removed", kind: "person", value: "Removed Author"),
+            ],
+            observations: [
+                observationJSON(
+                    id: "obs_kept", part: "docProps/core.xml",
+                    identityRefs: ["idn_kept"], locationRefs: ["loc_kept"]
+                ),
+                removedObservation,
+            ],
+            locations: [
+                ["id": "loc_kept", "value": "/Users/kept/file.docx", "kind": "posix_path", "sources": ["probe"]],
+                ["id": "loc_removed", "value": "/Users/removed/file.docx", "kind": "posix_path", "sources": ["probe"]],
+            ],
+            contentLeakage: [
+                [
+                    "id": "leak_kept", "kind": "smartart_text", "part": "p1", "scanned_by_redaction": false,
+                    "action": "preserved", "source": "s",
+                ],
+                [
+                    "id": "leak_removed", "kind": "smartart_text", "part": "p2", "scanned_by_redaction": false,
+                    "action": "removed", "source": "s",
+                ],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.snapshot, .before, "a scrub inventory opens on Before")
+
+        XCTAssertEqual(
+            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_removed"],
+            "both identities existed in the input"
+        )
+        XCTAssertEqual(Set(viewModel.filteredLocations.map(\.id)), ["loc_kept", "loc_removed"])
+        XCTAssertEqual(Set(viewModel.filteredContentLeaks.map(\.id)), ["leak_kept", "leak_removed"])
+
+        viewModel.snapshot = .after
+
+        XCTAssertEqual(
+            viewModel.identityGraph.nodes.map(\.id), ["idn_kept"],
+            "a removed-only identity must not appear in After"
+        )
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_kept"])
+        XCTAssertEqual(viewModel.filteredContentLeaks.map(\.id), ["leak_kept"])
+    }
+
+    /// F1: the timeline analyzer keeps running its anomaly rules over the *whole*
+    /// timeline regardless of snapshot (filtering the rules' input would invent or
+    /// hide anomalies), but an anomaly whose only cited event is backed solely by
+    /// an out-of-snapshot observation is marked `isOutOfSnapshot` rather than
+    /// silently read as still live in that snapshot.
+    func testTimelineAnomalyMarkedOutOfSnapshotWhenItsObservationIsRemoved() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": [], "timeline_refs": ["old"], "location_refs": [],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            timeline: [timelineEventJSON(id: "old", kind: "created", ts: "1972-01-01T00:00:00Z")],
+            observations: [removedObservation]
+        )
+
+        let before = TimelineAnalyzer.build(inventory: inventory, snapshot: .before)
+        let beforeAnomaly = try XCTUnwrap(before.anomalies.first { $0.code == "TIMELINE_IMPLAUSIBLY_OLD" })
+        XCTAssertFalse(beforeAnomaly.isOutOfSnapshot, "the observation still exists in Before")
+
+        let after = TimelineAnalyzer.build(inventory: inventory, snapshot: .after)
+        XCTAssertEqual(
+            after.anomalies.map(\.code), ["TIMELINE_IMPLAUSIBLY_OLD"],
+            "the rule still runs over the whole timeline in After"
+        )
+        let afterAnomaly = try XCTUnwrap(after.anomalies.first)
+        XCTAssertTrue(
+            afterAnomaly.isOutOfSnapshot,
+            "the only observation naming event \"old\" is removed, so this anomaly has nothing left in After"
+        )
+    }
+
+    /// F7: section badges follow the current filter/snapshot, matching what the
+    /// section body itself shows -- not the inventory's raw, unfiltered totals.
+    func testSectionCountsFollowSnapshotNotRawInventoryTotals() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": ["idn_removed"], "timeline_refs": [], "location_refs": ["loc_removed"],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            identities: [
+                identityJSON(id: "idn_kept", kind: "person", value: "Kept Author"),
+                identityJSON(id: "idn_removed", kind: "person", value: "Removed Author"),
+            ],
+            observations: [
+                observationJSON(
+                    id: "obs_kept", part: "docProps/core.xml",
+                    identityRefs: ["idn_kept"], locationRefs: ["loc_kept"]
+                ),
+                removedObservation,
+            ],
+            locations: [
+                ["id": "loc_kept", "value": "/Users/kept/file.docx", "kind": "posix_path", "sources": ["probe"]],
+                ["id": "loc_removed", "value": "/Users/removed/file.docx", "kind": "posix_path", "sources": ["probe"]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.count(for: .identities), 2)
+        XCTAssertEqual(viewModel.count(for: .locations), 2)
+        XCTAssertEqual(inventory.identities.count, 2, "sanity: the raw inventory total is unchanged")
+
+        viewModel.snapshot = .after
+
+        XCTAssertEqual(
+            viewModel.count(for: .identities), 1,
+            "the badge must follow the filtered/snapshot-scoped list, not the raw inventory count"
+        )
+        XCTAssertEqual(viewModel.count(for: .locations), 1)
     }
 
     /// The current engine emits no content leakage at all, so the section is empty

@@ -306,7 +306,6 @@ final class MetadataExplorerViewModel: ObservableObject {
             inventory.observations, criteria: criteria, snapshot: snapshot
         )
         cachedOverview = Self.makeOverview(inventory: inventory, filtered: cachedFiltered)
-        cachedSectionCounts = Self.makeSectionCounts(inventory: inventory, filtered: cachedFiltered)
 
         // Facets follow the snapshot, not the full criteria (see the doc comment on
         // `availableParts` etc.), so they are derived from snapshot-filtered
@@ -320,20 +319,44 @@ final class MetadataExplorerViewModel: ObservableObject {
         let presentSeverities = Set(snapshotObservations.map(\.severity))
         cachedAvailableSeverities = InventorySeverity.displayOrder.filter(presentSeverities.contains)
 
-        // The insight sections follow the search box only (see
+        // The insight sections follow the search box (see
         // `InventoryFilter.identities(_:query:)` for why not the observation
-        // facets), but they are derived on this same generation-keyed cycle so a
-        // section view's `body` never rebuilds a graph or re-runs the timeline
-        // rules on every render.
+        // facets) and, per F1, the current snapshot: an identity, location or
+        // content-leak entry backed only by an out-of-snapshot observation is
+        // dropped, exactly as the Observations table itself would drop it. They
+        // are derived on this same generation-keyed cycle so a section view's
+        // `body` never rebuilds a graph or re-runs the timeline rules on every
+        // render.
         let query = criteria.query
         cachedIdentityGraph = IdentityLinker.build(
             identities: InventoryFilter.identities(inventory.identities, query: query),
-            observations: inventory.observations
+            observations: inventory.observations,
+            snapshot: snapshot
         )
-        cachedTimeline = TimelineAnalyzer.build(inventory: inventory, now: now())
-        cachedLocations = InventoryFilter.locations(inventory.locations, query: query)
+        cachedTimeline = TimelineAnalyzer.build(inventory: inventory, now: now(), snapshot: snapshot)
+        cachedLocations = InventoryFilter.locations(
+            inventory.locations, query: query, snapshot: snapshot, observations: inventory.observations
+        )
+        // Correlation ids carry no observation join in the frozen contract (no
+        // `correlation_refs` on `InventoryObservation`), so there is no data path
+        // to scope them to a snapshot; see the S3 review deviation note.
         cachedCorrelationIDs = InventoryFilter.correlationIDs(inventory.correlationIDs, query: query)
-        cachedContentLeaks = InventoryFilter.contentLeaks(inventory.contentLeakage, query: query)
+        cachedContentLeaks = InventoryFilter.contentLeaks(inventory.contentLeakage, query: query, snapshot: snapshot)
+
+        // F7: section badges must equal what the section body actually shows --
+        // computed after the snapshot/search-filtered collections above exist, so
+        // it reads their counts (via `filteredTimelinePoints`/
+        // `filteredUnplacedTimelineEvents`, which are cache hits at this point)
+        // rather than the inventory's raw, unfiltered totals.
+        cachedSectionCounts = Self.makeSectionCounts(
+            inventory: inventory,
+            filtered: cachedFiltered,
+            identityCount: cachedIdentityGraph.nodes.count,
+            timelineCount: filteredTimelinePoints.count + filteredUnplacedTimelineEvents.count,
+            locationCount: cachedLocations.count,
+            correlationCount: cachedCorrelationIDs.count,
+            leakCount: cachedContentLeaks.count
+        )
     }
 
     /// The clock the timeline rules read. Injectable so "is this timestamp in the
@@ -743,22 +766,34 @@ final class MetadataExplorerViewModel: ObservableObject {
             + (fingerprint.xmlDeclarations.isEmpty ? 0 : 1)
     }
 
+    /// F7: every count here follows the current filter/snapshot, matching what
+    /// each section's body actually renders -- `identityCount`/`timelineCount`/
+    /// `locationCount`/`correlationCount`/`leakCount` are the caller's already
+    /// snapshot- and search-filtered collections (`recomputeIfNeeded()`), not the
+    /// inventory's raw totals. Sections a filter genuinely does not apply to
+    /// (software, sessions, residuals/integrity, package, warnings) keep their own
+    /// unfiltered total, as before.
     static func makeSectionCounts(
         inventory: MetadataInventory,
-        filtered: [InventoryObservation]
+        filtered: [InventoryObservation],
+        identityCount: Int,
+        timelineCount: Int,
+        locationCount: Int,
+        correlationCount: Int,
+        leakCount: Int
     ) -> [ExplorerSection: Int] {
         [
             .observations: filtered.count,
-            .identities: inventory.identities.count,
-            .timeline: inventory.timeline.count,
-            .locations: inventory.locations.count,
+            .identities: identityCount,
+            .timeline: timelineCount,
+            .locations: locationCount,
             // The fingerprint is one object, not a list: the count that means
             // something to a reader is how many of its facts were actually
             // determined, which is also what the section renders.
             .software: Self.softwareFactCount(inventory.softwareFingerprint),
             .sessions: inventory.sessions?.sessions.count ?? 0,
-            .contentLeakage: inventory.contentLeakage.count,
-            .correlation: inventory.correlationIDs.count,
+            .contentLeakage: leakCount,
+            .correlation: correlationCount,
             .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),
             .package: inventory.package?.pre?.partCount ?? 0,
             .warnings: inventory.warnings.count,
