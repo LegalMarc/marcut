@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from . import icc, tiff
-from ._reader import MAX_SEGMENTS, BoundedReader
+from ._reader import MAX_PIXEL_CHUNKS, MAX_SEGMENTS, BoundedReader
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
 __all__ = ["DROPPED_MARKERS", "MAGIC", "inspect", "is_jpeg", "strip"]
@@ -99,14 +99,21 @@ def _next_marker_offset(data: bytes, start: int) -> int:
 
 
 def _walk(data: bytes) -> Tuple[List[_Segment], int]:
-    """``([segments], end_of_image)``. ``end_of_image`` is just past ``EOI``."""
+    """``([segments], end_of_image)``. ``end_of_image`` is just past ``EOI``.
+
+    Entropy-coded scans carry the pixels, so they are counted against
+    ``MAX_PIXEL_CHUNKS`` rather than against the metadata segment cap.
+    """
     if not is_jpeg(data):
         raise BinaryParseError("not a JPEG SOI marker")
     reader = BoundedReader(data, 2)
     segments: List[_Segment] = []
+    scans = 0
     while True:
-        if len(segments) > MAX_SEGMENTS:
-            raise BinaryParseError(f"more than {MAX_SEGMENTS} JPEG segments")
+        if len(segments) - scans > MAX_SEGMENTS:
+            raise BinaryParseError(f"more than {MAX_SEGMENTS} non-scan JPEG segments")
+        if scans > MAX_PIXEL_CHUNKS:
+            raise BinaryParseError(f"more than {MAX_PIXEL_CHUNKS} JPEG scans")
         if reader.remaining() < 2:
             raise BinaryParseError("JPEG ended before EOI")
         offset = reader.pos
@@ -127,6 +134,7 @@ def _walk(data: bytes) -> Tuple[List[_Segment], int]:
         if marker == _SOS:
             scan_end = _next_marker_offset(data, reader.pos)
             segments.append(_Segment(offset, marker, payload, data[reader.pos:scan_end]))
+            scans += 1
             reader.seek(scan_end)
             continue
         segments.append(_Segment(offset, marker, payload))

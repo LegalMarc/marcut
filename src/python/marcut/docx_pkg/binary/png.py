@@ -20,7 +20,7 @@ import zlib
 from typing import List, Optional, Tuple
 
 from . import icc
-from ._reader import MAX_CHUNKS, BoundedReader
+from ._reader import MAX_CHUNKS, MAX_PIXEL_CHUNKS, BoundedReader
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
 __all__ = ["DROPPED_CHUNKS", "KEPT_CHUNKS", "MAGIC", "inspect", "is_png", "strip"]
@@ -54,6 +54,9 @@ DROPPED_CHUNKS: Tuple[bytes, ...] = tuple(_DROPPED)
 _ICCP = b"iCCP"
 _IEND = b"IEND"
 
+#: Chunks that carry pixels rather than metadata, counted separately.
+_PIXEL_CHUNKS = (b"IDAT", b"fdAT")
+
 #: Cap on an inflated ``iCCP`` profile, so a compression bomb cannot be
 #: expanded just because it claims to be a colour profile.
 MAX_ICCP_BYTES = 16 * 1024 * 1024
@@ -73,16 +76,22 @@ def _walk(data: bytes) -> Tuple[List[Tuple[int, bytes, bytes]], int]:
 
     ``trailer_offset`` is the end of the ``IEND`` chunk; anything after it is
     a trailer the format does not allow.
+
+    ``IDAT``/``fdAT`` are counted against ``MAX_PIXEL_CHUNKS`` rather than
+    the metadata cap: a large image legitimately has thousands of them.
     """
     if not is_png(data):
         raise BinaryParseError("not a PNG signature")
     reader = BoundedReader(data, len(MAGIC))
     chunks: List[Tuple[int, bytes, bytes]] = []
+    pixel_chunks = 0
     while True:
         if reader.eof():
             raise BinaryParseError("PNG ended before IEND")
-        if len(chunks) >= MAX_CHUNKS:
-            raise BinaryParseError(f"more than {MAX_CHUNKS} PNG chunks")
+        if len(chunks) - pixel_chunks >= MAX_CHUNKS:
+            raise BinaryParseError(f"more than {MAX_CHUNKS} non-pixel PNG chunks")
+        if pixel_chunks >= MAX_PIXEL_CHUNKS:
+            raise BinaryParseError(f"more than {MAX_PIXEL_CHUNKS} PNG pixel chunks")
         offset = reader.pos
         length = reader.u32be()
         if length > len(data):
@@ -93,6 +102,8 @@ def _walk(data: bytes) -> Tuple[List[Tuple[int, bytes, bytes]], int]:
         if crc != zlib.crc32(chunk_type + payload) & 0xFFFFFFFF:
             raise BinaryParseError(f"bad CRC on chunk {chunk_type!r} at {offset}")
         chunks.append((offset, chunk_type, payload))
+        if chunk_type in _PIXEL_CHUNKS:
+            pixel_chunks += 1
         if chunk_type == _IEND:
             return chunks, reader.pos
 

@@ -163,6 +163,44 @@ class TestPng:
         assert png.inspect(png.strip(fx.build_png()).data) == []
 
 
+class TestChunkCaps:
+    """Pixel chunks are not metadata, and must not be counted as such."""
+
+    @staticmethod
+    def _png_with(chunk_type: bytes, count: int, payload: bytes) -> bytes:
+        import struct
+
+        out = bytearray(fx.PNG_MAGIC)
+        out += fx.png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 3, 0, 0, 0))
+        out += fx.png_chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00\x00\x00\xff")
+        for _ in range(count):
+            out += fx.png_chunk(chunk_type, payload)
+        if chunk_type != b"IDAT":
+            out += fx.png_chunk(b"IDAT", fx.png_idat_payload())
+        out += fx.png_chunk(b"IEND", b"")
+        return bytes(out)
+
+    def test_a_png_with_ten_thousand_idats_still_strips(self):
+        """A 20 MB PNG written in 4 KB IDATs is ordinary, not an attack."""
+        original = self._png_with(b"IDAT", 10_000, fx.png_idat_payload())
+        result = png.strip(original)
+        assert result.unsupported is None
+        assert result.data.count(b"IDAT") == 10_000
+
+    def test_the_metadata_chunk_cap_is_still_enforced(self):
+        """The cap that matters -- how many headers a file may declare."""
+        original = self._png_with(b"tEXt", 5_000, b"k\x00v")
+        result = png.strip(original)
+        assert result.unsupported and "non-pixel PNG chunks" in result.unsupported
+        assert result.data == original
+
+    def test_a_jpeg_scan_is_not_a_metadata_segment(self):
+        original = fx.build_jpeg()
+        segments, _end = jpeg._walk(original)
+        assert any(segment.is_scan for segment in segments)
+        assert jpeg.strip(original).unsupported is None
+
+
 class TestGif:
     def test_inspect_and_strip(self):
         original = fx.build_gif()

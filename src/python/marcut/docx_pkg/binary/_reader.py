@@ -8,6 +8,13 @@ input (docs/adr/0003-fail-closed-binary-parsers.md).
 
 ``MAX_SEGMENTS``/``MAX_CHUNKS`` bound the *number* of structures a walk will
 follow, so a crafted file whose segment lengths form a cycle cannot spin.
+
+Pixel-carrying structures are counted against their own, much larger cap
+(``MAX_PIXEL_CHUNKS``). A 20 MB PNG written with 4 KB ``IDAT`` chunks is
+perfectly ordinary and has five thousand of them; counting those against
+the metadata cap refused real images for carrying pixels. The metadata cap
+is about how many *headers* a file may declare, which is what a crafted
+file inflates.
 """
 
 from __future__ import annotations
@@ -16,7 +23,13 @@ import struct
 
 from ._types import BinaryParseError
 
-__all__ = ["BoundedReader", "MAX_CHUNKS", "MAX_ENTRIES", "MAX_SEGMENTS"]
+__all__ = [
+    "BoundedReader",
+    "MAX_CHUNKS",
+    "MAX_ENTRIES",
+    "MAX_PIXEL_CHUNKS",
+    "MAX_SEGMENTS",
+]
 
 #: Largest number of JPEG markers / RIFF chunks / GIF blocks a walk follows.
 MAX_SEGMENTS = 4096
@@ -24,6 +37,11 @@ MAX_SEGMENTS = 4096
 MAX_CHUNKS = 4096
 #: Largest number of IFD entries / ICC tags a walk follows.
 MAX_ENTRIES = 4096
+#: Largest number of *pixel-carrying* structures a walk follows: PNG
+#: ``IDAT``/``fdAT`` chunks and JPEG entropy-coded scans. These hold the
+#: image itself, so the bound is about runaway iteration, not about how
+#: much metadata a file may declare.
+MAX_PIXEL_CHUNKS = 65536
 
 
 class BoundedReader:
