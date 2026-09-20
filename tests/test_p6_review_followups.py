@@ -215,3 +215,34 @@ class TestChartExLabels:
         assert b"Dana Reviewer" not in chart
         assert b"Acme LLP" not in chart
         assert b">41<" in chart and b">17<" in chart
+
+
+# -- F4: the two Word privacy flags are removed, never set ------------------
+
+class TestPrivacyFlagsAreNotSet:
+    """``w:removePersonalInformation``/``w:removeDateAndTime`` instruct Word
+    to rewrite every revision author to "Author" and drop every ``w:date``
+    on the reviewer's next save. That is Marcut's own track-changes audit
+    trail, so the scrub removes the flags rather than setting them."""
+
+    def test_the_flags_are_absent_after_a_scrub(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "privacy-flags.docx")
+        with zipfile.ZipFile(path) as zin:
+            settings_xml = zin.read("word/settings.xml").decode()
+        settings_xml = settings_xml.replace(
+            "</w:settings>",
+            '<w:removePersonalInformation w:val="true"/>'
+            '<w:removeDateAndTime w:val="true"/></w:settings>',
+            1,
+        )
+        _patch_zip(path, {"word/settings.xml": settings_xml.encode()})
+
+        parts = _scrub(path, clean_editor_state=True)
+        assert b"removePersonalInformation" not in parts["word/settings.xml"]
+        assert b"removeDateAndTime" not in parts["word/settings.xml"]
+
+    def test_a_document_without_them_does_not_gain_them(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "no-privacy-flags.docx")
+        parts = _scrub(path, clean_editor_state=True)
+        assert b"removePersonalInformation" not in parts["word/settings.xml"]
+        assert b"removeDateAndTime" not in parts["word/settings.xml"]

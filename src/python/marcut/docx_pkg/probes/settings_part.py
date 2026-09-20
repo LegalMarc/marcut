@@ -9,8 +9,6 @@ from __future__ import annotations
 
 from typing import Any, Callable, List, Tuple
 
-from lxml import etree
-
 from ._util import NS, SETTINGS_PART, local_name, part_xml, story_roots
 from .story import is_story_entry
 from .base import (
@@ -224,6 +222,8 @@ EDITOR_STATE_TAGS: Tuple[str, ...] = (
     "stylePaneFormatFilter", "stylePaneSortMethod",
     "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting",
     "documentType", "linkStyles", "captions",
+    # Removed, never set: see PRIVACY_FLAG_TAGS.
+    "removePersonalInformation", "removeDateAndTime",
 )
 
 #: ``word/webSettings.xml`` children in the same class.
@@ -232,9 +232,17 @@ WEB_EDITOR_STATE_TAGS: Tuple[str, ...] = ("encoding", "targetScreenSz", "framese
 #: ``w15:chartTrackingRefBased`` lives in the 2012 namespace.
 _W15_EDITOR_STATE_TAGS: Tuple[str, ...] = ("chartTrackingRefBased",)
 
-#: Set to ``true`` rather than removed: these two tell Word *itself* to
-#: stop recording identity and timestamps on the next save, so leaving them
-#: out would hand the next editor's name straight back into the file.
+#: Reported by ``inspect`` and *removed* by the scrub, never set.
+#:
+#: They read as a privacy win -- they tell Word to stop recording identity
+#: on the next save -- and that is exactly the problem. Word honours them
+#: by rewriting every existing revision's author to "Author" and dropping
+#: every ``w:date`` the next time the reviewer saves, which destroys
+#: Marcut's own audit trail: the ``w:ins``/``w:del`` track changes the
+#: redaction writes are the evidence of what was redacted and by whom.
+#: Trading that for a flag Word would apply on a save the reviewer may
+#: never make is not a trade Marcut gets to choose, so the flags go out
+#: with the rest of the editor state (P6-F4).
 PRIVACY_FLAG_TAGS: Tuple[str, ...] = ("removePersonalInformation", "removeDateAndTime")
 
 _LAST_RENDERED_PAGE_BREAK = f"{{{_W}}}lastRenderedPageBreak"
@@ -377,26 +385,12 @@ class EditorStateProbe:
                 if parent is not None:
                     parent.remove(element)
                     removed += 1
-        # The two privacy flags are *set*, not removed: they are the
-        # instruction to Word itself not to record identity on the next
-        # save, and a document without them is one edit away from carrying
-        # the next author's name again.
-        set_flags = 0
-        for tag in PRIVACY_FLAG_TAGS:
-            existing = root.find(f"{{{_W}}}{tag}")
-            if existing is None:
-                element = etree.SubElement(root, f"{{{_W}}}{tag}")
-                element.set(f"{{{_W}}}val", "true")
-                set_flags += 1
-            elif existing.get(f"{{{_W}}}val") not in (None, "true", "1", "on"):
-                existing.set(f"{{{_W}}}val", "true")
-                set_flags += 1
-        if not removed and not set_flags:
+        if not removed:
             return False
         editor.write(root)
         ctx.record(
             self.id, Action.REMOVED, part=editor.name,
-            detail=f"{removed} editor-state element(s); {set_flags} privacy flag(s) set",
+            detail=f"{removed} editor-state element(s)",
             locator_value="w:settings editor state",
         )
         return True

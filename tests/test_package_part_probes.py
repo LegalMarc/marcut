@@ -156,11 +156,14 @@ class TestEditorState:
                        b"decimalSymbol", b"shapeDefaults", b"trackRevisions"):
             assert marker not in settings, marker
 
-    def test_the_privacy_flags_are_set(self, fixture_docx, tmp_path):
+    def test_the_privacy_flags_are_removed_not_set(self, fixture_docx, tmp_path):
+        """Word honours w:removePersonalInformation by rewriting every
+        revision author to "Author" and dropping every w:date on the next
+        save -- which is Marcut's own track-changes audit trail (P6-F4)."""
         parts = _scrub(fixture_docx, tmp_path, clean_editor_state=True)
         settings = parts["word/settings.xml"]
-        assert b"removePersonalInformation" in settings
-        assert b"removeDateAndTime" in settings
+        assert b"removePersonalInformation" not in settings
+        assert b"removeDateAndTime" not in settings
 
     def test_rendered_page_breaks_go_from_the_story(self, fixture_docx, tmp_path):
         parts = _scrub(fixture_docx, tmp_path, clean_editor_state=True)
