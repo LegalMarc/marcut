@@ -341,3 +341,63 @@ class TestLegacyZipProbeSettingAttribution:
         spec_ids = _legacy_spec_ids_for_settings(list(LEGACY_ZIP_SETTINGS))
         assert spec_ids, "at least one legacy setting must attribute to a real probe"
         assert set(spec_ids) <= real_ids
+
+
+class TestPartEditorParseCache:
+    """One parse of a part per stream pass, not one per probe.
+
+    Ten story probes each called ``editor.parse()`` on
+    ``word/document.xml``, and each parse was a full lxml parse of the
+    largest part in the package. ``PartEditor`` now parses once and hands
+    the same tree to every caller; a probe that mutates it publishes
+    through ``write()``, which keeps the tree and the bytes in step.
+    """
+
+    def test_document_xml_is_parsed_once_per_stream_pass(self, tmp_path, monkeypatch):
+        import zipfile
+
+        from docx import Document
+
+        from marcut.docx_pkg.probes import base
+        from marcut.docx_pkg.settings import MetadataCleaningSettings
+        from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+
+        path = tmp_path / "doc.docx"
+        document = Document()
+        document.add_paragraph("hello")
+        document.save(str(path))
+
+        parsed: list = []
+        original_safe = base.PartEditor.parse
+
+        def counting_parse(self):
+            before = self._root
+            root = original_safe(self)
+            if before is None and root is not None:
+                parsed.append(self.name)
+            return root
+
+        monkeypatch.setattr(base.PartEditor, "parse", counting_parse)
+        rewrite_docx_zip(str(path), MetadataCleaningSettings())
+
+        assert parsed.count("word/document.xml") == 1
+        assert zipfile.is_zipfile(str(path))
+
+    def test_probes_share_one_tree_and_writes_keep_it(self):
+        from marcut.docx_pkg.probes.base import PartEditor
+
+        editor = PartEditor("word/document.xml", b"<a><b/></a>")
+        first = editor.parse()
+        assert editor.parse() is first
+
+        first.append(first.makeelement("c", {}))
+        editor.write(first)
+        assert editor.changed
+        assert editor.parse() is first
+        assert b"<c/>" in editor.data
+
+        # A raw byte assignment is the legacy chain's contract: it must
+        # invalidate the tree, or the next probe edits a stale document.
+        editor.data = b"<a><z/></a>"
+        assert editor.parse() is not first
+        assert editor.parse().find("z") is not None

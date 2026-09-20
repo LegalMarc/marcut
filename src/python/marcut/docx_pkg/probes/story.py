@@ -428,12 +428,6 @@ def is_story_entry(name: str) -> bool:
     )
 
 
-def _serialize(root) -> bytes:
-    from lxml import etree
-
-    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-
-
 def _remove(element) -> bool:
     parent = element.getparent()
     if parent is None:
@@ -683,7 +677,7 @@ class AutomaticBookmarksProbe:
             })
         if not removed_names:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REMOVED,
@@ -922,7 +916,7 @@ class IdentityFieldsProbe:
                 replaced.append(instance.keyword)
         if not replaced:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REPLACED,
@@ -976,7 +970,7 @@ class FieldCachesProbe:
                 cleared += 1
         if not cleared:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REPLACED,
@@ -1035,7 +1029,7 @@ class HyperlinkTargetsProbe:
                 changed += 1
         if not changed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REPLACED,
@@ -1131,7 +1125,7 @@ class EditorPermissionsProbe:
                 changed += 1
         if not changed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.ANONYMIZED,
@@ -1288,7 +1282,7 @@ class ParagraphIdsProbe:
                 touched += 1
         if not touched:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.ANONYMIZED if renumber else Action.REMOVED,
@@ -1495,7 +1489,7 @@ class OriginalFilenamesProbe:
             changed += _strip_references_to(root, dropped)
         if not changed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REPLACED,
@@ -1674,7 +1668,7 @@ class PasteProvenanceProbe:
                 changed += 1
         if not changed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REMOVED,
@@ -1746,7 +1740,7 @@ class ProofErrorsProbe:
             removed += 1 if _remove(element) else 0
         if not removed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.record(
             self.id,
             Action.REMOVED,
@@ -1978,7 +1972,7 @@ class AltChunksProbe:
             removed += 1 if _remove(element) else 0
         if not removed:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.warnings.append({
             "code": "CONTENT_REMOVED_ALTCHUNK",
             "message": (

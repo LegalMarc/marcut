@@ -239,15 +239,24 @@ class PartEditor:
     in, bytes out: the editor deliberately does *not* impose a parse-once /
     serialize-once discipline on the legacy chain, because that chain's exact
     sequence of parse/serialize steps is what the committed golden snapshots
-    pin. Probes that want a parsed tree call :meth:`parse`, which reparses
-    the current bytes.
+    pin.
+
+    Probes that want a parsed tree call :meth:`parse`, which parses the
+    current bytes **once** and hands every later caller the same tree: ten
+    story probes each reparsing ``word/document.xml`` was ten full XML
+    parses of the largest part in the package, per document. A probe that
+    changed the tree publishes it with :meth:`write`, which keeps the cache
+    valid (the bytes were produced from that very tree); assigning
+    :attr:`data` directly -- the legacy chain, the binary probes -- drops
+    the cache, so the next :meth:`parse` sees those new bytes.
     """
 
-    __slots__ = ("name", "_data", "changed", "removed")
+    __slots__ = ("name", "_data", "_root", "changed", "removed")
 
     def __init__(self, name: str, data: bytes):
         self.name = name
         self._data = data
+        self._root = None
         self.changed = False
         self.removed = False
 
@@ -259,16 +268,34 @@ class PartEditor:
     def data(self, value: bytes) -> None:
         if value != self._data:
             self.changed = True
+            self._root = None
         self._data = value
 
     def parse(self):
-        """Parse the current bytes as XML, or return ``None`` if they are not XML."""
+        """Parse the current bytes as XML, or return ``None`` if they are not XML.
+
+        The tree is cached: successive probes share one parse of the part,
+        and a probe that mutates it must publish through :meth:`write`.
+        """
+        if self._root is not None:
+            return self._root
         from ..xml_utils import _safe_fromstring
 
         try:
-            return _safe_fromstring(self._data)
+            self._root = _safe_fromstring(self._data)
         except Exception:
             return None
+        return self._root
+
+    def write(self, root) -> None:
+        """Serialize ``root`` as this entry's new bytes, keeping it cached."""
+        from lxml import etree
+
+        value = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+        if value != self._data:
+            self.changed = True
+        self._data = value
+        self._root = root
 
     def drop(self) -> None:
         """Mark this entry as not to be written to the output package."""

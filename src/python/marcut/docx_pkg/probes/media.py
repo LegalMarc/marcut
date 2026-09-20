@@ -312,10 +312,6 @@ def _replace_drawings(root, rel_ids: Set[str]) -> int:
     return replaced
 
 
-def _serialize(root) -> bytes:
-    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-
-
 class MediaProbe:
     """Inspect and scrub every embedded image, whatever format it is in."""
 
@@ -437,7 +433,7 @@ class MediaProbe:
         replaced = _replace_drawings(root, rel_ids)
         if not replaced:
             return False
-        editor.data = _serialize(root)
+        editor.write(root)
         ctx.warnings.append({
             "code": "MEDIA_QUARANTINED",
             "message": "An unparseable image was removed and replaced with a placeholder.",
