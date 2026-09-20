@@ -672,9 +672,13 @@ class TestOriginalFilenames:
 
 
 PASTE_BODY = (
+    # Word writes the wrapper's own property child; a real smart tag is
+    # never the bare element this fixture used to carry.
     '<w:p><w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="PersonName">'
+    "<w:smartTagPr><w:attr w:name=\"ProductID\" w:val=\"acme-crm\"/></w:smartTagPr>"
     "<w:r><w:t>Jane Partner</w:t></w:r></w:smartTag></w:p>"
     '<w:p><w:customXml w:uri="urn:matter" w:element="MatterNumber">'
+    "<w:customXmlPr><w:attr w:name=\"Matter\" w:val=\"2024-0199\"/></w:customXmlPr>"
     "<w:r><w:t>2024-0199</w:t></w:r></w:customXml></w:p>"
     "<w:sdt><w:sdtPr>"
     '<w:alias w:val="Client name"/><w:tag w:val="crm_client_4471"/><w:id w:val="123456"/>'
@@ -754,6 +758,23 @@ class TestPasteProvenance:
         assert list(root.iter(f"{{{W}}}smartTag"))
         web = _safe_fromstring(entry(paste_docx, "word/webSettings.xml"))
         assert list(web.iter(f"{{{W}}}divs"))
+
+    def test_the_wrapper_property_child_is_dropped_not_promoted(self, paste_docx):
+        """Unwrapping promoted w:smartTagPr/w:customXmlPr into the paragraph,
+        where WordprocessingML's w:p content model does not allow them."""
+        scrub(paste_docx, clean_hidden_paste_provenance=True)
+        root = document_root(paste_docx)
+        for tag in ("smartTagPr", "customXmlPr"):
+            assert not list(root.iter(f"{{{W}}}{tag}")), tag
+        for paragraph in root.iter(f"{{{W}}}p"):
+            for child in paragraph:
+                assert child.tag not in (
+                    f"{{{W}}}smartTagPr", f"{{{W}}}customXmlPr",
+                ), child.tag
+        # The wrapped run is still there: only the property child went.
+        text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        assert "Jane Partner" in text and "2024-0199" in text
+        assert not validate_package(paste_docx).errors
 
     def test_output_package_stays_valid(self, paste_docx):
         scrub(paste_docx, clean_hidden_paste_provenance=True)

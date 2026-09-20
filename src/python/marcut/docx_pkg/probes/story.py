@@ -1402,14 +1402,32 @@ _EMBEDDED_HTML = "embeddedHtml"
 WEB_SETTINGS_PART = "word/websettings.xml"
 
 
+#: The property children of a wrapper this module unwraps. They describe
+#: the *wrapper* (a smart tag's attributes, a custom-XML element's
+#: properties), so promoting one into the paragraph would put an element
+#: there that WordprocessingML's w:p content model does not allow.
+_WRAPPER_PROPERTY_TAGS = (f"{{{_W}}}smartTagPr", f"{{{_W}}}customXmlPr")
+
+
 def _unwrap(element) -> bool:
-    """Replace an element with its own children, keeping run order."""
+    """Replace an element with its own children, keeping run order.
+
+    The wrapper's own property child is dropped rather than promoted: it
+    belongs to the element being removed, and a ``w:smartTagPr`` sitting
+    directly under a ``w:p`` is invalid WordprocessingML that Word repairs
+    (or refuses) on open.
+    """
     parent = element.getparent()
     if parent is None:
         return False
     index = parent.index(element)
-    for offset, child in enumerate(list(element)):
+    offset = 0
+    for child in list(element):
+        if child.tag in _WRAPPER_PROPERTY_TAGS:
+            element.remove(child)
+            continue
         parent.insert(index + offset, child)
+        offset += 1
     parent.remove(element)
     return True
 
