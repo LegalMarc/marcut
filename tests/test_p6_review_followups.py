@@ -246,3 +246,73 @@ class TestPrivacyFlagsAreNotSet:
         parts = _scrub(path, clean_editor_state=True)
         assert b"removePersonalInformation" not in parts["word/settings.xml"]
         assert b"removeDateAndTime" not in parts["word/settings.xml"]
+
+
+# -- F7: the glossary document's own headers --------------------------------
+
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_GLOSSARY_HEADER = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:hdr xmlns:w="{_W}"><w:p><w:r><w:t>Acme LLP - matter 2025-0441</w:t>'
+    f"</w:r></w:p></w:hdr>"
+).encode()
+
+
+@pytest.fixture()
+def glossary_header_docx(tmp_path: Path) -> Path:
+    """A glossary document with a section of its own, whose
+    ``w:headerReference`` names ``word/glossary/header1.xml``."""
+    path = _base_docx(tmp_path, "glossary-header.docx")
+    glossary = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:glossaryDocument xmlns:w="{_W}" xmlns:r="{_R_NS}"><w:docParts><w:docPart>'
+        f'<w:docPartPr><w:name w:val="Acme signature block"/></w:docPartPr>'
+        f"<w:docPartBody><w:p><w:r><w:t>Acme LLP</w:t></w:r></w:p>"
+        f'<w:sectPr><w:headerReference w:type="default" r:id="rIdGlossaryHdr"/></w:sectPr>'
+        f"</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"
+    ).encode()
+    glossary_rels = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'<Relationship Id="rIdGlossaryHdr" Type="{_R_NS}/header" Target="header1.xml"/>'
+        f"</Relationships>"
+    ).encode()
+
+    with zipfile.ZipFile(path) as zin:
+        rels = zin.read("word/_rels/document.xml.rels")
+        content_types = zin.read("[Content_Types].xml")
+    rels = _add_relationship(
+        rels, "rIdGlossary", f"{_R_NS}/glossaryDocument", "glossary/document.xml"
+    )
+    content_types = _add_override(
+        content_types, "/word/glossary/document.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+    )
+    content_types = _add_override(
+        content_types, "/word/glossary/header1.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+    )
+    _patch_zip(
+        path,
+        {"word/_rels/document.xml.rels": rels, "[Content_Types].xml": content_types},
+        {"word/glossary/document.xml": glossary,
+         "word/glossary/_rels/document.xml.rels": glossary_rels,
+         "word/glossary/header1.xml": _GLOSSARY_HEADER},
+    )
+    return path
+
+
+class TestGlossaryHeadersFooters:
+    def test_the_input_validates(self, glossary_header_docx: Path):
+        assert validate_package(str(glossary_header_docx)).ok
+
+    def test_the_glossary_header_and_its_reference_both_go(self, glossary_header_docx: Path):
+        parts = _scrub(glossary_header_docx, clean_headers_footers=True)
+        assert "word/glossary/header1.xml" not in parts
+        assert b"Acme LLP - matter" not in b"".join(parts.values())
+        assert b"headerReference" not in parts["word/glossary/document.xml"]
+        assert validate_package(str(glossary_header_docx)).ok
+
+    def test_it_is_kept_when_the_setting_is_off(self, glossary_header_docx: Path):
+        parts = _scrub(glossary_header_docx, clean_author=True)
+        assert "word/glossary/header1.xml" in parts

@@ -21,7 +21,7 @@ from ..opc.targets import (
     is_user_path as _is_user_path,
 )
 from ..zip_postprocess import STANDARD_REL_PREFIXES
-from ._util import NS, part_xml
+from ._util import HEADER_FOOTER_PART_PREFIXES, NS, part_xml
 from .base import (
     Action,
     Category,
@@ -468,7 +468,7 @@ def build_probes() -> List[FunctionProbe]:
 # -- headers and footers --------------------------------------------------
 
 _W_NS = NS["w"]
-_HEADER_FOOTER_PREFIXES = ("word/header", "word/footer")
+_HEADER_FOOTER_PREFIXES = HEADER_FOOTER_PART_PREFIXES
 #: The two ``w:sectPr`` children that point a section at a header/footer
 #: part. They appear in the body's trailing ``w:sectPr`` *and* in every
 #: paragraph-level ``w:pPr/w:sectPr`` of a multi-section document, and the

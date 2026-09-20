@@ -34,6 +34,7 @@ from .opc.namespaces import (
 from .opc.refs import rel_ids_targeting, still_attached
 from .opc.reltypes import is_ink_relationship_type
 from .opc.targets import is_file_path, is_internal_url, is_unc_path, is_user_path
+from .probes._util import HEADER_FOOTER_PART_PREFIXES
 from .settings import MetadataCleaningSettings
 from .xml_utils import _safe_fromstring
 
@@ -387,8 +388,8 @@ def part_is_removed_by_settings(name: str, settings: MetadataCleaningSettings) -
         or (settings.clean_activex and (
             name.startswith("word/activeX/") or name.startswith("word/controls/")))
         or (settings.clean_embedded_fonts and name.startswith("word/fonts/"))
-        or (settings.clean_headers_footers and (
-            name.startswith("word/header") or name.startswith("word/footer")))
+        or (settings.clean_headers_footers
+            and name.startswith(HEADER_FOOTER_PART_PREFIXES))
         or (settings.clean_document_versions and name.startswith("word/versions"))
         or (settings.clean_ink_annotations and name.startswith("word/ink"))
     )
@@ -799,7 +800,7 @@ def _legacy_setting_attribution(
         hits.append("clean_activex")
     if settings.clean_embedded_fonts and lname.startswith("word/fonts/"):
         hits.append("clean_embedded_fonts")
-    if settings.clean_headers_footers and (lname.startswith("word/header") or lname.startswith("word/footer")):
+    if settings.clean_headers_footers and lname.startswith(HEADER_FOOTER_PART_PREFIXES):
         hits.append("clean_headers_footers")
     if settings.clean_document_versions and lname.startswith("word/versions"):
         hits.append("clean_document_versions")

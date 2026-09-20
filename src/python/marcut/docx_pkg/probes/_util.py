@@ -29,6 +29,14 @@ SETTINGS_PART = "word/settings.xml"
 STYLES_PART = "word/styles.xml"
 FONT_TABLE_PART = "word/fontTable.xml"
 
+#: Part-name prefixes ``clean_headers_footers`` owns. The glossary
+#: document has sections of its own, with their own ``w:headerReference``
+#: pointing at its own ``word/glossary/header*.xml``; leaving those behind
+#: kept a firm name and a matter number in a part no reader ever opens.
+HEADER_FOOTER_PART_PREFIXES = (
+    "word/header", "word/footer", "word/glossary/header", "word/glossary/footer",
+)
+
 
 def qn(prefix: str, local: str) -> str:
     """Clark-notation qualified name for one of the namespaces above."""
