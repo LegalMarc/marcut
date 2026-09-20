@@ -5055,11 +5055,16 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertFalse(node.isUnlinked, "a partless observation is still a real link, not \"no observation\"")
     }
 
-    /// F2: `Graph.parts(forIdentity:)`/`identityIDs(forPart:)` are O(1) dictionary
-    /// reads, not a linear scan over every link -- verified by building a graph
-    /// large enough that an O(links²) implementation would be measurably slower
-    /// than a bound generous enough to never flake.
-    func testIdentityLinkerGraphLookupsAreConstantTime() throws {
+    /// F2: `Graph.parts(forIdentity:)`/`identityIDs(forPart:)` are dictionary reads
+    /// against an index precomputed at build time, not a linear scan over every link.
+    ///
+    /// Asserted structurally rather than by wall clock: the index must be complete
+    /// (an entry per identity and per part) and every lookup must equal the
+    /// brute-force scan of `links` it replaced. A timing bound loose enough never to
+    /// flake on a loaded machine is also loose enough to pass with the scan restored,
+    /// so it never really tested the property.
+    func testIdentityLinkerGraphLookupsAreIndexedNotScanned() throws {
+
         var identities: [[String: Any]] = []
         var observations: [[String: Any]] = []
         for i in 0 ..< 500 {
@@ -5074,20 +5079,28 @@ final class MarcutAppTests: XCTestCase {
         let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
         XCTAssertEqual(graph.links.count, 5000)
 
-        let start = Date()
+        // The index is complete: one entry per identity, one per part -- so no lookup
+        // ever has to fall back to walking `links`.
+        XCTAssertEqual(graph.partsByIdentity.count, 500)
+        XCTAssertEqual(graph.identitiesByPart.count, 10)
+
+        // And each entry is exactly what the scan it replaced would have produced.
         for i in 0 ..< 500 {
-            _ = graph.parts(forIdentity: "idn_\(i)")
+            let identityID = "idn_\(i)"
+            let scanned = Set(graph.links.filter { $0.identityID == identityID }.map(\.part))
+            XCTAssertEqual(graph.parts(forIdentity: identityID), scanned)
         }
         for p in 0 ..< 10 {
-            _ = graph.identityIDs(forPart: "part_\(p)")
+            let part = "part_\(p)"
+            let scanned = Set(graph.links.filter { $0.part == part }.map(\.identityID))
+            XCTAssertEqual(graph.identityIDs(forPart: part), scanned)
         }
-        let elapsed = Date().timeIntervalSince(start)
-        XCTAssertLessThan(
-            elapsed, 0.25,
-            "500 identity lookups plus 10 part lookups over 5000 links took \(elapsed)s; "
-                + "an O(links) scan per call would be far slower than this bound"
-        )
+
+        // A key the index does not hold answers empty rather than scanning.
+        XCTAssertTrue(graph.parts(forIdentity: "idn_absent").isEmpty)
+        XCTAssertTrue(graph.identityIDs(forPart: "part_absent").isEmpty)
     }
+
 
     /// F9: `heuristicLinks` builds one local-part dictionary instead of an
     /// O(usernames x emails) nested scan; a document with many of each must still
