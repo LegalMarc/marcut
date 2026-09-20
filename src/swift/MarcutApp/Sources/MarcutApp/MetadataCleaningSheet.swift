@@ -193,6 +193,8 @@ struct MetadataCleaningSheet: View {
                         onInvert: { switchToCustomAndApply { invertGroup(advancedHardening: true) } }
                     )
 
+                    Divider()
+
                     // Groups 7 and 8 (metadata inventory v2, S6) are built from
                     // `MetadataCleaningSettings.fieldRegistry` -- one table carrying the
                     // Python key, the keyPath, the label, the description and the warning
@@ -210,6 +212,8 @@ struct MetadataCleaningSheet: View {
                         onClearAll: registryGroupAction("fingerprintsIdentifiers", .none),
                         onInvert: registryGroupAction("fingerprintsIdentifiers", .invert)
                     )
+
+                    Divider()
 
                     MetadataGroupView(
                         title: "Container & Nested Content",

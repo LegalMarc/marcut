@@ -4716,6 +4716,25 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// S6 review F4: groups 7 and 8 must be separated by the same `Divider()` every
+    /// earlier group pair has -- without them the two registry-built groups ran into
+    /// group 6 and into each other. Counted off the body's static view-tree type,
+    /// which names every `Divider` the sheet composes.
+    @MainActor
+    func testSheetSeparatesEveryGroupWithADivider() {
+        var settings = MetadataCleaningSettings.balanced
+        let sheet = MetadataCleaningSheet(
+            settings: Binding(get: { settings }, set: { settings = $0 })
+        )
+        let tree = String(describing: type(of: sheet.body))
+        let dividers = tree.components(separatedBy: "Divider").count - 1
+        // Seven between the eight groups, plus the one above the footer buttons.
+        XCTAssertEqual(
+            dividers, 8,
+            "expected a divider between each of the 8 groups plus the footer rule; tree: \(tree.prefix(400))"
+        )
+    }
+
     /// The lookup the legacy rows now go through, pinned on one well-known row: a key
     /// the registry covers renders the registry's label.
     func testLegacyLabelComesFromTheRegistry() {
