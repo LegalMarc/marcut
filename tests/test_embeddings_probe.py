@@ -340,6 +340,60 @@ class TestScrub:
         assert _entry(embeddings_docx, OLE_PART) == before
 
 
+class TestRecompression:
+    """F4: "recompress at level 9" has to actually be level 9."""
+
+    @staticmethod
+    def _archive(compress_type) -> bytes:
+        import io
+        import random
+
+        random.seed(7)
+        payload = b" ".join(
+            ("w%03d" % random.randrange(300)).encode("ascii") for _ in range(40_000)
+        )
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compress_type) as archive:
+            archive.writestr("[Content_Types].xml", b"<Types/>")
+            archive.writestr("word/document.xml", payload)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _rewritten_at(data: bytes, level: int) -> bytes:
+        import io
+
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
+                for info in source.infolist():
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    out.writestr(info, source.read(info.filename), compresslevel=level)
+        return buffer.getvalue()
+
+    def test_it_beats_the_default_level(self):
+        data = self._archive(zipfile.ZIP_DEFLATED)
+
+        squeezed = embeddings._recompress_zip(data)
+
+        assert len(squeezed) < len(self._rewritten_at(data, 6))
+        assert squeezed == self._rewritten_at(data, 9)
+
+    def test_a_stored_entry_is_deflated_rather_than_left_alone(self):
+        import io
+
+        data = self._archive(zipfile.ZIP_STORED)
+
+        squeezed = embeddings._recompress_zip(data)
+
+        assert len(squeezed) < len(data)
+        with zipfile.ZipFile(io.BytesIO(squeezed)) as archive:
+            assert archive.testzip() is None
+            assert all(
+                info.compress_type == zipfile.ZIP_DEFLATED
+                for info in archive.infolist()
+            )
+
+
 class TestBounds:
     def test_depth_and_size_come_from_the_environment(self, monkeypatch):
         monkeypatch.setenv("MARCUT_NESTED_PACKAGE_MAX_DEPTH", "5")

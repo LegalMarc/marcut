@@ -594,8 +594,10 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   rewritten nested package can only go back at exactly the original length.
   A scrubbed package is usually shorter, and the difference goes into the
   archive's end-of-central-directory comment (padding a ZIP already
-  allows); if it is *longer*, the archive is recompressed at level 9 and
-  retried. Only when that still will not fit is
+  allows); if it is *longer*, the archive is recompressed at level 9 --
+  per entry, with any stored entry deflated, because `writestr` takes the
+  method and level from the `ZipInfo` rather than from the `ZipFile` (F4)
+  -- and retried. Only when that still will not fit is
   `NESTED_PACKAGE_NOT_REWRITABLE` reported and the original kept.
 - **A nested package's `docProps` are scrubbed by a small pass driven by
   `probes/docprops.py`'s own tables**, not by `MetadataHardener`. The

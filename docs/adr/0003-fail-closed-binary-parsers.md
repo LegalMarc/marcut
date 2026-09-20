@@ -106,8 +106,9 @@ Compound File -- is opened with `OpcPackage.from_bytes` and run through the
 (`probes/embeddings.py`, setting `scrub_nested_packages`), bounded by
 `MARCUT_NESTED_PACKAGE_MAX_DEPTH` and `MARCUT_NESTED_PACKAGE_MAX_BYTES`.
 Writing one back into a Compound File is the one place the same-length rule
-bites: the rewritten package is padded with a ZIP comment (or recompressed)
-to fit the stream exactly, and when it cannot fit, the original is kept and
+bites: the rewritten package is padded with a ZIP comment (or recompressed
+entry by entry at deflate level 9, stored entries included) to fit the
+stream exactly, and when it cannot fit, the original is kept and
 the run reports `NESTED_PACKAGE_NOT_REWRITABLE` rather than half-writing a
 container.
 

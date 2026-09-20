@@ -575,14 +575,22 @@ def _recompress_zip(data: bytes) -> Optional[bytes]:
     the whole archive at level 9 buys back the few bytes needed to fit it
     into a Compound File's fixed-length ``Package`` stream, without touching
     any entry's content, name, order or timestamp.
+
+    The level has to be passed per entry (F4): ``writestr`` with a
+    ``ZipInfo`` takes the method and the level from *that* object, not from
+    the ``ZipFile``, so the archive-wide ``compresslevel=9`` was ignored and
+    this ran at the default level 6 -- and an entry the embedder had stored
+    uncompressed stayed stored, which is the one entry with the most to
+    give back. Each entry is written deflated at level 9 instead.
     """
     try:
         with zipfile.ZipFile(_bytes_io(data)) as archive:
             entries = [(info, archive.read(info.filename)) for info in archive.infolist()]
         buffer = _bytes_io(b"")
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as out:
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as out:
             for info, payload in entries:
-                out.writestr(info, payload)
+                info.compress_type = zipfile.ZIP_DEFLATED
+                out.writestr(info, payload, compresslevel=9)
         return buffer.getvalue()
     except Exception:  # pragma: no cover - defensive
         return None
