@@ -246,13 +246,68 @@ def _is_expected_b1_difference(
     return _sans_hyperlinks(old_rels) == _sans_hyperlinks(new_rels)
 
 
-def _f1_normalized(data: bytes):
-    """A part with every embedded-object reference reduced to one shape.
+#: Parts the F1 prune actually rewrites: the story parts (the P5
+#: definition, so body/headers/footers/notes/comments/glossary) and the
+#: chart parts that carry ``c:externalData``.
+def _is_f1_part(name: str) -> bool:
+    from marcut.docx_pkg.probes.story import is_story_entry
 
-    Both sides of the F1 exception are put through this: every
-    ``w:object``/``w:control`` becomes the placeholder run the fix writes,
-    and every ``c:externalData`` goes. On the new side that is a no-op (the
-    fix already did it); on the old side it is exactly the fix.
+    lowered = name.lower()
+    return is_story_entry(name) or (
+        lowered.startswith("word/charts/") and lowered.endswith(".xml")
+    )
+
+
+def _rels_name_for(part_name: str) -> str:
+    head, _, tail = part_name.rpartition("/")
+    return f"{head}/_rels/{tail}.rels" if head else f"_rels/{tail}.rels"
+
+
+def _removed_rel_ids(source_path: Path, new_path: Path, part_name: str) -> set:
+    """Relationship ids the rewrite dropped for ``part_name``.
+
+    Read off the package rather than assumed: the ids present in the
+    input's ``.rels`` for this part and gone from the rewritten one. Those
+    -- and only those -- are the references the F1 prune is allowed to
+    have removed.
+    """
+    rels_name = _rels_name_for(part_name)
+    def _ids(path: Path) -> set:
+        with zipfile.ZipFile(path) as z:
+            if rels_name not in z.namelist():
+                return set()
+            try:
+                return set(_parse_relationships(z.read(rels_name)))
+            except Exception:
+                return set()
+    return _ids(source_path) - _ids(new_path)
+
+
+def _f1_normalized(data: bytes, rel_ids: set, *, wide: bool = False):
+    """A part with the references to *removed* embeddings reduced to one shape.
+
+    Both sides of the F1 exception are put through this: a
+    ``w:object``/``w:control`` that references one of ``rel_ids`` becomes
+    the placeholder run the fix writes, and a ``c:externalData`` that
+    references one of them goes. On the new side that is a no-op (the fix
+    already did it); on the old side it is exactly the fix.
+
+    Narrowed by the P5 review: it used to normalize *every*
+    ``w:object``/``w:control``/``c:externalData`` on both sides, which
+    erased the difference between "the fix pruned the dangling reference"
+    and "something over-pruned an embedded object that was supposed to
+    survive". Only references to relationships the rewrite actually
+    removed are normalized now, so an object whose relationship is still
+    there must match byte for byte.
+
+    ``wide`` restores the old, indiscriminate behavior, and exists for one
+    case: a part where the namespace allow-list fix and F1 both landed. The
+    old code stripped the VML inside a ``w:object`` -- which is where the
+    ``r:id`` lives -- so on that side the object no longer references
+    anything, and which relationship it once pointed at cannot be
+    recovered from its bytes. The caller still requires the part to be an
+    F1 part, the old side to carry an embedded object, and the rewrite to
+    have actually removed a relationship for that part.
     """
     from lxml import etree as _etree
 
@@ -263,11 +318,15 @@ def _f1_normalized(data: bytes):
     C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
     for tag in (f"{C}externalData",):
         for element in list(root.iter(tag)):
+            if not wide and not NEW._references_rel(element, rel_ids):
+                continue
             parent = element.getparent()
             if parent is not None:
                 parent.remove(element)
     for tag in (f"{W}object", f"{W}control"):
         for element in list(root.iter(tag)):
+            if not wide and not NEW._references_rel(element, rel_ids):
+                continue
             parent = element.getparent()
             if parent is None:
                 continue
@@ -303,7 +362,8 @@ def _has_embedded_object(data: bytes) -> bool:
 
 
 def _is_expected_f1_difference(
-    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str]
+    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str],
+    source_path: Path,
 ) -> bool:
     """The second documented exception, F1 (P4 review).
 
@@ -316,23 +376,37 @@ def _is_expected_f1_difference(
     references in the same pass, leaving the ``[REDACTED DATA OBJECT]`` run
     the object-graph hardening path already writes.
 
-    Allowed only with ``clean_ole_objects`` on, only in XML parts, and only
-    when the two sides agree once *both* are normalized the same way: any
-    difference outside the pruned objects is still a regression. The old
-    side is also required to actually carry one of those elements, so an
-    unrelated difference cannot slip through on an empty transform.
+    Allowed only with ``clean_ole_objects`` on, only in a part the prune
+    actually rewrites (a story part or a chart part), and only when the two
+    sides agree once *both* are normalized the same way: any difference
+    outside the pruned objects is still a regression. The old side is also
+    required to actually carry one of those elements, so an unrelated
+    difference cannot slip through on an empty transform.
+
+    Narrowed by the P5 review on two axes. The normalization now runs only
+    over references to relationships the rewrite genuinely removed, read
+    off the input and output ``.rels`` rather than assumed, so an object
+    whose relationship survives must match byte for byte on both sides; and
+    the exception is refused outright in a part F1 does not touch, so a
+    difference in ``word/settings.xml`` can no longer be waved through as
+    an object prune.
     """
     if not kw.get("clean_ole_objects"):
         return False
     with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
         for name in differing:
-            if not name.endswith(".xml") or name == "[Content_Types].xml":
+            if not name.endswith(".xml") or not _is_f1_part(name):
                 return False
             old_bytes = zold.read(name)
             if not _has_embedded_object(old_bytes):
                 return False
+            rel_ids = _removed_rel_ids(source_path, new_path, name)
+            if not rel_ids:
+                return False
             try:
-                if _f1_normalized(old_bytes) != _f1_normalized(znew.read(name)):
+                if _f1_normalized(old_bytes, rel_ids) != _f1_normalized(
+                    znew.read(name), rel_ids
+                ):
                     return False
             except Exception:
                 return False
@@ -351,7 +425,8 @@ def _canonical(root) -> bytes:
 
 
 def _is_expected_namespace_allowlist_difference(
-    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str]
+    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str],
+    source_path: Path,
 ) -> bool:
     """The third documented exception: the ECMA-376 allow-list fix.
 
@@ -413,8 +488,13 @@ def _is_expected_namespace_allowlist_difference(
             # normalizations rather than failing the one that ran second.
             if not kw.get("clean_ole_objects") or not _has_embedded_object(old_bytes):
                 return False
+            rel_ids = _removed_rel_ids(source_path, new_path, name)
+            if not rel_ids or not _is_f1_part(name):
+                return False
             try:
-                if _f1_normalized(old_bytes) != _f1_normalized(new_bytes):
+                if _f1_normalized(old_bytes, rel_ids, wide=True) != _f1_normalized(
+                    new_bytes, rel_ids, wide=True
+                ):
                     return False
             except Exception:
                 return False
@@ -796,11 +876,11 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
         if rest:
             explained = [
                 n for n in rest
-                if _is_expected_namespace_allowlist_difference(kw, a, b, [n])
+                if _is_expected_namespace_allowlist_difference(kw, a, b, [n], src)
             ]
             rest = [n for n in rest if n not in explained]
         if _media_differences_explained(kw, media, a, b) and (
-            not rest or _is_expected_f1_difference(kw, a, b, rest)
+            not rest or _is_expected_f1_difference(kw, a, b, rest, src)
         ):
             return
     raise AssertionError(
@@ -1045,7 +1125,7 @@ class TestNamespaceAllowlistException:
     to land in the same part.
     """
 
-    def _run(self, tmp_path: Path) -> Tuple[Dict[str, bool], Path, Path, List[str]]:
+    def _run(self, tmp_path: Path) -> Tuple[Dict[str, bool], Path, Path, List[str], Path]:
         source = tmp_path / "ks.docx"
         fx.build_kitchen_sink_docx(str(source))
         kw = {f: False for f in FIELDS}
@@ -1056,12 +1136,12 @@ class TestNamespaceAllowlistException:
         old_by_name = {row[0]: row for row in _zip_identity(a)}
         new_by_name = {row[0]: row for row in _zip_identity(b)}
         differing = sorted(n for n in old_by_name if old_by_name[n] != new_by_name.get(n))
-        return kw, a, b, differing
+        return kw, a, b, differing, source
 
     def test_the_fix_really_changes_bytes_and_is_explained(self, tmp_path):
-        kw, a, b, differing = self._run(tmp_path)
+        kw, a, b, differing, source = self._run(tmp_path)
         assert differing, "the allow-list fix must actually change this fixture"
-        assert _is_expected_namespace_allowlist_difference(kw, a, b, differing)
+        assert _is_expected_namespace_allowlist_difference(kw, a, b, differing, source)
 
     def test_an_unrelated_loss_in_the_same_part_is_not_explained(self, tmp_path):
         """Delete a ``w:`` element from the new side: that is outside the
@@ -1072,7 +1152,7 @@ class TestNamespaceAllowlistException:
         from marcut.docx_pkg.xml_utils import _safe_fromstring
 
         W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-        kw, a, b, differing = self._run(tmp_path)
+        kw, a, b, differing, source = self._run(tmp_path)
         tampered_name = None
         for name in differing:
             with zipfile.ZipFile(b) as z:
@@ -1095,11 +1175,99 @@ class TestNamespaceAllowlistException:
             break
         assert tampered_name is not None, "the fixture must carry a w: element to remove"
         assert not _is_expected_namespace_allowlist_difference(
-            kw, a, tampered, [tampered_name]
+            kw, a, tampered, [tampered_name], source
         ), "an unrelated loss in the same part must not be waved through"
 
     def test_it_never_applies_when_neither_setting_is_on(self, tmp_path):
-        kw, a, b, differing = self._run(tmp_path)
+        kw, a, b, differing, source = self._run(tmp_path)
         off = dict(kw)
         off["clean_nonstandard_xml"] = False
-        assert not _is_expected_namespace_allowlist_difference(off, a, b, differing)
+        assert not _is_expected_namespace_allowlist_difference(off, a, b, differing, source)
+
+
+class TestF1NormalizationIsNarrow:
+    """The F1 normalizer must not erase an over-prune.
+
+    It used to reduce *every* ``w:object``/``w:control``/``c:externalData``
+    on both sides to the same placeholder, so "the fix pruned the dangling
+    reference" and "something deleted an embedded object that was supposed
+    to survive" normalized to the same bytes and the gate waved both
+    through. It now only normalizes references to relationships the rewrite
+    actually removed.
+    """
+
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    O = "urn:schemas-microsoft-com:office:office"  # noqa: E741
+
+    def _document(self, objects: Tuple[str, ...]) -> bytes:
+        body = "".join(
+            f'<w:r><w:object><o:OLEObject r:id="{rid}" ProgID="Excel.Sheet"/>'
+            f"</w:object></w:r>"
+            for rid in objects
+        )
+        return (
+            f'<?xml version="1.0"?><w:document xmlns:w="{self.W}" '
+            f'xmlns:r="{self.R}" xmlns:o="{self.O}">'
+            f"<w:body><w:p>{body}</w:p></w:body></w:document>"
+        ).encode("utf-8")
+
+    def _pruned(self, surviving: Tuple[str, ...], placeholders: int = 1) -> bytes:
+        """What the fix writes: the removed object becomes a placeholder
+        run, the surviving one is untouched."""
+        kept = "".join(
+            f'<w:r><w:object><o:OLEObject r:id="{rid}" ProgID="Excel.Sheet"/>'
+            f"</w:object></w:r>"
+            for rid in surviving
+        )
+        placeholder = (
+            f'<w:r><w:t xml:space="preserve">{NEW.PLACEHOLDER_OBJECT_TEXT}</w:t></w:r>'
+        ) * placeholders
+        return (
+            f'<?xml version="1.0"?><w:document xmlns:w="{self.W}" '
+            f'xmlns:r="{self.R}" xmlns:o="{self.O}">'
+            f"<w:body><w:p>{placeholder}{kept}</w:p></w:body></w:document>"
+        ).encode("utf-8")
+
+    def test_the_real_prune_still_normalizes_to_the_same_shape(self):
+        old_side = self._document(("rIdGone", "rIdKept"))
+        new_side = self._pruned(("rIdKept",))
+        assert _f1_normalized(old_side, {"rIdGone"}) == _f1_normalized(
+            new_side, {"rIdGone"}
+        )
+
+    def test_an_over_prune_of_a_surviving_object_is_not_normalized_away(self):
+        """The new side also deleted the object whose relationship is still
+        there. The narrowed normalizer must keep the two sides apart."""
+        old_side = self._document(("rIdGone", "rIdKept"))
+        over_pruned = self._pruned((), placeholders=2)
+        assert _f1_normalized(old_side, {"rIdGone"}) != _f1_normalized(
+            over_pruned, {"rIdGone"}
+        )
+        # ... and the old, wide normalization is exactly what hid it.
+        assert _f1_normalized(old_side, {"rIdGone"}, wide=True) == _f1_normalized(
+            over_pruned, {"rIdGone"}, wide=True
+        )
+
+    def test_the_exception_is_refused_in_a_part_f1_never_touches(self):
+        assert _is_f1_part("word/document.xml")
+        assert _is_f1_part("word/header2.xml")
+        assert _is_f1_part("word/glossary/document.xml")
+        assert _is_f1_part("word/charts/chart1.xml")
+        assert not _is_f1_part("word/settings.xml")
+        assert not _is_f1_part("word/styles.xml")
+        assert not _is_f1_part("customXml/itemProps1.xml")
+
+    def test_removed_rel_ids_reads_the_package(self, tmp_path):
+        source = tmp_path / "src.docx"
+        fx.build_kitchen_sink_docx(str(source))
+        kw = {f: False for f in FIELDS}
+        kw.update({name: False for name in POST_P1_SETTINGS})
+        kw["clean_ole_objects"] = True
+        _a, b, old_error, new_error = _run_both(source, tmp_path, kw)
+        assert old_error is None and new_error is None
+        removed = _removed_rel_ids(source, b, "word/document.xml")
+        assert "rIdOle" in removed, "the embedded object's relationship must be gone"
+        with zipfile.ZipFile(source) as z:
+            before = set(_parse_relationships(z.read("word/_rels/document.xml.rels")))
+        assert before - removed, "unrelated relationships must survive"
