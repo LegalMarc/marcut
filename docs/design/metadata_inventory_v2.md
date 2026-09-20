@@ -2168,6 +2168,12 @@ slice, each with its own commit and behavior test
   F11's shared pass landed, and `comments.MAX_COMMENT_SCAN_BYTES` was a
   third copy of the same 4 MiB number. `plan_scan.MAX_PLAN_SCAN_BYTES` is
   the single bound now, and the comments scan reads it.
+- **Q6 the comment-id scan joins the one plan pass.**
+  `CommentMarkersProbe.plan` parsed `word/comments.xml` itself, a part the
+  shared pass had already read for bookmark and style references. The walk
+  moved into `plan_scan` (`collect_surviving_comment_ids`) and the probe
+  reads the result, so there is no second reader to disagree with the
+  first. The parse counter covers the comments part now.
 
 ## Verification
 

@@ -83,6 +83,20 @@ def comment_scope(name: str) -> str:
     return "word/glossary" if name.lower().startswith("word/glossary/") else "word"
 
 
+def collect_surviving_comment_ids(root) -> List[str]:
+    """Every ``w:id`` a comments part still defines.
+
+    Called from the shared plan pass (``probes/plan_scan.py``), which owns
+    the read and the size bound; this is only the element walk.
+    """
+    return [
+        value
+        for comment in root.iter(_COMMENT)
+        for value in (comment.get(_W_ID),)
+        if value is not None
+    ]
+
+
 def _any_comment_removal(settings) -> bool:
     return bool(
         settings.clean_review_comments_visible or settings.clean_review_comments_hidden
@@ -345,35 +359,23 @@ class CommentMarkersProbe:
         return []
 
     def plan(self, zin, items, settings):
-        """Resolve which comment ids survive, from the comments parts alone."""
-        from ..zip_postprocess import part_is_removed_by_settings
-        from ..xml_utils import _safe_fromstring
-        from . import plan_scan
+        """Read which comment ids survive off the shared plan pass (Q6).
+
+        The ids come from ``word/comments.xml`` and the glossary's, both
+        of which the shared pass already reads for bookmark and style
+        references -- so this probe's own pass over them was a second
+        parse of a part the plan phase had already parsed.
+        """
         from .base import RemovalPlan
+        from .plan_scan import plan_scan as shared_scan
 
         plan = RemovalPlan()
         if not _any_comment_removal(settings):
             return plan
-        for item in items:
-            if not _is_comments_part(item.filename):
-                continue
-            if part_is_removed_by_settings(item.filename, settings):
-                continue
-            if item.file_size > plan_scan.MAX_PLAN_SCAN_BYTES:
-                plan.comment_scan_complete = False
-                continue
-            try:
-                root = _safe_fromstring(zin.read(item.filename))
-            except Exception:
-                plan.comment_scan_complete = False
-                continue
-            scope = plan.surviving_comment_ids.setdefault(
-                comment_scope(item.filename), set()
-            )
-            for comment in root.iter(_COMMENT):
-                value = comment.get(_W_ID)
-                if value is not None:
-                    scope.add(value)
+        scan = shared_scan(zin, items, settings)
+        for scope, ids in scan.surviving_comment_ids.items():
+            plan.surviving_comment_ids.setdefault(scope, set()).update(ids)
+        plan.comment_scan_complete = scan.comment_scan_complete
         return plan
 
     def apply(self, editor, settings, plan, ctx) -> bool:
@@ -417,6 +419,7 @@ def build_probes() -> List[Any]:
 
 __all__ = [
     "COMMENTS_EXTENSIBLE_PART",
+    "collect_surviving_comment_ids",
     "comment_scope",
     "CommentMarkersProbe",
     "CommentsExtensibleProbe",

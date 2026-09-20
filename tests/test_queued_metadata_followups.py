@@ -249,3 +249,62 @@ class TestOnePlanScanBound:
             clean_review_comments_hidden=True,
         )
         assert _marker_ids(parts["word/document.xml"]) == [b"1", b"2"]
+
+
+# -- Q6: the comments scan is part of the one plan pass ---------------------
+
+
+class TestCommentScanJoinsThePlanPass:
+    def test_the_comments_part_is_parsed_once_in_the_plan_phase(
+        self, two_scope_comments_docx: Path, monkeypatch
+    ):
+        """``CommentMarkersProbe.plan`` used to make its own pass over the
+        comments parts, which the shared plan pass had already read for
+        bookmark and style references."""
+        from marcut.docx_pkg.probes import plan_scan as plan_scan_module
+
+        parsed: list = []
+        real = plan_scan_module._safe_fromstring
+
+        def counting(data, *args, **kwargs):
+            parsed.append(len(data))
+            return real(data, *args, **kwargs)
+
+        with zipfile.ZipFile(two_scope_comments_docx) as zin:
+            scannable = {
+                item.filename: len(zin.read(item.filename))
+                for item in zin.infolist()
+                if item.filename.startswith("word/")
+                and item.filename.endswith(".xml")
+                and not item.filename.startswith("word/_rels/")
+            }
+        assert "word/comments.xml" in scannable
+
+        monkeypatch.setattr(plan_scan_module, "_safe_fromstring", counting)
+        # Hidden-only, so the comments parts survive and are scanned rather
+        # than skipped as removed.
+        _scrub(
+            two_scope_comments_docx,
+            clean_review_comments_hidden=True,
+            clean_bookmarks_auto=True,
+            clean_style_fingerprint=True,
+            clean_font_fingerprint=True,
+        )
+
+        assert len(parsed) == len(scannable), (
+            f"{len(parsed)} plan-phase parses for {len(scannable)} scannable "
+            f"parts: {sorted(scannable.items())} vs {parsed}"
+        )
+        assert parsed.count(scannable["word/comments.xml"]) == 1
+
+    def test_the_probe_reads_the_shared_scan_rather_than_the_zip(self):
+        """No second reader: the probe's plan takes the ids off the shared
+        result, so there is nowhere for the two to disagree."""
+        import inspect as _inspect
+
+        from marcut.docx_pkg.probes.comments import CommentMarkersProbe
+
+        source = _inspect.getsource(CommentMarkersProbe.plan)
+        assert "plan_scan" in source
+        assert "_safe_fromstring" not in source
+        assert "zin.read" not in source
