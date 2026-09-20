@@ -747,6 +747,97 @@ class TestOriginalFilenames:
         assert docpr.get("name").startswith("Screenshot")
 
 
+LINKED_IMAGE_TARGET = "https://cdn.example/matters/acme/logo.png"
+
+LINKED_IMAGE_BODY = (
+    "<w:p><w:r><w:drawing><wp:inline>"
+    '<wp:docPr id="1" name="logo.png"/>'
+    "<a:graphic><a:graphicData>"
+    '<pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="logo.png"/></pic:nvPicPr>'
+    '<pic:blipFill><a:blip r:link="rIdExternalImage"/></pic:blipFill></pic:pic>'
+    "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    # The same relationship, referenced a second way: VML keeps its link in
+    # @r:id, which the blip pass never touches.
+    '<w:p><w:r><w:pict><v:shape><v:imagedata r:id="rIdExternalImage"/>'
+    "</v:shape></w:pict></w:r></w:p>"
+)
+
+
+def _with_external_image_rel(path: str) -> None:
+    """Add the External image relationship the body above points at."""
+    rels = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    relationship = etree.SubElement(rels, f"{{{rel_ns}}}Relationship")
+    relationship.set("Id", "rIdExternalImage")
+    relationship.set(
+        "Type",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+    )
+    relationship.set("Target", LINKED_IMAGE_TARGET)
+    relationship.set("TargetMode", "External")
+    updated = etree.tostring(rels, encoding="UTF-8", xml_declaration=True)
+    with zipfile.ZipFile(path) as zin:
+        entries = {i.filename: zin.read(i.filename) for i in zin.infolist()}
+    entries["word/_rels/document.xml.rels"] = updated
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+
+
+@pytest.fixture()
+def linked_image_docx(tmp_path) -> str:
+    path = build_docx(str(tmp_path / "linked_image.docx"), LINKED_IMAGE_BODY)
+    _with_external_image_rel(path)
+    return path
+
+
+def _relationship_ids(path: str) -> set:
+    rels = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
+    return {rel.get("Id") for rel in rels}
+
+
+class TestExternallyLinkedImages:
+    """Dropping ``a:blip @r:link`` left the relationship -- and therefore
+    the address -- in the package."""
+
+    def test_the_fixture_really_carries_the_address(self, linked_image_docx):
+        assert "rIdExternalImage" in _relationship_ids(linked_image_docx)
+        assert LINKED_IMAGE_TARGET.encode() in entry(
+            linked_image_docx, "word/_rels/document.xml.rels"
+        )
+
+    @pytest.mark.parametrize("preset_overrides", [
+        {"clean_original_filenames": True},
+        # The same under the maximum preset's neighbours, which also prune
+        # unknown relationships and orphaned parts.
+        {
+            "clean_original_filenames": True,
+            "clean_unknown_relationships": True,
+            "clean_orphaned_parts": True,
+        },
+    ])
+    def test_setting_on_removes_the_relationship_and_the_address(
+        self, linked_image_docx, preset_overrides
+    ):
+        scrub(linked_image_docx, **preset_overrides)
+        assert "rIdExternalImage" not in _relationship_ids(linked_image_docx)
+        with zipfile.ZipFile(linked_image_docx) as zf:
+            for name in zf.namelist():
+                assert b"cdn.example" not in zf.read(name), name
+
+    def test_no_dangling_reference_survives(self, linked_image_docx):
+        scrub(linked_image_docx, clean_original_filenames=True)
+        root = document_root(linked_image_docx)
+        assert next(root.iter(f"{{{A_NS}}}blip")).get(f"{{{R}}}link") is None
+        imagedata = next(root.iter(f"{{{V_NS}}}imagedata"))
+        assert imagedata.get(f"{{{R}}}id") is None
+        assert not validate_package(linked_image_docx).errors
+
+    def test_setting_off_preserves_the_relationship(self, linked_image_docx):
+        scrub(linked_image_docx, clean_original_filenames=False)
+        assert "rIdExternalImage" in _relationship_ids(linked_image_docx)
+
+
 PASTE_BODY = (
     # Word writes the wrapper's own property child; a real smart tag is
     # never the bare element this fixture used to carry.

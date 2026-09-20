@@ -206,6 +206,13 @@ class RemovalPlan:
     #: embedding whose reference survives is a dangling ``r:id``, which
     #: ``validate_package`` fails the run on (``R_REF_DANGLING``).
     removed_object_refs: Dict[str, set] = field(default_factory=dict)
+    #: ``{rels part -> relationship ids}`` a probe decided to delete
+    #: outright, resolved in the plan phase because the ``.rels`` entry may
+    #: be written to the output before the story part that referenced it is
+    #: ever streamed. ``story.original_filenames`` uses it for the External
+    #: image relationship behind an ``a:blip @r:link``: dropping the
+    #: attribute alone kept the address in the package.
+    removed_relationship_ids: Dict[str, set] = field(default_factory=dict)
     #: Bookmark names some field, hyperlink or ``REF``/``PAGEREF``
     #: instruction in *any* story part still points at (P5). Resolved once
     #: in the plan phase because the stream phase sees one entry at a time

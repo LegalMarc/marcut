@@ -17,6 +17,7 @@ from ..fields import (
     set_instruction,
     strip_hyperlink_target,
 )
+from ..opc.names import rels_path_for
 from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
 from ..xml_utils import _safe_fromstring
 from ._util import NS, local_name, story_roots, xml_parts
@@ -1344,6 +1345,46 @@ def _original_filenames_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     return findings
 
 
+def _external_image_rel_ids(zin, items) -> Dict[str, set]:
+    """``{rels part -> relationship ids}`` for every External image a story
+    part points at. Resolved from the ``.rels`` parts alone, which is what
+    the plan phase is allowed to read."""
+    from ..opc.names import rels_source_part
+    from ..opc.reltypes import relationship_name
+
+    found: Dict[str, set] = {}
+    for item in items:
+        name = item.filename
+        if not name.endswith(".rels") or not is_story_entry(rels_source_part(name)):
+            continue
+        try:
+            root = _safe_fromstring(zin.read(name))
+        except Exception:
+            continue
+        for rel in list(root):
+            if relationship_name(rel.get("Type") or "") != "image":
+                continue
+            if (rel.get("TargetMode") or "") != "External":
+                continue
+            rel_id = rel.get("Id") or ""
+            if rel_id:
+                found.setdefault(name, set()).add(rel_id)
+    return found
+
+
+def _strip_references_to(root, rel_ids) -> int:
+    """Delete every ``r:``-namespace attribute naming one of ``rel_ids``."""
+    removed = 0
+    for element in root.iter():
+        if not isinstance(element.tag, str):
+            continue
+        for attribute in list(element.attrib):
+            if attribute.startswith(f"{{{_R_NS}}}") and element.get(attribute) in rel_ids:
+                del element.attrib[attribute]
+                removed += 1
+    return removed
+
+
 class OriginalFilenamesProbe:
     """What a picture was called before it was a picture.
 
@@ -1378,8 +1419,23 @@ class OriginalFilenamesProbe:
     def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
         return _original_filenames_inspect(pkg, ctx)
 
+    def plan(self, zin, items, settings) -> RemovalPlan:
+        """Mark every External image relationship a story part owns.
+
+        Dropping ``a:blip @r:link`` in the stream phase is not enough: the
+        relationship it named still carries the address, so the scrubbed
+        package still says where the picture lives. The relationship has
+        to go with it, and it has to be decided here -- a ``.rels`` entry
+        is routinely written to the output before the story part that
+        referenced it is streamed.
+        """
+        plan = RemovalPlan()
+        if not settings.clean_original_filenames:
+            return plan
+        plan.removed_relationship_ids.update(_external_image_rel_ids(zin, items))
+        return plan
+
     def apply(self, editor, settings, plan, ctx) -> bool:
-        del plan
         if not settings.clean_original_filenames or not is_story_entry(editor.name):
             return False
         root = editor.parse()
@@ -1397,6 +1453,14 @@ class OriginalFilenamesProbe:
                 # Marcut cannot sanitize without keeping the address.
                 del element.attrib[attribute]
             changed += 1
+        # Any other reference to a relationship the plan deleted -- a VML
+        # v:imagedata @r:href or @r:id, say -- goes too, or the output has
+        # a dangling r:id and validate_package fails it (R_REF_DANGLING).
+        dropped = getattr(plan, "removed_relationship_ids", {}).get(
+            rels_path_for(editor.name), set()
+        )
+        if dropped:
+            changed += _strip_references_to(root, dropped)
         if not changed:
             return False
         editor.data = _serialize(root)

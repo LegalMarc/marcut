@@ -229,9 +229,11 @@ def _scrub_rels(
     rels_path: str,
     settings: MetadataCleaningSettings,
     removed_parts: Iterable[str],
+    removed_rel_ids: Iterable[str] = (),
 ) -> Tuple[bytes, bool]:
     root = _safe_fromstring(xml_bytes)
     changed = False
+    dropped_ids = frozenset(removed_rel_ids)
     if rels_path == "_rels/.rels":
         core_type = "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"
         legacy_core_type = "http://schemas.openxmlformats.org/officedocument/2006/relationships/metadata/core-properties"
@@ -259,7 +261,7 @@ def _scrub_rels(
         target_mode = rel.get("TargetMode") or ""
         resolved = _resolve_target(rels_path, target)
 
-        if resolved in removed_parts:
+        if resolved in removed_parts or (rel.get("Id") or "") in dropped_ids:
             root.remove(rel)
             changed = True
             continue
@@ -578,7 +580,10 @@ def _transform_entry(
     any_change = False
 
     if name.endswith(".rels"):
-        updated, changed = _scrub_rels(data, name, settings, plan.removed_parts)
+        updated, changed = _scrub_rels(
+            data, name, settings, plan.removed_parts,
+            plan.removed_relationship_ids.get(name, ()),
+        )
         return (updated if changed else data), changed
 
     if name == "[Content_Types].xml":
@@ -960,6 +965,8 @@ def rewrite_docx_zip(
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
                 for part_name, rel_ids in produced.removed_object_refs.items():
                     plan.removed_object_refs.setdefault(part_name, set()).update(rel_ids)
+                for rels_name, rel_ids in produced.removed_relationship_ids.items():
+                    plan.removed_relationship_ids.setdefault(rels_name, set()).update(rel_ids)
         if plan is None:
             from .probes.base import RemovalPlan
 
