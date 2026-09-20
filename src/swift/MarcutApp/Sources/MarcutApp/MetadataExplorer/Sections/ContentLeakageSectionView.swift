@@ -32,7 +32,9 @@ struct ContentLeakageSectionView: View {
                     message: viewModel.criteria.query.isEmpty
                         ? "This section lists document text the redaction pass does not reach: SmartArt and "
                             + "diagram text, chart data caches, embedded altChunk documents and text inside "
-                            + "nested packages. An empty list means this document carries none of them."
+                            + "nested packages. An empty list means none were found in the parts that could "
+                            + "be read -- a part too large or unreadable to scan is reported under Warnings "
+                            + "instead."
                         : "No content-leakage entry matches the current search."
                 )
             } else {
