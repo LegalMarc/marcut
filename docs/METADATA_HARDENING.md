@@ -179,7 +179,7 @@ some are on in that preset.
 | `settings.rsids` | w:settings/w:rsids | correlation_ids | high | `clean_rsids` | ON | ON | off | `zip_stream` | `word/settings.xml` |
 | `story.alt_chunks` | Imported content parts (w:altChunk / afchunk.mht) and subdocuments | content_leakage | high | `clean_alt_chunks` | ON | off | off | `zip_stream` | `word/document.xml`, `word/afchunk*.mht` |
 | `story.alt_text` | Drawing alt text and names | content_leakage | medium | `clean_alt_text` | ON | ON | off | `zip_stream` | `word/document.xml` |
-| `story.alternate_content` | mc:AlternateContent blocks | container | low | `clean_alternate_content` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.alternate_content` | mc:AlternateContent blocks (resolved to Fallback, else to Choice) | container | low | `clean_alternate_content` | ON | off | off | `object_graph` | `word/document.xml` |
 | `story.bookmarks_auto` | Word's automatic bookmarks (_GoBack, _Hlk*, unreferenced _Toc*) | correlation_ids | low | `clean_bookmarks_auto` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
 | `story.bookmarks_user` | User-named bookmarks | correlation_ids | info | -- | -- | -- | -- | `report_only` | `word/document.xml` |
 | `story.data_bindings` | Content-control data bindings | correlation_ids | medium | `clean_data_bindings` | ON | ON | off | `object_graph` | `word/document.xml` |

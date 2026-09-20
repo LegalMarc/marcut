@@ -258,11 +258,18 @@ class TestPolicy:
         assert ns_policy.classify_namespace(V) == ns_policy.OOXML
         # Microsoft-hosted, but the whole body of a part: content.
         assert ns_policy.classify_namespace(DSP) == ns_policy.OOXML
+        # Microsoft-hosted, and the only copy of a text box's text whenever
+        # the ``mc:AlternateContent`` around it has no VML fallback: content.
+        for content in (
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
+        ):
+            assert ns_policy.classify_namespace(content) == ns_policy.OOXML
         # Microsoft-hosted decorations of an ECMA part: extensions.
         for extension in (
             "http://schemas.microsoft.com/office/drawing/2010/main",
             "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
-            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
         ):
             assert ns_policy.classify_namespace(extension) == ns_policy.MS_EXTENSION
         assert ns_policy.classify_namespace(

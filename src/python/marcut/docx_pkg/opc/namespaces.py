@@ -144,7 +144,7 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
 #: Microsoft namespaces that are *document content*, not an extension
 #: decoration of it. A ``schemas.microsoft.com`` host says who published a
 #: vocabulary, not whether removing it destroys the document -- and these
-#: three are the whole markup of a part, not an annotation inside one:
+#: are the whole markup of a part, not an annotation inside one:
 #:
 #: * ``cx:`` (chartex) is the entire body of a modern chart part
 #:   (``word/charts/chartEx*.xml``: waterfall, funnel, treemap, box-and-
@@ -155,6 +155,16 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
 #:   output (P6, same failure family as the P5 allow-list bug).
 #: * ``cs:`` (chartStyle) and ``c16``-era chart colour parts
 #:   (``word/charts/style*.xml``, ``colors*.xml``) are likewise whole parts.
+#: * ``wps:``/``wpg:``/``wpc:`` (``.../word/2010/wordprocessingShape``,
+#:   ``...Group``, ``...Canvas``) are the body of a DrawingML text box,
+#:   shape group and drawing canvas: ``wps:txbx`` holds the ``w:p`` runs a
+#:   reader sees. The earlier justification for calling them extensions was
+#:   that an ``mc:Fallback`` always carries the same text as Part 4 VML, so
+#:   ``clean_alternate_content`` would promote it. ``mc:Fallback`` is
+#:   optional in ECMA-376 Part 3, and a ``mc:Choice``-only block (emitted by
+#:   several non-Word producers) has no VML copy at all -- so the real
+#:   condition is "content, unless some other branch happens to duplicate
+#:   it", and the bucket follows the content.
 #: * ``dsp:`` (``.../drawing/2008/diagram``) is the entire body of
 #:   ``word/diagrams/drawing*.xml``, Word's cached rendering of a SmartArt
 #:   graphic -- the copy the reader actually sees. Classifying it as an
@@ -163,9 +173,10 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
 #:   the ``maximum`` preset), so a scrub deleted the visible SmartArt from
 #:   shipped output. Same defect family as ``cx:`` above.
 #:
-#: The test that decides the bucket is *whole part*, not *drawing*: a
-#: vocabulary whose elements are the body of a part is content, one whose
-#: elements decorate a part written in an ECMA vocabulary is an extension.
+#: The test that decides the bucket is *carries content*, not *drawing*: a
+#: vocabulary whose elements are the body of a part, or the only copy of
+#: text or a picture the reader sees, is content; one whose elements
+#: decorate markup written in an ECMA vocabulary is an extension.
 #: The other Microsoft drawing namespaces were re-checked against it and
 #: stay extensions:
 #:
@@ -176,11 +187,6 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
 #: * ``asvg`` (``.../drawing/2016/SVG/main``) is an ``a:ext`` beside the
 #:   raster ``a:blip`` Word always writes for an SVG picture; the picture
 #:   still renders from that blip.
-#: * ``wps``/``wpg``/``wpc`` (``.../word/2010/wordprocessing*``) carry
-#:   text-box and canvas content, but only ever inside
-#:   ``mc:AlternateContent``, whose ``mc:Fallback`` holds the same text as
-#:   Part 4 VML -- which is OOXML here and is what ``clean_alternate_content``
-#:   promotes. The visible text survives either way.
 #: * ``c14``/``c15``/``c16`` chart extensions annotate a ``c:chartSpace``
 #:   part whose body is ECMA, unlike ``cx:``/``cs:``, which *are* the body.
 #:
@@ -191,6 +197,9 @@ MS_CONTENT_PREFIXES = (
     "http://schemas.microsoft.com/office/drawing/2012/chartStyle",
     "http://schemas.microsoft.com/office/drawing/2011/diagram",
     "http://schemas.microsoft.com/office/drawing/2008/diagram",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+    "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas",
 )
 
 #: Microsoft's post-ECMA extension namespaces. Matched by prefix because

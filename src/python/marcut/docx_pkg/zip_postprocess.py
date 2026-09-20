@@ -110,17 +110,44 @@ def _strip_form_defaults(root: etree._Element) -> bool:
     return changed
 
 
-def _strip_alternate_content(root: etree._Element) -> bool:
+def _strip_alternate_content(
+    root: etree._Element,
+    *,
+    part_name: str = "",
+    ctx: Any = None,
+) -> bool:
+    """Resolve every ``mc:AlternateContent`` to one branch, in place.
+
+    ``mc:Fallback`` is optional in ECMA-376 Part 3: a producer may emit a
+    ``mc:Choice`` alone, and several non-Word producers do. Deleting the
+    whole container in that case threw away the only copy of the branch's
+    content -- a text box's visible text, most often -- so the ``Choice``
+    is promoted instead, and the caller is told via
+    ``ALTERNATE_CONTENT_NO_FALLBACK`` that the output kept markup guarded
+    by a ``Requires`` a reader may not implement.
+    """
     changed = False
     ns = {"mc": "http://schemas.openxmlformats.org/markup-compatibility/2006"}
     for ac in list(root.findall(".//mc:AlternateContent", namespaces=ns)):
         parent = ac.getparent()
         if parent is None:
             continue
-        fallback = ac.find("mc:Fallback", namespaces=ns)
-        if fallback is not None:
+        branch = ac.find("mc:Fallback", namespaces=ns)
+        if branch is None:
+            branch = ac.find("mc:Choice", namespaces=ns)
+            if branch is not None and ctx is not None:
+                ctx.warn(
+                    "ALTERNATE_CONTENT_NO_FALLBACK",
+                    (
+                        "An alternate-content block had no fallback branch, so its "
+                        "primary choice was kept in place rather than discarded."
+                    ),
+                    f"{part_name}: mc:Choice Requires="
+                    f"{branch.get('Requires', '') or '(unset)'}",
+                )
+        if branch is not None:
             insert_index = parent.index(ac)
-            for child in list(fallback):
+            for child in list(branch):
                 parent.insert(insert_index, child)
                 insert_index += 1
         parent.remove(ac)
@@ -714,7 +741,7 @@ def _transform_entry(
             root = _safe_fromstring(data)
             changed = False
             if settings.clean_alternate_content:
-                changed = _strip_alternate_content(root) or changed
+                changed = _strip_alternate_content(root, part_name=name, ctx=ctx) or changed
             if settings.clean_nonstandard_xml or settings.clean_microsoft_extension_xml:
                 changed = _strip_nonstandard_elements(
                     root,
