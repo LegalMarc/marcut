@@ -1127,12 +1127,12 @@ ALT_CHUNK_BODY = (
 )
 
 
-def _with_alt_chunk_rels(path: str) -> None:
+def _with_alt_chunk_rels(path: str, chunk_target: str = "afchunk.mht") -> None:
     root = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
     for rel_id, rel_type, target, mode in (
         ("rIdChunk",
          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk",
-         "afchunk.mht", None),
+         chunk_target, None),
         ("rIdSubDoc",
          "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument",
          "file:///Volumes/matters/sub.docx", "External"),
@@ -1145,7 +1145,7 @@ def _with_alt_chunk_rels(path: str) -> None:
 
     types = _safe_fromstring(entry(path, "[Content_Types].xml"))
     etree.SubElement(types, f"{{{CT_NS}}}Override", {
-        "PartName": "/word/afchunk.mht", "ContentType": "message/rfc822",
+        "PartName": f"/word/{chunk_target}", "ContentType": "message/rfc822",
     })
     content_types = etree.tostring(types, encoding="UTF-8", xml_declaration=True)
 
@@ -1215,6 +1215,43 @@ class TestAltChunks:
     def test_output_package_stays_valid(self, alt_chunk_docx):
         scrub(alt_chunk_docx, clean_alt_chunks=True)
         assert not validate_package(alt_chunk_docx).errors
+
+
+@pytest.fixture()
+def renamed_chunk_docx(tmp_path) -> str:
+    """The same altChunk under a name that says nothing about what it is."""
+    path = build_docx(
+        str(tmp_path / "renamed_chunk.docx"),
+        '<w:altChunk r:id="rIdChunk"/>',
+        extra_entries={"word/report_extract.htm": AFCHUNK},
+    )
+    _with_alt_chunk_rels(path, chunk_target="report_extract.htm")
+    return path
+
+
+class TestAltChunkPartResolution:
+    """The part is found through its aFChunk relationship, not its name.
+
+    Matching "afchunk" in the part name was a guess about what Word
+    happened to call the file: a chunk named anything else was reported
+    as nothing and warned about as nothing, which is the one case the
+    warning exists for."""
+
+    def test_the_part_is_reported_with_its_leak(self, renamed_chunk_docx):
+        from marcut.docx_pkg.probes.story import AltChunksProbe
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        findings, ctx = inspect_with(AltChunksProbe(), renamed_chunk_docx, settings)
+        assert "word/report_extract.htm" in {f.locator_value for f in findings}
+        leaks = [leak for f in findings for leak in f.leak_values]
+        assert leaks and leaks[0][0] == "alt_chunk"
+        assert "jane.partner@example.com" in leaks[0][1]
+        assert any(w["code"] == "ALTCHUNK_NOT_SCANNED" for w in ctx.warnings)
+
+    def test_setting_on_still_removes_it(self, renamed_chunk_docx):
+        scrub(renamed_chunk_docx, clean_alt_chunks=True)
+        with zipfile.ZipFile(renamed_chunk_docx) as zf:
+            assert "word/report_extract.htm" not in zf.namelist()
 
 
 class TestSmartArtText:

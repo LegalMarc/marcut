@@ -19,7 +19,7 @@ from ..fields import (
     strip_hyperlink_target,
     switch_takes_argument,
 )
-from ..opc.names import rels_path_for
+from ..opc.names import part_key, rels_path_for
 from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
 from ..xml_utils import _safe_fromstring
 from ._util import NS, local_name, story_roots, xml_parts
@@ -1821,12 +1821,32 @@ def _alt_chunk_targets(zin, items) -> Dict[str, str]:
     return targets
 
 
+def _alt_chunk_parts(pkg) -> List[Any]:
+    """Every part an ``aFChunk`` relationship points at.
+
+    Matching ``"afchunk"`` in the part name was a guess about what Word
+    happens to call the file. A chunk Word imported from ``report.htm``,
+    or one a generator named anything else, was then never reported and
+    never warned about -- the exact content the redaction cannot scan.
+    The relationship type is what actually makes a part an altChunk, and
+    it is what ``plan()`` already resolves.
+    """
+    from ..opc.reltypes import relationship_name
+
+    names = {
+        rel.resolved for rel in pkg.rels
+        if relationship_name(rel.reltype) == ALT_CHUNK_REL_NAME
+        and not rel.is_external and rel.resolved
+    }
+    return [
+        part for part in sorted(pkg.parts.values(), key=lambda p: p.name)
+        if part.name in names or part_key(part.name) in names
+    ]
+
+
 def _alt_chunks_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     findings: List[ProbeFinding] = []
-    chunk_parts = [
-        part for part in sorted(pkg.parts.values(), key=lambda p: p.name)
-        if "afchunk" in part.name.lower()
-    ]
+    chunk_parts = _alt_chunk_parts(pkg)
     for part, root in story_roots(pkg):
         references = [
             element.get(_R_ID) or "(no r:id)" for element in root.iter(_ALT_CHUNK)
