@@ -211,3 +211,213 @@ class TestBookmarks:
         scrub(bookmarks_docx, clean_bookmarks_auto=True)
         result = validate_package(bookmarks_docx)
         assert not result.errors, result.as_inventory_dict()
+
+
+# -- field codes ----------------------------------------------------------
+
+def _complex_field(instruction_runs, cache: str = "", separate: bool = True) -> str:
+    runs = ['<w:r><w:fldChar w:fldCharType="begin"/></w:r>']
+    runs += [f"<w:r><w:instrText>{chunk}</w:instrText></w:r>" for chunk in instruction_runs]
+    if separate:
+        runs.append('<w:r><w:fldChar w:fldCharType="separate"/></w:r>')
+        if cache:
+            runs.append(f"<w:r><w:rPr><w:b/></w:rPr><w:t>{cache}</w:t></w:r>")
+    runs.append('<w:r><w:fldChar w:fldCharType="end"/></w:r>')
+    return "".join(runs)
+
+
+FIELDS_BODY = (
+    "<w:p>"
+    + _complex_field([" FILEN", "AME \\p "], "C:\\Users\\jane\\matter.docx")
+    + "</w:p>"
+    "<w:p>" + _complex_field([" AUTHOR "], "Jane Partner") + "</w:p>"
+    '<w:p><w:fldSimple w:instr=" DOCPROPERTY Status "><w:r><w:t>Final</w:t></w:r>'
+    "</w:fldSimple></w:p>"
+    "<w:p>"
+    + _complex_field([' INCLUDETEXT "\\\\\\\\fileserver\\\\matters\\\\draft.docx" '], "")
+    + "</w:p>"
+    '<w:p><w:fldSimple w:instr=" SAVEDATE \\@ &quot;d MMMM yyyy&quot; ">'
+    "<w:r><w:t>3 March 2024</w:t></w:r></w:fldSimple></w:p>"
+    "<w:p>" + _complex_field([" NUMPAGES "], "42") + "</w:p>"
+    "<w:p>" + _complex_field([" TOC \\o "], "Table of contents cache") + "</w:p>"
+)
+
+
+@pytest.fixture()
+def fields_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "fields.docx"), FIELDS_BODY)
+
+
+class TestFieldParser:
+    def test_instruction_split_across_runs_is_rejoined(self, fields_docx):
+        from marcut.docx_pkg.fields import iter_fields
+
+        keywords = [f.keyword for f in iter_fields(document_root(fields_docx))]
+        assert keywords.count("FILENAME") == 1
+        assert set(keywords) >= {"AUTHOR", "DOCPROPERTY", "INCLUDETEXT", "SAVEDATE", "TOC"}
+
+    def test_nested_fields_are_both_found_inner_first(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        inner = _complex_field([" PAGE "], "3")
+        outer = (
+            '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            "<w:r><w:instrText> IF </w:instrText></w:r>" + inner
+            + '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            "<w:r><w:t>x</w:t></w:r>"
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        )
+        found = iter_fields(_fragment(f"<w:p>{outer}</w:p>"))
+        assert [f.keyword for f in found] == ["PAGE", "IF"]
+        assert [f.depth for f in found] == [1, 0]
+
+    def test_field_spanning_paragraphs_is_one_field(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        body = (
+            '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            "<w:r><w:instrText> AUTHOR </w:instrText></w:r></w:p>"
+            '<w:p><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+            "<w:r><w:t>Jane</w:t></w:r>"
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+        )
+        found = iter_fields(_fragment(body))
+        assert [(f.keyword, f.cached_text) for f in found] == [("AUTHOR", "Jane")]
+
+    def test_missing_separate_means_no_cache(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        found = iter_fields(_fragment(
+            f"<w:p>{_complex_field([' AUTHOR '], separate=False)}</w:p>"
+        ))
+        assert [(f.keyword, f.cached_text, f.has_separate) for f in found] == [
+            ("AUTHOR", "", False)
+        ]
+
+    def test_unterminated_field_yields_nothing(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        body = (
+            '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            "<w:r><w:instrText> AUTHOR </w:instrText></w:r></w:p>"
+        )
+        assert iter_fields(_fragment(body)) == []
+
+    def test_quoted_arguments_survive_tokenizing(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        found = iter_fields(_fragment(
+            '<w:p><w:fldSimple w:instr=" INCLUDETEXT &quot;\\\\host\\a b\\x.docx&quot; \\* MERGEFORMAT">'
+            "<w:r><w:t/></w:r></w:fldSimple></w:p>"
+        ))
+        assert found[0].arguments == ["\\\\host\\a b\\x.docx"]
+
+
+class TestIdentityFields:
+    def test_inspect_lists_instruction_and_cache(self, fields_docx):
+        from marcut.docx_pkg.probes.story import IdentityFieldsProbe
+
+        findings, _ctx = inspect_with(IdentityFieldsProbe(), fields_docx)
+        assert len(findings) == 1
+        joined = " | ".join(findings[0].samples)
+        assert "FILENAME \\p -> C:\\Users\\jane\\matter.docx" in joined
+        assert "AUTHOR -> Jane Partner" in joined
+        assert ("person", "Jane Partner") in findings[0].identity_values
+        assert any("fileserver" in loc for loc in findings[0].location_values)
+
+    def test_setting_on_replaces_code_and_cache(self, fields_docx):
+        scrub(fields_docx, clean_identity_fields=True)
+        root = document_root(fields_docx)
+        text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        instructions = "".join(t.text or "" for t in root.iter(f"{{{W}}}instrText"))
+        assert "FILENAME" not in instructions and "AUTHOR" not in instructions
+        assert "INCLUDETEXT" not in instructions
+        assert "C:\\Users\\jane\\matter.docx" not in text
+        assert "Jane Partner" not in text
+        # A benign cache survives as ordinary text.
+        assert "Final" in text
+        from marcut.docx_pkg.probes.story import IdentityFieldsProbe
+
+        findings, _ctx = inspect_with(IdentityFieldsProbe(), fields_docx)
+        assert findings == []
+
+    def test_setting_off_preserves_the_fields(self, fields_docx):
+        scrub(fields_docx, clean_identity_fields=False)
+        instructions = "".join(
+            t.text or "" for t in document_root(fields_docx).iter(f"{{{W}}}instrText")
+        )
+        assert "FILENAME" in instructions and "INCLUDETEXT" in instructions
+
+    def test_output_package_stays_valid(self, fields_docx):
+        scrub(fields_docx, clean_identity_fields=True, clean_field_caches=True)
+        assert not validate_package(fields_docx).errors
+
+
+class TestFieldCaches:
+    def test_inspect_lists_cached_values(self, fields_docx):
+        from marcut.docx_pkg.probes.story import FieldCachesProbe
+
+        findings, _ctx = inspect_with(FieldCachesProbe(), fields_docx)
+        joined = " | ".join(findings[0].samples)
+        assert "SAVEDATE: 3 March 2024" in joined
+        assert "NUMPAGES: 42" in joined
+
+    def test_setting_on_empties_the_cache_and_marks_dirty(self, fields_docx):
+        scrub(fields_docx, clean_field_caches=True)
+        root = document_root(fields_docx)
+        text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        assert "3 March 2024" not in text and "42" not in text
+        dirty = [
+            el for el in root.iter()
+            if el.get(f"{{{W}}}dirty") == "true"
+        ]
+        assert len(dirty) == 2
+        # TOC is deliberately untouched.
+        assert "Table of contents cache" in text
+
+    def test_setting_off_preserves_the_cache(self, fields_docx):
+        scrub(fields_docx, clean_field_caches=False)
+        text = "".join(
+            t.text or "" for t in document_root(fields_docx).iter(f"{{{W}}}t")
+        )
+        assert "3 March 2024" in text
+
+
+HYPERLINK_BODY = (
+    '<w:p><w:hyperlink w:anchor="_Toc111" w:tooltip="\\\\\\\\host\\\\share\\\\notes.txt"'
+    ' w:docLocation="section 4"><w:r><w:t>See notes</w:t></w:r></w:hyperlink></w:p>'
+    "<w:p>"
+    + _complex_field([' HYPERLINK "https://intranet.example/matter/9" \\l "_Toc111" '], "link")
+    + "</w:p>"
+)
+
+
+@pytest.fixture()
+def hyperlink_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "hyperlinks.docx"), HYPERLINK_BODY)
+
+
+class TestHyperlinkTargets:
+    def test_inspect_reports_tooltip_and_doc_location(self, hyperlink_docx):
+        from marcut.docx_pkg.probes.story import HyperlinkTargetsProbe
+
+        findings, _ctx = inspect_with(HyperlinkTargetsProbe(), hyperlink_docx)
+        assert "docLocation=section 4" in findings[0].before[0]
+
+    def test_setting_on_drops_tooltip_location_and_address_keeping_the_anchor(
+        self, hyperlink_docx
+    ):
+        scrub(hyperlink_docx, clean_hyperlink_urls=True)
+        root = document_root(hyperlink_docx)
+        link = next(root.iter(f"{{{W}}}hyperlink"))
+        assert link.get(f"{{{W}}}anchor") == "_Toc111"
+        assert link.get(f"{{{W}}}tooltip") is None
+        assert link.get(f"{{{W}}}docLocation") is None
+        instructions = "".join(t.text or "" for t in root.iter(f"{{{W}}}instrText"))
+        assert "intranet.example" not in instructions
+        assert '\\l "_Toc111"' in instructions
+
+    def test_setting_off_preserves_them(self, hyperlink_docx):
+        scrub(hyperlink_docx, clean_hyperlink_urls=False)
+        link = next(document_root(hyperlink_docx).iter(f"{{{W}}}hyperlink"))
+        assert link.get(f"{{{W}}}tooltip")

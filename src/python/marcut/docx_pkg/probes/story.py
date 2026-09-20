@@ -10,6 +10,13 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..fields import (
+    clear_field_cache,
+    iter_fields,
+    replace_field_with_text,
+    set_instruction,
+    strip_hyperlink_target,
+)
 from ..xml_utils import _safe_fromstring
 from ._util import NS, local_name, story_roots, xml_parts
 from .base import (
@@ -217,7 +224,8 @@ def _hyperlink_elements_scan(root) -> List[str]:
     for element in root.iter(f"{{{_W}}}hyperlink"):
         anchor = element.get(f"{{{_W}}}anchor") or ""
         tooltip = element.get(f"{{{_W}}}tooltip") or ""
-        hits.append(f"anchor={anchor} tooltip={tooltip}".strip())
+        location = element.get(f"{{{_W}}}docLocation") or ""
+        hits.append(f"anchor={anchor} tooltip={tooltip} docLocation={location}".strip())
     return hits
 
 
@@ -275,8 +283,6 @@ _SCAN_PROBES: Tuple[Tuple[str, str, str, str, Category, Severity, str, Callable]
      Category.CONTENT_LEAKAGE, Severity.LOW, "(watermark shape scan)", _watermarks_scan),
     ("story.ink_elements", "clean_ink_annotations", "Inline ink elements", "Ink Annotations",
      Category.IDENTITY, Severity.MEDIUM, "(ink* local names)", _ink_elements_scan),
-    ("story.hyperlinks", "clean_hyperlink_urls", "w:hyperlink anchors and tooltips",
-     "Hyperlink URLs", Category.LOCATIONS_PATHS, Severity.LOW, "w:hyperlink", _hyperlink_elements_scan),
 )
 
 
@@ -345,6 +351,9 @@ def _p5_probes() -> List[Any]:
     return [
         AutomaticBookmarksProbe(),
         UserBookmarksProbe(),
+        IdentityFieldsProbe(),
+        FieldCachesProbe(),
+        HyperlinkTargetsProbe(),
     ]
 
 
@@ -645,3 +654,297 @@ class UserBookmarksProbe:
 
     def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
         return _bookmarks_inspect(pkg, ctx, auto=False)
+
+
+# -- field codes and caches ----------------------------------------------
+
+#: Fields whose *instruction* names a person, a machine or a file, and
+#: whose cache is that value spelled out in the document text.
+IDENTITY_FIELD_KEYWORDS = (
+    "FILENAME", "AUTHOR", "USERNAME", "USERINITIALS", "USERADDRESS",
+    "LASTSAVEDBY", "TEMPLATE", "DOCPROPERTY", "INCLUDEPICTURE", "INCLUDETEXT",
+    "LINK", "DDE", "DDEAUTO", "IMPORT", "MACROBUTTON", "GOTOBUTTON",
+)
+
+#: The subset whose instruction argument is a path or an external source:
+#: reported as ``locations_paths`` at ``high``, because a ``\\\\server\\share``
+#: in a field code names infrastructure, not just a person.
+PATH_FIELD_KEYWORDS = (
+    "INCLUDEPICTURE", "INCLUDETEXT", "LINK", "DDE", "DDEAUTO", "IMPORT",
+)
+
+#: Fields whose instruction is harmless but whose *cache* is a stale value
+#: from the authoring machine: the date it was last saved, the editing
+#: minutes, the revision counter, the word count.
+CACHE_FIELD_KEYWORDS = (
+    "DATE", "TIME", "SAVEDATE", "PRINTDATE", "CREATEDATE", "EDITTIME",
+    "REVNUM", "NUMCHARS", "NUMWORDS", "NUMPAGES",
+)
+
+#: Fields deliberately left alone: their cache is the document's own
+#: structure, and emptying it would blank a table of contents or a
+#: cross-reference until the reader pressed F9.
+PRESERVED_FIELD_KEYWORDS = ("TOC", "REF", "PAGEREF", "NOTEREF", "SEQ", "PAGE")
+
+_PATHISH_MARKERS = ("\\\\", "://", ":\\", "/Users/", "/home/")
+
+
+def _cache_is_sensitive(instance) -> bool:
+    """Would keeping this field's cached text keep the secret the field is?
+
+    ``AUTHOR``'s cache is the author's name and ``FILENAME \\p``'s is a full
+    local path; ``DOCPROPERTY Status``'s cache is usually just a word. The
+    test is on the *value*, so a benign cache survives as ordinary text and
+    a path-shaped one does not.
+    """
+    keyword = instance.keyword
+    if keyword in PATH_FIELD_KEYWORDS:
+        return True
+    if any(s.lower() == "\\p" for s in instance.switches):
+        return True
+    cache = instance.cached_text
+    if not cache:
+        return False
+    if any(marker in cache for marker in _PATHISH_MARKERS):
+        return True
+    if "@" in cache and "." in cache.rpartition("@")[2]:
+        return True
+    return keyword in ("AUTHOR", "USERNAME", "USERINITIALS", "USERADDRESS", "LASTSAVEDBY")
+
+
+def _field_summary(instance) -> str:
+    instruction = " ".join(instance.instruction.split())
+    cache = instance.cached_text.strip()
+    return f"{instruction} -> {cache}" if cache else instruction
+
+
+def _fields_of(root, keywords) -> List[Any]:
+    return [f for f in iter_fields(root) if f.keyword in keywords]
+
+
+def _identity_fields_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in story_roots(pkg):
+        instances = _fields_of(root, IDENTITY_FIELD_KEYWORDS)
+        if not instances:
+            continue
+        identities: List[Tuple[str, str]] = []
+        locations: List[str] = []
+        for instance in instances:
+            cache = instance.cached_text.strip()
+            if instance.keyword in ("AUTHOR", "USERNAME", "LASTSAVEDBY") and cache:
+                identities.append(("person", cache))
+            if instance.keyword in PATH_FIELD_KEYWORDS:
+                locations.extend(instance.arguments)
+            elif any(marker in cache for marker in _PATHISH_MARKERS):
+                locations.append(cache)
+        summaries = [_field_summary(i) for i in instances]
+        pathish = [i for i in instances if i.keyword in PATH_FIELD_KEYWORDS]
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.FIELD,
+            locator_value="w:fldSimple/@w:instr | w:instrText",
+            before=ctx.sample(summaries),
+            count=len(instances),
+            samples=ctx.sample(summaries),
+            severity=Severity.HIGH if pathish else Severity.MEDIUM,
+            category=Category.LOCATIONS_PATHS if pathish else Category.IDENTITY,
+            identity_values=identities[: ctx.max_samples],
+            location_values=locations[: ctx.max_samples],
+            evidence=[f"{len(pathish)} field(s) naming an external source"] if pathish else [],
+        ))
+    return findings
+
+
+def _field_caches_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in story_roots(pkg):
+        instances = [i for i in _fields_of(root, CACHE_FIELD_KEYWORDS) if i.cached_text.strip()]
+        if not instances:
+            continue
+        summaries = [f"{i.keyword}: {i.cached_text.strip()}" for i in instances]
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.FIELD,
+            locator_value="(field result cache)",
+            before=ctx.sample(summaries),
+            count=len(instances),
+            samples=ctx.sample(summaries),
+            severity=Severity.MEDIUM,
+            category=Category.TIMESTAMPS,
+        ))
+    return findings
+
+
+class IdentityFieldsProbe:
+    """Field codes that name a person, a machine or a file.
+
+    The whole field goes -- instruction and cache both -- and is replaced by
+    a plain run. The run keeps the cached text only when that text is not
+    itself the secret: ``DOCPROPERTY Status`` reading "Final" stays "Final",
+    while ``FILENAME \\p`` reading ``C:\\Users\\jane\\matter.docx`` becomes an
+    empty run. Leaving the code in place is not an option even when the
+    cache is blank: ``INCLUDETEXT`` re-fetches its source the next time the
+    document is opened.
+    """
+
+    id = "story.identity_fields"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Field codes naming a user, template, path or external source",
+        category=Category.IDENTITY,
+        default_severity=Severity.HIGH,
+        settings=("clean_identity_fields",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Identity Field Codes",
+        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "AUTHOR, USERNAME, FILENAME and INCLUDETEXT fields carry the authoring "
+            "user and file paths in the document text, and refetch them whenever "
+            "the document is reopened."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _identity_fields_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_identity_fields or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        replaced: List[str] = []
+        # Outermost first: replacing an outer field detaches the runs of
+        # every field nested inside it, and a detached field is skipped.
+        for instance in sorted(_fields_of(root, IDENTITY_FIELD_KEYWORDS), key=lambda i: i.depth):
+            text = "" if _cache_is_sensitive(instance) else instance.cached_text
+            if replace_field_with_text(instance, text):
+                replaced.append(instance.keyword)
+        if not replaced:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REPLACED,
+            part=editor.name,
+            detail=f"{len(replaced)} identity field(s): {', '.join(sorted(set(replaced)))}",
+            locator_value="w:fldSimple/@w:instr | w:instrText",
+        )
+        return True
+
+
+class FieldCachesProbe:
+    """The last value Word computed for a date, count or revision field.
+
+    The cache is emptied and the field marked ``w:dirty``, so Word
+    recomputes it on open rather than showing a blank. ``TOC``, ``REF``,
+    ``SEQ`` and ``PAGE`` are untouched: their caches are the document's own
+    structure, not the authoring machine's state.
+    """
+
+    id = "story.field_caches"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Cached results of date, time, count and revision fields",
+        category=Category.TIMESTAMPS,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_field_caches",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Field Result Caches",
+        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
+        scanned_by_redaction=True,
+        explanation=(
+            "A SAVEDATE or EDITTIME field shows the value from the authoring "
+            "machine's last save until someone refreshes it."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _field_caches_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_field_caches or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        cleared = 0
+        for instance in _fields_of(root, CACHE_FIELD_KEYWORDS):
+            if clear_field_cache(instance):
+                cleared += 1
+        if not cleared:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REPLACED,
+            part=editor.name,
+            detail=f"{cleared} field cache(s) emptied and marked dirty",
+            locator_value="(field result cache)",
+        )
+        return True
+
+
+class HyperlinkTargetsProbe:
+    """Where a hyperlink points, beyond the relationship target.
+
+    ``clean_hyperlink_urls`` already unlinks a hyperlink's relationship
+    (``MetadataHardener``). What it never touched is what the story part
+    itself carries: ``@w:tooltip`` (free text an author wrote, routinely the
+    full URL or a file path), ``@w:docLocation`` (a sub-document location)
+    and a ``HYPERLINK`` field code's own address. ``@w:anchor`` is kept --
+    it points inside this document, and dropping it would break the link
+    without removing anything.
+    """
+
+    id = "story.hyperlinks"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="w:hyperlink anchors, tooltips and document locations",
+        category=Category.LOCATIONS_PATHS,
+        default_severity=Severity.LOW,
+        settings=("clean_hyperlink_urls",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Hyperlink URLs",
+        parts=("word/document.xml",),
+        scanned_by_redaction=True,
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _count_findings(_hyperlink_elements_scan, locator="w:hyperlink")(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_hyperlink_urls or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        changed = 0
+        for element in root.iter(f"{{{_W}}}hyperlink"):
+            for attribute in (f"{{{_W}}}tooltip", f"{{{_W}}}docLocation"):
+                if attribute in element.attrib:
+                    del element.attrib[attribute]
+                    changed += 1
+        for instance in _fields_of(root, ("HYPERLINK",)):
+            stripped = strip_hyperlink_target(instance.instruction)
+            if stripped != instance.instruction and set_instruction(instance, stripped):
+                changed += 1
+        if not changed:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REPLACED,
+            part=editor.name,
+            detail=f"{changed} hyperlink tooltip/location/address value(s)",
+            locator_value="w:hyperlink/@w:tooltip | @w:docLocation | HYPERLINK",
+        )
+        return True

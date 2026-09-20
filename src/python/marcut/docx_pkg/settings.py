@@ -154,6 +154,8 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-scrub-nested-packages", "scrub_nested_packages"),
     # Story parts (metadata inventory v2, phase P5).
     ("--no-clean-bookmarks-auto", "clean_bookmarks_auto"),
+    ("--no-clean-identity-fields", "clean_identity_fields"),
+    ("--no-clean-field-caches", "clean_field_caches"),
 ]
 
 
@@ -413,6 +415,16 @@ class MetadataCleaningSettings:
     #: never touched, and a referenced ``_Toc*`` is kept so the table of
     #: contents keeps working.
     clean_bookmarks_auto: bool = True
+    #: Replace field codes that name a user, template, path or external
+    #: source (FILENAME, AUTHOR, USERNAME, INCLUDETEXT, LINK, DDE, ...) with
+    #: a plain run. The cached text survives only when it is not itself a
+    #: path or an identity.
+    clean_identity_fields: bool = True
+    #: Empty the cached result of a DATE/SAVEDATE/EDITTIME/REVNUM/NUM* field
+    #: and mark it dirty so Word recomputes it. Off in ``balanced``: the
+    #: cache is visible document text, and blanking it until the reader
+    #: refreshes is a visible change to the page.
+    clean_field_caches: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
@@ -448,6 +460,7 @@ class MetadataCleaningSettings:
             settings.clean_unknown_relationships = False
             settings.clean_orphaned_parts = False
             settings.clean_alternate_content = False
+            settings.clean_field_caches = False
             settings.clean_review_comments_visible = False
             settings.clean_review_comments_hidden = True
             settings.clean_track_changes = False

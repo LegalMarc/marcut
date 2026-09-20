@@ -64,7 +64,13 @@ from tests.legacy import zip_postprocess_pre_p1 as OLD
 POST_P1_SETTINGS = frozenset({
     "normalize_container", "anonymize_revision_authors", "replace_unparseable_media",
     # P5 story-part settings (``tests/test_story_probes.py`` owns them).
-    "clean_bookmarks_auto",
+    # ``clean_hyperlink_urls`` is deliberately *not* pinned: P5 deepened it
+    # (``@w:tooltip``, ``@w:docLocation`` and a HYPERLINK field's own
+    # address) rather than adding it, and this fixture carries none of
+    # those three, so the pre-P1 copy and the current code still agree on
+    # it byte for byte. Adding any of them to the fixture would need the
+    # setting pinned here, like the rest of this list.
+    "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
 })
 
 FIELDS: Tuple[str, ...] = tuple(

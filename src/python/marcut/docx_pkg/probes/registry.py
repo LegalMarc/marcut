@@ -72,7 +72,11 @@ OBJECT_GRAPH_DELEGATES: Dict[str, str] = {
     "story.data_bindings": "scrub_metadata",
     "story.watermarks": "scrub_metadata",
     "story.ink_elements": "scrub_metadata",
-    "story.hyperlinks": "scrub_metadata",
+    # (P5: ``story.hyperlinks`` left this map -- it owns its own stream-phase
+    # apply now. ``MetadataHardener`` still unlinks the hyperlink
+    # relationship under the same setting; the probe covers what the object
+    # graph never did, the tooltip/docLocation attributes and the HYPERLINK
+    # field code's own address.)
     "story.alt_text": "scrub_metadata",
     "story.form_defaults": "scrub_metadata",
     "story.language_settings": "scrub_metadata",

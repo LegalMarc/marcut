@@ -76,7 +76,7 @@ class TestParity:
         is the one that catches a field added to the dataclass and nowhere
         else, so it is updated deliberately per phase rather than derived.
         """
-        assert len(SETTING_FIELDS) == 76
+        assert len(SETTING_FIELDS) == 78
 
 
 class TestParityFailsLoudly:

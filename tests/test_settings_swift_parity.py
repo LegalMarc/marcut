@@ -45,6 +45,8 @@ PENDING_SWIFT_MIRROR = {
     "replace_unparseable_media": "S6",
     "scrub_nested_packages": "S6",
     "clean_bookmarks_auto": "S6",
+    "clean_identity_fields": "S6",
+    "clean_field_caches": "S6",
 }
 
 #: Swift-only coding keys with no Python field, and why they exist.
