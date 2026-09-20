@@ -378,8 +378,18 @@ def _typed_custom_properties_inspect(pkg, ctx: InspectContext) -> List[ProbeFind
             category=category,
             evidence=[kind],
         )
+        if kind.startswith("sensitivity_label"):
+            # ``MSIP_Label_<guid>_<suffix>``: the guid identifies the label
+            # policy, which is per-tenant and correlates every document
+            # classified under it.
+            label_guid = name.split("_")[2] if len(name.split("_")) > 2 else ""
+            if label_guid:
+                finding.correlation_values.append(("sensitivity_label_id", label_guid))
+        elif value:
+            finding.correlation_values.append((kind, value))
         if category is Category.IDENTITY and value:
             finding.identity_values = [("tenant", value)]
+            finding.correlation_values.append(("tenant_id", value))
         elif category is Category.TIMESTAMPS and value:
             finding.timeline_values = [("sensitivity_label", value)]
         elif category is Category.LOCATIONS_PATHS and value:

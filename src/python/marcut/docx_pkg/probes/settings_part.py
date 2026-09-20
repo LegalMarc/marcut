@@ -76,6 +76,7 @@ def _document_guid_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
                 locator_value=f"w:settings/{prefix}:docId/@{prefix}:val",
                 before=value,
                 count=1,
+                correlation_values=[("document_guid", value)],
             ))
     return findings
 
@@ -565,6 +566,7 @@ class DocumentGuidDeepProbe:
                 locator_value="ds:datastoreItem/@ds:itemID",
                 before=value,
                 count=1,
+                correlation_values=[("custom_xml_item_id", value)],
             ))
         return findings
 

@@ -94,6 +94,10 @@ def _numbering_ids_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             samples=ctx.sample(nsids),
             category=Category.CORRELATION_IDS,
             evidence=[f"{len(nsids)} distinct list nsid(s)"],
+            correlation_values=(
+                [("list_nsid", value) for value in nsids]
+                + [("list_tmpl", value) for value in sorted(set(values["tmpl"]))]
+            ),
         ))
     return findings
 

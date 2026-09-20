@@ -283,6 +283,10 @@ def _theme_identity_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             element.get("id") or ""
             for element in root.iter(f"{{{_THM15}}}themeFamily")
         ]
+        family_vids = [
+            element.get("vid") or ""
+            for element in root.iter(f"{{{_THM15}}}themeFamily")
+        ]
         if not names and not families:
             continue
         findings.append(ProbeFinding(
@@ -298,6 +302,10 @@ def _theme_identity_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
                 DEFAULT_THEME_NAME, DEFAULT_SCHEME_NAME,
             )],
             software_values=[("theme_family", f) for f in families if f],
+            correlation_values=(
+                [("theme_family_id", fid) for fid in family_ids if fid]
+                + [("theme_family_vid", vid) for vid in family_vids if vid]
+            ),
         ))
     return findings
 

@@ -95,6 +95,14 @@ class ProbeFinding:
     #: 2-tuple probes need no change.
     timeline_values: List[Tuple[str, ...]] = field(default_factory=list)
     location_values: List[str] = field(default_factory=list)
+    #: ``(kind, value)`` for an identifier that could link this document to
+    #: another one -- a document GUID, a list nsid, a comment durableId, a
+    #: theme family id, a sensitivity-label or tenant guid, a SharePoint
+    #: document/content-type id, a glossary docPart guid, a custom-XML
+    #: schema URI. The inventory de-duplicates these by ``(kind, value)``
+    #: into ``correlation_ids`` (P7), bounded by
+    #: ``MARCUT_INVENTORY_MAX_CORRELATION_IDS``.
+    correlation_values: List[Tuple[str, str]] = field(default_factory=list)
     #: ``(label, value)`` naming software this surface identifies -- an
     #: embedding's ``CompObj`` ProgID, a nested package's ``Application`` /
     #: ``AppVersion``. The inventory routes these into

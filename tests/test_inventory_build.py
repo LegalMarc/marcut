@@ -49,6 +49,14 @@ def kitchen_sink(tmp_path_factory) -> str:
     return str(path)
 
 
+@pytest.fixture(scope="module")
+def kitchen_sink_v2(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("inv2") / "kitchen_sink_v2.docx"
+    fx.build_kitchen_sink_v2_docx(str(path))
+    fx.inject_p6_surfaces(str(path))
+    return str(path)
+
+
 @pytest.fixture()
 def scrubbed(tmp_path, kitchen_sink):
     """Scrub the fixture with default settings; return (input, output, actions)."""
@@ -140,6 +148,31 @@ class TestInspectMode:
             by_kind.setdefault(entry.kind, set()).add(entry.value)
         assert rsids <= (by_kind.get("rsid", set()) | by_kind.get("rsid_root", set()))
         assert all(entry.id.startswith("cid_") for entry in inventory.correlation_ids)
+
+    def test_correlation_ids_are_aggregated_from_every_reporting_probe(
+        self, kitchen_sink_v2
+    ):
+        """P7: the identifiers that link two documents together, collected
+        from whichever probe already reads each surface."""
+        inventory = build_inventory(
+            kitchen_sink_v2, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        kinds = {entry.kind for entry in inventory.correlation_ids}
+        assert {"document_guid", "list_nsid", "theme_family_id"} <= kinds
+        # Every entry names the probe(s) it came from, and none is blank.
+        assert all(entry.value and entry.sources for entry in inventory.correlation_ids)
+        # De-duplicated by (kind, value).
+        keys = [(entry.kind, entry.value.lower()) for entry in inventory.correlation_ids]
+        assert len(keys) == len(set(keys))
+
+    def test_correlation_ids_respect_their_budget(self, kitchen_sink_v2, monkeypatch):
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_CORRELATION_IDS", "2")
+        inventory = build_inventory(
+            kitchen_sink_v2, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        assert len(inventory.correlation_ids) == 2
+        codes = {warning["code"] for warning in inventory.warnings}
+        assert "INVENTORY_CORRELATION_IDS_TRUNCATED" in codes
 
     def test_content_leakage_is_populated_from_the_story_probes(self, kitchen_sink):
         """P5: text that ships in the output, with whether the redaction

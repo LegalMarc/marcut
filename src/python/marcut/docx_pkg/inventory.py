@@ -1287,6 +1287,8 @@ def _build_observations(
                 ref for value in (before or source).location_values
                 if (ref := collector.add_location(value, spec.id))
             ]
+            for kind, value in (before or source).correlation_values:
+                collector.add_correlation(kind, value, spec.id)
             for kind, excerpt, scanned in (before or source).leak_values:
                 collector.add_leak(
                     kind, excerpt, part=source.part, source=spec.id,

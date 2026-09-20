@@ -355,6 +355,7 @@ def build_probes() -> List[FunctionProbe]:
         ))
     probes.append(HeadersFootersProbe())
     probes.extend(build_p6_probes())
+    probes.extend(build_p7_probes())
     probes.extend([
         FunctionProbe(
             ProbeSpec(
@@ -598,6 +599,7 @@ def _label_info_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             count=len(parts),
             samples=ctx.sample(parts),
             identity_values=[("tenant", value) for value in sorted(set(tenants))],
+            correlation_values=[("tenant_id", value) for value in sorted(set(tenants))],
             evidence=["Microsoft Information Protection label part"],
         ))
     root = part_xml(pkg, CUSTOM_PROPS_PART)
@@ -796,3 +798,94 @@ class CustomPropertiesRetentionProbe:
 
 def build_p6_probes() -> List[Any]:
     return [SensitivityLabelsProbe(), CustomPropertiesRetentionProbe()]
+
+#: ``ds:schemaRef/@ds:uri`` lives in the custom-XML item-properties part.
+_DS = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
+_DS_URI = f"{{{_DS}}}uri"
+_W_NS = NS["w"]
+
+
+def _embedded_identifiers_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    """Report-only: two identifiers nothing else in the registry reports (P7).
+
+    A glossary ``w:docPart``'s ``w:guid`` is generated once when the
+    building block is created and travels with every document the block is
+    pasted into -- an organization's shared template set gives every
+    document from it the same handful of guids. A custom-XML
+    ``ds:schemaRef/@ds:uri`` names the *schema* a data store binds to,
+    which routinely identifies the line-of-business system (and often the
+    customer) the document was generated from.
+    """
+    findings: List[ProbeFinding] = []
+    guids: List[Tuple[str, str]] = []
+    for part in sorted(pkg.parts.values(), key=lambda item: item.name):
+        if not part.name.lower().startswith("word/glossary/"):
+            continue
+        root = pkg.xml_of(part.name)
+        if root is None:
+            continue
+        for element in root.iter(f"{{{_W_NS}}}guid"):
+            value = (element.get(f"{{{_W_NS}}}val") or "").strip()
+            if value:
+                guids.append((part.name, value))
+    if guids:
+        values = sorted({value for _part, value in guids})
+        findings.append(ProbeFinding(
+            part=guids[0][0],
+            locator_kind=LocatorKind.ATTRIBUTE,
+            locator_value="w:docPart/w:docPartPr/w:guid/@w:val",
+            before=values,
+            count=len(guids),
+            samples=ctx.sample(values),
+            category=Category.CORRELATION_IDS,
+            evidence=[f"{len(values)} distinct building-block guid(s)"],
+            correlation_values=[("doc_part_guid", value) for value in values],
+        ))
+
+    for part in sorted(pkg.parts.values(), key=lambda item: item.name):
+        lowered = part.name.lower()
+        if not (lowered.startswith("customxml/") and lowered.endswith(".xml")):
+            continue
+        root = pkg.xml_of(part.name)
+        if root is None:
+            continue
+        uris = sorted({
+            (element.get(_DS_URI) or "").strip()
+            for element in root.iter()
+            if (element.get(_DS_URI) or "").strip()
+        })
+        if not uris:
+            continue
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.ATTRIBUTE,
+            locator_value="ds:schemaRef/@ds:uri",
+            before=uris,
+            count=len(uris),
+            samples=ctx.sample(uris),
+            category=Category.CORRELATION_IDS,
+            evidence=[f"{len(uris)} custom-XML schema URI(s)"],
+            correlation_values=[("custom_xml_schema", uri) for uri in uris],
+        ))
+    return findings
+
+
+EMBEDDED_IDENTIFIERS_PROBE = FunctionProbe(
+    ProbeSpec(
+        id="container.embedded_identifiers",
+        surface="glossary docPart guids and custom-XML schema URIs",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.MEDIUM,
+        # Report-only and setting-less: ``clean_glossary`` and
+        # ``clean_custom_xml_parts`` already remove the parts these live
+        # in; this probe exists so the inventory can *name* the
+        # identifiers a reader would otherwise never see.
+        scope=Scope.REPORT_ONLY,
+        glossary_key="Custom Properties & Custom XML",
+    ),
+    _embedded_identifiers_inspect,
+)
+
+
+def build_p7_probes() -> List[Any]:
+    return [EMBEDDED_IDENTIFIERS_PROBE]

@@ -172,6 +172,9 @@ def _comments_family_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             count=len(durable_ids) + len(dates_utc),
             samples=ctx.sample(sorted(set(dates_utc))),
             timeline_values=[("comment", value) for value in sorted(set(dates_utc))[: ctx.max_samples]],
+            correlation_values=[
+                ("comment_durable_id", value) for value in sorted(set(durable_ids))
+            ],
         ))
     return findings
 
