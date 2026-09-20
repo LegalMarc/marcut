@@ -23,11 +23,13 @@ struct SessionStripView: View {
         viewModel.sessionModel
     }
 
-    /// The paragraph the popover describes: the pinned one when there is one,
-    /// otherwise whatever the cursor is over.
-    private var focusedParagraph: Int? {
-        viewModel.pinnedParagraphIndex ?? hoveredParagraphIndex
+    /// Hover and pin, together: which paragraph the strip outlines, whether the
+    /// popover is open, and what the caption says. See `SessionStripFocus`.
+    private var focus: SessionStripFocus {
+        SessionStripFocus(hovered: hoveredParagraphIndex, pinned: viewModel.pinnedParagraphIndex)
     }
+
+    private var focusedParagraph: Int? { focus.focused }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -36,6 +38,7 @@ struct SessionStripView: View {
             }
             .frame(height: height)
             legend
+            caption
         }
         .accessibilityIdentifier("explorer.sessions.strip")
     }
@@ -57,28 +60,60 @@ struct SessionStripView: View {
         }
         .onTapGesture { location in
             guard let paragraph = model.paragraphIndex(atX: location.x, width: width) else { return }
-            // Clicking the pinned paragraph again unpins it, so there is always a
-            // way back without hunting for a close button.
-            viewModel.pinnedParagraphIndex = viewModel.pinnedParagraphIndex == paragraph ? nil : paragraph
-            viewModel.selectedSessionIndex = model.sessionIndex(atParagraph: paragraph)
+            viewModel.pinnedParagraphIndex = SessionStripFocus.pinning(
+                paragraph, currentlyPinned: viewModel.pinnedParagraphIndex
+            )
+            viewModel.selectedSessionIndex = viewModel.pinnedParagraphIndex
+                .flatMap { model.sessionIndex(atParagraph: $0) }
         }
-        .popover(isPresented: Binding(
-            get: { focusedParagraph != nil },
-            set: { presented in
-                if !presented {
-                    hoveredParagraphIndex = nil
-                    viewModel.pinnedParagraphIndex = nil
+        // Only a pinned paragraph gets a popover, and it is anchored to that
+        // paragraph's own column rather than to the whole strip.
+        .popover(
+            isPresented: Binding(
+                get: { focus.showsPopover },
+                set: { presented in
+                    if !presented { viewModel.pinnedParagraphIndex = nil }
                 }
-            }
-        )) {
-            if let focusedParagraph {
-                paragraphPopover(focusedParagraph)
+            ),
+            attachmentAnchor: .rect(.rect(pinnedColumn(width: width)))
+        ) {
+            if let pinned = viewModel.pinnedParagraphIndex {
+                paragraphPopover(pinned)
             }
         }
         // The canvas is a picture of the table below it, which carries every value
         // in text with Copy and Reveal actions -- the same rule the Identities
         // diagram follows.
         .accessibilityHidden(true)
+    }
+
+    /// The column the popover points at. Falls back to the whole strip when the
+    /// pinned paragraph is somehow off the map, so the popover still appears.
+    private func pinnedColumn(width: CGFloat) -> CGRect {
+        guard let pinned = viewModel.pinnedParagraphIndex,
+              let range = model.xRange(forParagraph: pinned, width: width)
+        else { return CGRect(x: 0, y: 0, width: width, height: height) }
+        return CGRect(
+            x: range.lowerBound, y: 0,
+            width: max(range.upperBound - range.lowerBound, 1), height: height
+        )
+    }
+
+    /// The hover register: one line under the strip, no window and no focus change.
+    @ViewBuilder
+    private var caption: some View {
+        if let paragraph = focus.captionParagraph, let text = model.caption(forParagraph: paragraph) {
+            Text(text)
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .accessibilityIdentifier("explorer.sessions.strip.caption")
+        } else {
+            Text("Hover the strip for a paragraph's session; click to pin it.")
+                .font(.system(size: 10))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
     }
 
     // MARK: Painting

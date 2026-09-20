@@ -6369,6 +6369,47 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.sessionMergeCount, 3)
     }
 
+    /// A popover presented on hover steals key focus, which ends the hover that
+    /// opened it. Hover shows an inline caption; the popover is the pinned
+    /// paragraph's, and clicking the pinned one again unpins it.
+    func testSessionStripHoverCaptionsAndPinnedPopover() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
+            "paragraph_sessions_rle": [[0, 2], [-1, 1]],
+            "paragraph_parts": [["word/document.xml", 0, 3]],
+        ]))
+
+        var focus = SessionStripFocus(hovered: 1, pinned: nil)
+        XCTAssertEqual(focus.focused, 1)
+        XCTAssertFalse(focus.showsPopover, "hover never opens a popover")
+        XCTAssertEqual(focus.captionParagraph, 1)
+        let caption = try XCTUnwrap(model.caption(forParagraph: 1))
+        XCTAssertTrue(caption.contains("Paragraph 1"))
+        XCTAssertTrue(caption.contains("word/document.xml"))
+        XCTAssertTrue(caption.contains("Session 0"))
+        XCTAssertTrue(caption.contains("00A1"))
+        XCTAssertTrue(caption.contains("Dana Reed"))
+        XCTAssertTrue(
+            try XCTUnwrap(model.caption(forParagraph: 2)).contains("no revision-save id"),
+            "an unattributed paragraph says so rather than naming a session"
+        )
+        XCTAssertNil(model.caption(forParagraph: 3), "past the end is not a paragraph")
+
+        // A click pins: the popover opens and the caption steps out of the way.
+        focus.pinned = SessionStripFocus.pinning(1, currentlyPinned: focus.pinned)
+        XCTAssertEqual(focus.pinned, 1)
+        XCTAssertTrue(focus.showsPopover)
+        XCTAssertNil(focus.captionParagraph)
+
+        // The pin outranks a cursor that has moved on, and re-clicking it unpins.
+        focus.hovered = 2
+        XCTAssertEqual(focus.focused, 1)
+        focus.pinned = SessionStripFocus.pinning(1, currentlyPinned: focus.pinned)
+        XCTAssertNil(focus.pinned)
+        XCTAssertFalse(focus.showsPopover)
+        XCTAssertEqual(focus.captionParagraph, 2)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.
