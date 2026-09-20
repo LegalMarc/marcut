@@ -1,10 +1,19 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3, P4, P5, P6 and P7 implemented; the P4 review
+Status: **Phases P1, S1, P2, P3, P4, P5, P6, P7 and P8 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1), the P5 review closure
 (F1-F15), the P6 review closure (F1-F11, D1, Q1), the P7 review closure
-(F1-F11, below) and the two P5
-follow-ups (NF1, NF2) are closed**. P7 closes the last three empty sections of the
+(F1-F11, below), the seven queued follow-ups (Q1-Q7) and the two P5
+follow-ups (NF1, NF2) are closed**. P8 is the last Python phase: the
+legacy metadata capture (`pipeline._read_metadata_values` and the
+eighty-eight-row report table it fed) is deleted and the scrub report's
+groups are derived from the one inventory
+(`marcut/legacy_report.py`); `OBJECT_GRAPH_DELEGATES` shrinks 47 -> 13, with
+docProps and `word/settings.xml` moving into stream probes byte-identically;
+and `docs/METADATA_HARDENING.md`'s probe table is generated from the registry
+(`scripts/gen_metadata_inventory_doc.py`). See "P8: the legacy capture, the
+delegate map, and the generated doc" below. What remains of the plan is S7
+(the Swift docs) and P9 (SmartArt redaction, a stretch phase). P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
 `correlation_ids` (a new `ProbeFinding.correlation_values` channel wired

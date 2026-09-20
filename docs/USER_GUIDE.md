@@ -147,6 +147,13 @@ field:
 - JSON report with spans, labels, entity IDs (for NAME/ORG/BRAND), confidence, and sources
 - Optional metadata scrub report (`*_scrub_report.json`) with before/after values
 
+  The report's grouped before/after table lists a row for every metadata
+  surface your document actually carries, and only those: it is derived
+  from the same inspection that produces the inventory below, so a row you
+  see is a surface that is really there. (Before September 2026 it listed
+  every field Marcut knows about on every document, so most rows only ever
+  said "this document has no VBA macros".)
+
 ### Metadata Explorer (preview)
 
 Extract Metadata and Scrub Metadata now also produce a typed *inventory* inside

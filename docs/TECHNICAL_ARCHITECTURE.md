@@ -175,7 +175,7 @@ Marcut is a native macOS redaction application that combines a deterministic rul
 #### Stage 5: Output + Audit
 1. **Track Changes**: Redactions are applied as Word revisions for review; the DOCX output is a review artifact until changes are accepted or otherwise finalized.
 2. **JSON Report**: Spans, labels, confidence, and sources are written to report JSON; reports may include original detected text and document metadata.
-3. **Metadata Scrub**: Optional removal of hidden document metadata with a scrub report.
+3. **Metadata Scrub**: Optional removal of hidden document metadata with a scrub report. One probe pass over the package answers both questions -- what the document carries and what the scrub did to it -- and both the report's grouped before/after table (`marcut/legacy_report.py`) and the typed v2 inventory (`docx_pkg/inventory.py`) are derived from it. There is no second metadata capture; `docs/METADATA_HARDENING.md` has the generated surface table and the full pipeline.
 4. **Failure Reports**: Pipeline errors emit a minimal JSON report for UI/CLI surfacing.
 5. **Metadata Explorer**: the decoded v2 inventory is registered in
    `MetadataInventoryStore` under `(documentID, kind)` and its header mirrored onto

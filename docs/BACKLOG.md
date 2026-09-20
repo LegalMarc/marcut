@@ -36,6 +36,49 @@ Each of these has a design-spike doc under `docs/design/` — read the linked do
 - **Incremental Track-Changes Support**: Diff-only redaction of newly-added paragraphs in a revised document. See `docs/design/incremental_track_changes_redaction.md` — flags a real under-redaction risk that needs a mitigation plan before implementation.
 - **Automated "Redaction Rationale" Reporting**: LLM-generated plain-English explanations in the audit log. The data layer landed under #68 (`MARCUT_GENERATE_RATIONALE`, off by default; `rationale.py`, `SpanRationale` in `report_schema.py`, `pipeline._annotate_missing_rationale`/`_canonicalize_cluster_rationale`/`_sanitize_cross_referenced_rationale`), and HTML report rendering (origin-appropriate badges, the persistent "AI-inferred, not verified" caveat) landed under #69 — see `docs/design/redaction_rationale_reporting.md` for the mitigation design. Both directions are now closed; no further work is planned here.
 
-## 4. CI / Infrastructure
+## 4. Metadata coverage gaps (open, from phase P8)
+
+Each is a surface Marcut reports and does not clean, or a capability it
+does not have. The generated table and the "Known gaps" section of
+`docs/METADATA_HARDENING.md` are the authority; these are the ones worth
+scheduling. None of them is silent in a run.
+
+- **SmartArt redaction (phase P9).** `word/diagrams/data*.xml` is not in
+  the redaction index at all, so a name inside a SmartArt shape ships
+  unredacted. Reported in the inventory's `content_leakage` and warned as
+  `SMARTART_NOT_SCANNED`. The plan's stretch phase covers `dgm:pt//a:t` and
+  `dsp:txBody//a:t` with a plain replace and a
+  `SMARTART_REDACTED_WITHOUT_TRACKING` warning -- plain, because those
+  parts have no track-changes representation.
+- **`w:subDoc` has no setting of its own.** A master document's
+  sub-document link is reported by the story probes; the path it points at
+  is removed only when `clean_external_links` classifies it as an external
+  target. A sub-document reference that resolves inside the package is
+  left as found.
+- **An OLE object's CLSID is not scrubbed.** `scrub_nested_packages`
+  overwrites the Compound File's property sets, `Ole10Native` paths and
+  `CompObj` user type, but leaves the class id that names the producing
+  application.
+- **Package encryption is not reported.** No probe inspects
+  `EncryptionInfo`/`EncryptedPackage`. P8 removed the report row that used
+  to detect it, because the row was the only thing that did; an unopenable
+  package surfaces as `validate_package`'s `ZIP_UNREADABLE` in the
+  meantime.
+- **`chartEx` label coverage is narrower than the classic chart's.**
+  `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); the other
+  chartEx dimension shapes are reported, not rewritten. Needs a pass over
+  the 2014 chartex schema to decide which of them can carry authored text.
+- **Cross-document correlation is deferred, deliberately.** The inventory
+  carries the correlation ids that would make it possible (rsid roots,
+  tenant ids, theme GUIDs, SharePoint ids), but nothing compares two
+  documents. Doing so means holding identifiers from one matter while
+  looking at another, which is the same isolation problem
+  `docs/design/local_rag_cross_document.md` analyses -- read it first.
+- **S7 (Swift docs) is not done.** The explorer's USER_GUIDE section,
+  `TECHNICAL_ARCHITECTURE`, the INDEX lines and
+  `docs/design/metadata_explorer_native.md` are the remaining Swift-side
+  phase of the metadata plan.
+
+## 5. CI / Infrastructure
 
 - **Self-Hosted GitHub Actions Runner** ([PR #34](https://github.com/LegalMarc/Marcut/pull/34), open, deferred): Points `ci.yml`, `macos-build-verify.yml`, and `macos-full-e2e.yml` at a local `[self-hosted, marcut-local]` runner instead of GitHub-hosted `macos-14`. Deferred during the 2026-07-15 release-readiness pass: the nightly/tag E2E red streak that motivated looking at this again turned out to have a deterministic root cause unrelated to runner choice (a `//`-comment-stripping regex in `parse_llm_response()` corrupting any LLM-extracted entity containing a URL — fixed on `fix/json-comment-strip-url-corruption`), so switching runners isn't needed to restore green CI. Revisit only if GitHub-hosted runner cost/queue-time/resource limits become a concrete problem — the security tradeoff noted in the PR (self-hosted runners execute arbitrary code from workflow-triggering events on the host machine) means it shouldn't be merged just because it's sitting there.
