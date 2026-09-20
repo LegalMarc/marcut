@@ -48,6 +48,15 @@ def is_webp(data: bytes) -> bool:
     return data[:4] == _RIFF and data[8:12] == _WEBP
 
 
+def _declared_end(data: bytes) -> int:
+    """Where the ``RIFF`` size says the file stops.
+
+    Anything after it is outside the container: never copied into a rewrite,
+    so it has to be reported or it is dropped in silence.
+    """
+    return int.from_bytes(data[4:8], "little") + 8
+
+
 def _walk(data: bytes) -> List[Tuple[int, bytes, bytes]]:
     """``[(offset, chunk id, payload)]`` for every RIFF chunk."""
     if not is_webp(data):
@@ -98,6 +107,15 @@ def inspect(data: bytes) -> List[BinaryObservation]:
                 )
                 for nested in icc.inspect(payload)
             )
+    end = _declared_end(data)
+    if end < len(data):
+        found.append(BinaryObservation(
+            kind="trailer",
+            offset=end,
+            length=len(data) - end,
+            label="WebP trailing bytes past the declared RIFF size",
+            severity=Severity.MEDIUM,
+        ))
     return found
 
 
@@ -137,6 +155,12 @@ def strip(data: bytes) -> StripResult:
     if dropped_flags and vp8x_index >= 0:
         flag_offset = vp8x_index + 8
         body[flag_offset] &= ~dropped_flags & 0xFF
+
+    end = _declared_end(data)
+    if end < len(data):
+        removed.append(
+            f"WebP trailing bytes past the declared RIFF size ({len(data) - end} bytes)"
+        )
 
     out = _RIFF + (len(_WEBP) + len(body)).to_bytes(4, "little") + _WEBP + bytes(body)
     try:

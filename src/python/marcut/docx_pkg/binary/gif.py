@@ -129,7 +129,7 @@ def inspect(data: bytes) -> List[BinaryObservation]:
         _body_start, blocks = _walk(data)
     except BinaryParseError:
         return []
-    return [
+    found = [
         BinaryObservation(
             kind=block.kind,
             offset=block.offset,
@@ -140,6 +140,16 @@ def inspect(data: bytes) -> List[BinaryObservation]:
         )
         for block in blocks if block.drop
     ]
+    end = blocks[-1].end
+    if end < len(data):
+        found.append(BinaryObservation(
+            kind="trailer",
+            offset=end,
+            length=len(data) - end,
+            label="GIF trailing bytes after the trailer block",
+            severity=Severity.MEDIUM,
+        ))
+    return found
 
 
 def strip(data: bytes) -> StripResult:
@@ -156,6 +166,13 @@ def strip(data: bytes) -> StripResult:
             removed.append(block.label)
             continue
         out.extend(data[block.offset:block.end])
+
+    # The walk stops at the trailer block, so anything after it is already
+    # absent from `out`. Saying so is the difference between a drop and a
+    # silent one.
+    end = blocks[-1].end
+    if end < len(data):
+        removed.append(f"GIF trailing bytes after the trailer block ({len(data) - end} bytes)")
     return StripResult(data=bytes(out), changed=bytes(out) != data, removed=removed)
 
 

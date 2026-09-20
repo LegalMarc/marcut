@@ -413,6 +413,21 @@ class TestGif:
         result = gif.strip(b"GIF89a" + b"\x00" * 4)
         assert result.unsupported
 
+    def test_bytes_after_the_trailer_are_dropped_and_reported(self):
+        """The walk stops at ``0x3B``; what follows must not vanish quietly."""
+        appended = b"jane@example.com"
+        original = fx.build_gif() + appended
+        result = gif.strip(original)
+
+        assert appended not in result.data
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1 and f"({len(appended)} bytes)" in trailer[0]
+        observed = [o for o in gif.inspect(original) if o.kind == "trailer"]
+        assert len(observed) == 1 and observed[0].length == len(appended)
+
+    def test_a_gif_without_a_trailer_reports_none(self):
+        assert [o for o in gif.inspect(fx.build_gif()) if o.kind == "trailer"] == []
+
 
 class TestTiff:
     @pytest.mark.parametrize("little", [True, False])
@@ -569,6 +584,21 @@ class TestWebp:
         flags = result.data[result.data.index(b"VP8X") + 8]
         assert not flags & 0x08 and not flags & 0x04, "Exif/XMP flags cleared"
         assert flags & 0x20, "the ICC flag stays: the profile is kept"
+
+    def test_bytes_past_the_riff_size_are_dropped_and_reported(self):
+        """A rewrite copies chunks, so anything outside the container is gone."""
+        appended = b"jane@example.com"
+        original = fx.build_webp() + appended
+        result = webp.strip(original)
+
+        assert appended not in result.data
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1 and f"({len(appended)} bytes)" in trailer[0]
+        observed = [o for o in webp.inspect(original) if o.kind == "trailer"]
+        assert len(observed) == 1 and observed[0].length == len(appended)
+
+    def test_a_webp_that_fills_its_riff_size_reports_none(self):
+        assert [o for o in webp.inspect(fx.build_webp()) if o.kind == "trailer"] == []
 
     def test_oversized_riff_size_is_unsupported(self):
         original = bytearray(fx.build_webp())
