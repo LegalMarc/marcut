@@ -316,3 +316,58 @@ class TestGlossaryHeadersFooters:
     def test_it_is_kept_when_the_setting_is_off(self, glossary_header_docx: Path):
         parts = _scrub(glossary_header_docx, clean_author=True)
         assert "word/glossary/header1.xml" in parts
+
+
+# -- F6: pid renumbering after the R4 label retention -----------------------
+
+_CUSTOM_PROPS_NS = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+)
+_VT_NS = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+_FMTID = "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}"
+
+
+def _custom_properties(*names: str) -> bytes:
+    body = "".join(
+        f'<property fmtid="{_FMTID}" pid="{pid}" name="{name}">'
+        f"<vt:lpwstr>value-{pid}</vt:lpwstr></property>"
+        for pid, name in enumerate(names, start=2)
+    )
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<Properties xmlns="{_CUSTOM_PROPS_NS}" xmlns:vt="{_VT_NS}">'
+        f"{body}</Properties>"
+    ).encode()
+
+
+class TestRetainedLabelRenumbering:
+    def test_surviving_label_properties_are_renumbered_from_two(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "custom-props.docx")
+        _patch_zip(
+            path,
+            {},
+            {"docProps/custom.xml": _custom_properties(
+                "Matter", "Client", "Reviewer",
+                "MSIP_Label_9f1c2a44_Enabled", "MSIP_Label_9f1c2a44_SiteId",
+            )},
+        )
+        with zipfile.ZipFile(path) as zin:
+            rels = zin.read("_rels/.rels")
+            content_types = zin.read("[Content_Types].xml")
+        rels = _add_relationship(
+            rels,
+            "rIdCustomProps",
+            f"{_R_NS}/custom-properties",
+            "docProps/custom.xml",
+        )
+        content_types = _add_override(
+            content_types, "/docProps/custom.xml",
+            "application/vnd.openxmlformats-officedocument.custom-properties+xml",
+        )
+        _patch_zip(path, {"_rels/.rels": rels, "[Content_Types].xml": content_types})
+
+        parts = _scrub(path, clean_custom_properties=True)
+        custom = parts["docProps/custom.xml"].decode()
+        assert "Matter" not in custom and "Reviewer" not in custom
+        assert 'pid="2"' in custom and 'pid="3"' in custom
+        assert 'pid="5"' not in custom and 'pid="6"' not in custom

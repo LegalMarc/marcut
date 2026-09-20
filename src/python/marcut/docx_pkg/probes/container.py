@@ -782,6 +782,13 @@ class CustomPropertiesRetentionProbe:
             if not is_sensitivity_label_property(element.get("name") or ""):
                 root.remove(element)
                 dropped += 1
+        # ECMA-376 numbers custom properties from 2 (pid 0 and 1 are
+        # reserved) and Word reads the part as a sequence: deleting the
+        # properties in front of a label left it at pid 7 with nothing at
+        # 2..6, which Word repairs. Renumber what survives.
+        for index, element in enumerate(root, start=2):
+            if element.get("pid") != str(index):
+                element.set("pid", str(index))
         editor.write(root)
         ctx.record(
             self.id,
@@ -789,7 +796,8 @@ class CustomPropertiesRetentionProbe:
             part=editor.name,
             detail=(
                 f"{dropped} custom property/properties removed; the "
-                "MSIP_Label_* properties were kept with the part"
+                "MSIP_Label_* properties were kept with the part and "
+                "renumbered from pid 2"
             ),
             locator_value=CUSTOM_PROPS_PART,
         )
