@@ -5420,7 +5420,34 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// The Correlation section's header states that the Before/After picker does not
+    /// apply to it. That is a claim about the data path, so it is asserted here: the
+    /// contract carries no observation-to-correlation-id link, so the list is
+    /// identical on both sides of the scrub.
+    func testExplorerCorrelationIDsAreIdenticalInBothSnapshots() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            observations: [observationJSON(id: "obs_kept", part: "word/settings.xml")],
+            correlationIDs: [
+                ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],
+                ["id": "cor_2", "kind": "rsid", "value": "00AB12", "sources": ["settings.xml"]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertTrue(viewModel.supportsSnapshots)
+
+        let before = viewModel.filteredCorrelationIDs.map(\.id)
+        viewModel.snapshot = .after
+        XCTAssertEqual(
+            viewModel.filteredCorrelationIDs.map(\.id), before,
+            "nothing links a correlation identifier to an observation, so no snapshot can narrow the list"
+        )
+        XCTAssertEqual(viewModel.count(for: .correlation), before.count)
+    }
+
     func testExplorerCorrelationAndContentLeakageModels() throws {
+
         let inventory = try makeInventoryJSON(
             correlationIDs: [
                 ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],

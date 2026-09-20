@@ -47,6 +47,13 @@ struct CorrelationSectionView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            Text("The Before/After picker does not narrow this list: the inventory carries no link from an "
+                + "observation to a correlation identifier, so there is no data path to tell which side of "
+                + "the scrub an identifier belongs to.")
+
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
     }
