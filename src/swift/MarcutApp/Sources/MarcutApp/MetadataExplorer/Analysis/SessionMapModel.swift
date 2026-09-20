@@ -393,8 +393,10 @@ enum SessionMapModel {
     ///
     /// Ties go to the lower session index, so the result depends only on the data
     /// and the width -- never on dictionary ordering. Unattributed paragraphs can
-    /// win a block like any other owner: hiding them would be the one merge that
-    /// changes what the strip claims.
+    /// win a block outright -- hiding a majority of them would be the one merge that
+    /// changes what the strip claims -- but not on a tie: a block half written by
+    /// session 2 is a block session 2 wrote something in, and saying "no session"
+    /// there would claim less than the data supports.
     static func merge(
         _ runs: [Run],
         paragraphCount: Int,
@@ -417,13 +419,20 @@ enum SessionMapModel {
         func flush() {
             guard bucketLength > 0 else { return }
             var winner: Int?
-            var winningWeight = unattributedWeight
+            var winningWeight = 0
             for index in weights.keys.sorted() {
                 let weight = weights[index] ?? 0
                 if weight > winningWeight {
                     winningWeight = weight
                     winner = index
                 }
+            }
+            // Unattributed owns the block only when it strictly outweighs the best
+            // session. Seeding the contest with its weight instead made a tie go to
+            // "no session", which is the one outcome that claims less than the data
+            // supports -- and contradicted the tie rule this comment states.
+            if unattributedWeight > winningWeight {
+                winner = nil
             }
             merged.append(Run(firstParagraph: bucketStart, length: bucketLength, sessionIndex: winner))
             bucketStart += bucketLength

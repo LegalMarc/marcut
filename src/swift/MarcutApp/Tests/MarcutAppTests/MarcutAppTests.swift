@@ -5926,6 +5926,18 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(mergedMixed.count, 1)
         XCTAssertNil(mergedMixed.first?.sessionIndex)
 
+        // A tie between a session and unattributed goes to the session (F5): the
+        // rule is "ties go to the lower session index", and "no session" is not an
+        // index. Seeding the contest with the unattributed weight made every tie
+        // -- including a 1-vs-1 -- come out unattributed.
+        let tied = [
+            SessionMapModel.Run(firstParagraph: 0, length: 2, sessionIndex: 3),
+            SessionMapModel.Run(firstParagraph: 2, length: 2, sessionIndex: nil),
+        ]
+        let mergedTie = SessionMapModel.merge(tied, paragraphCount: 4, width: 8, minimumRunWidth: 8)
+        XCTAssertEqual(mergedTie.count, 1)
+        XCTAssertEqual(mergedTie.first?.sessionIndex, 3, "a tie goes to the session, not to nothing")
+
         // Degenerate inputs never produce something undrawable.
         XCTAssertTrue(SessionMapModel.merge(runs, paragraphCount: 100, width: 0, minimumRunWidth: 2).isEmpty)
         XCTAssertTrue(SessionMapModel.merge([], paragraphCount: 0, width: 100, minimumRunWidth: 2).isEmpty)
