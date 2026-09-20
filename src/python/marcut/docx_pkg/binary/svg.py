@@ -81,6 +81,9 @@ _EXTERNAL_SCHEMES = ("file:", "http://", "https://", "ftp://", "\\\\")
 _SNIFF_WINDOW = 4096
 
 _XML_DECLARATION = re.compile(rb"^\s*<\?xml[^>]*\?>")
+#: The declaration lxml emits, whose single quotes are normalized to the
+#: double-quoted spelling every Office producer writes (F12).
+_DOUBLE_QUOTED_DECLARATION = re.compile(rb"^<\?xml[^>]*\?>")
 _ENCODING = re.compile(rb'encoding\s*=\s*["\']([A-Za-z0-9_.\-]+)["\']')
 
 
@@ -170,6 +173,12 @@ def _serialize(root, data: bytes) -> bytes:
     operator's path there) and serializing the element alone is what drops
     it. The declaration is reproduced byte-compatibly -- same encoding name,
     and none at all when the input had none.
+
+    lxml writes the declaration with single quotes
+    (``<?xml version='1.0' encoding='UTF-8'?>``) where Word and every other
+    producer writes double ones. It is normalized to the double-quoted form
+    here (F12), so an SVG part matches the rest of the package rather than
+    announcing which library last touched it.
     """
     from lxml import etree
 
@@ -178,10 +187,13 @@ def _serialize(root, data: bytes) -> bytes:
     encoding = (
         encoding_match.group(1).decode("ascii", "replace") if encoding_match else "UTF-8"
     )
-    return etree.tostring(
+    serialized = etree.tostring(
         root,
         encoding=encoding if declaration else "UTF-8",
         xml_declaration=bool(declaration),
+    )
+    return _DOUBLE_QUOTED_DECLARATION.sub(
+        lambda match: match.group(0).replace(b"'", b'"'), serialized, count=1
     )
 
 

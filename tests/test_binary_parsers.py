@@ -745,6 +745,14 @@ class TestSvg:
         assert b"inkscape" not in result.data
         assert b"sodipodi" not in result.data
 
+    def test_the_declaration_is_written_the_way_word_writes_it(self):
+        """F12: lxml emits single quotes; every producer writes double."""
+        result = svg.strip(fx.build_svg())
+
+        assert result.data.startswith(b'<?xml version="1.0" encoding="UTF-8"?>'), (
+            result.data[:60]
+        )
+
     def test_malformed_svg_fails_closed(self):
         broken = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><rect'
         result = svg.strip(broken)
