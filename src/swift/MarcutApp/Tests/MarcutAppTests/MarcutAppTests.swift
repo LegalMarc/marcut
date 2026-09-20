@@ -4296,6 +4296,112 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(viewModel.recomputeCount, generationRecomputes, "the generation key actually changed")
     }
 
+    /// F1 (S7 review): the empty residual table used to claim, unconditionally, that
+    /// the post-scrub scan had run and found nothing. On an inspection report the scan
+    /// never runs at all, and a failed scan is not a clean result either, so the empty
+    /// state must say which of the three it is.
+    func testResidualEmptyStateDistinguishesScanPerformedNotPerformedAndFailed() throws {
+        let performed = try makeInventoryJSON(mode: "scrub", residualScan: ["performed": true, "residuals": 0])
+        let notPerformed = try makeInventoryJSON(
+            residualScan: ["performed": false, "reason": "no output package"]
+        )
+        let failed = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": false, "reason": "scan failed"],
+            warnings: [["code": "RESIDUAL_SCAN_FAILED", "message": "boom"]]
+        )
+
+        XCTAssertEqual(performed.residualScanPerformed, true)
+        XCTAssertNil(performed.residualScanReason)
+        XCTAssertEqual(notPerformed.residualScanPerformed, false)
+        XCTAssertEqual(notPerformed.residualScanReason, "no output package")
+        XCTAssertEqual(failed.residualScanReason, "scan failed")
+
+        let viewModel = makeExplorerViewModel()
+
+        viewModel.apply(performed)
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("found none"))
+        XCTAssertFalse(viewModel.residualEmptyState.message.contains("Warnings"))
+
+        viewModel.apply(notPerformed)
+        XCTAssertEqual(viewModel.residualEmptyState.title, "No residual scan")
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("inspection report"))
+        XCTAssertFalse(
+            viewModel.residualEmptyState.message.contains("found none"),
+            "an inspection report must not claim a scan that never ran"
+        )
+
+        viewModel.apply(failed)
+        XCTAssertEqual(viewModel.residualEmptyState.title, "The residual scan did not complete")
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("Warnings"))
+    }
+
+    /// N1: "performed: false, reason: no output package" is not only the inspection-report
+    /// shape -- a SCRUB run whose output package was missing on disk when the scan went
+    /// looking writes exactly the same object. Calling that an inspection report tells the
+    /// user nothing ran because nothing was meant to run, which is the opposite of the truth.
+    func testResidualEmptyStateDistinguishesAScrubWithAMissingOutputPackage() throws {
+        let missingOutput = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": false, "reason": "no output package"],
+            warnings: [["code": "RESIDUAL_SCAN_NO_OUTPUT", "message": "output missing"]]
+        )
+        XCTAssertEqual(missingOutput.mode, .scrub)
+        XCTAssertEqual(missingOutput.residualScanPerformed, false)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(missingOutput)
+        let state = viewModel.residualEmptyState
+        XCTAssertEqual(state.title, "The residual scan did not complete")
+        XCTAssertTrue(state.message.contains("could not be found"))
+        XCTAssertTrue(state.message.contains("Warnings"))
+        XCTAssertFalse(
+            state.message.contains("inspection report"),
+            "a scrub run whose output went missing is not an inspection report"
+        )
+        XCTAssertFalse(
+            state.message.contains("found none"),
+            "no scan ran, so nothing may claim a clean result"
+        )
+    }
+
+    /// F1 (S7 review): a scan that ran but skipped a part, or ran out of byte budget,
+    /// found none *of what it looked at* -- the empty state has to qualify itself and
+    /// point at the warning that says what was skipped.
+    func testResidualEmptyStateQualifiesATruncatedScan() throws {
+        let skippedPart = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": ["word/media/huge.tiff"]],
+            warnings: [["code": "RESIDUAL_SCAN_PART_SKIPPED", "message": "too large"]]
+        )
+        XCTAssertTrue(skippedPart.residualScanTruncated)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(skippedPart)
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("did not reach every part"))
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("Warnings"))
+
+        let exhausted = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "budget_exhausted": true],
+            warnings: [["code": "RESIDUAL_SCAN_BUDGET_EXHAUSTED", "message": "budget"]]
+        )
+        XCTAssertTrue(exhausted.residualScanTruncated)
+
+        // The stats alone are enough, for a writer that emitted them without a warning.
+        let statsOnly = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": ["word/media/huge.tiff"]]
+        )
+        XCTAssertTrue(statsOnly.residualScanTruncated)
+
+        let clean = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": [], "budget_exhausted": false]
+        )
+        XCTAssertFalse(clean.residualScanTruncated)
+    }
+
     /// N6: residual rows are memoized on the same (derivedKey, sortOrder) cache the
     /// observations use, instead of `ResidualsIntegritySectionView` sorting inline in
     /// its `body` on every render.
@@ -5095,15 +5201,136 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
-    /// The explorer's action persists only when the checkbox asked it to, and
-    /// persists before the run rather than after it.
+    /// N3: the snapshot/restore pair's three branches, driven directly rather than
+    /// through a scrub run. The one that has no coverage anywhere else is
+    /// **unset -> unset**: `snapshotMetadataSettingsEnvironment` stores `.some(nil)`
+    /// for a key that is currently unset, and only because it binds the value to a
+    /// named `let` first. Written as `values[key] = getenv(key).map { ... }` the
+    /// `[String: String?]` double-optional collapses, Swift reads the `nil` as
+    /// "remove this entry", the key never appears in the snapshot at all, and
+    /// `restoreMetadataSettingsEnvironment` then leaves behind whatever the
+    /// overriding run set -- which is the exact leak S6 review F1 fixed.
+    func testMetadataSettingsEnvironmentSnapshotRestoresUnsetAndSetKeys() throws {
+        let keys = ProcessRunner.metadataSettingsEnvironmentKeys
+        XCTAssertEqual(keys.count, 3, "the snapshot covers exactly the keys the apply sets")
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // A known starting state: one key unset, one carrying a value, one empty.
+        let absentKey = keys[0]
+        let presentKey = keys[1]
+        let emptyKey = keys[2]
+        unsetenv(absentKey)
+        setenv(presentKey, "saved-value", 1)
+        setenv(emptyKey, "", 1)
+
+        let snapshot = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        XCTAssertEqual(
+            snapshot.count,
+            keys.count,
+            "an unset key must be stored as .some(nil), not dropped -- a shorter snapshot is the double-optional trap"
+        )
+        XCTAssertTrue(snapshot.keys.contains(absentKey))
+        XCTAssertEqual(snapshot[absentKey], String?.none, "the unset key is recorded as 'was unset'")
+        XCTAssertEqual(snapshot[presentKey], "saved-value")
+        XCTAssertEqual(snapshot[emptyKey], "", "'was empty string' must stay distinct from 'was unset'")
+
+        // What an overriding run does to all three.
+        for key in keys { setenv(key, "override", 1) }
+        for key in keys {
+            XCTAssertEqual(getenv(key).map { String(cString: $0) }, "override")
+        }
+
+        ProcessRunner.restoreMetadataSettingsEnvironment(snapshot)
+
+        XCTAssertNil(
+            getenv(absentKey),
+            "a key absent before the override must be absent after the restore, not left carrying it"
+        )
+        XCTAssertEqual(getenv(presentKey).map { String(cString: $0) }, "saved-value")
+        XCTAssertEqual(getenv(emptyKey).map { String(cString: $0) }, "")
+    }
+
+    /// N2: the busy gate at the top of `startMetadataScrub` is checked before an `await`,
+    /// so on its own it describes the app as it was when the user clicked. A batch (or a
+    /// second explorer scrub) that starts while `resolveOutputDirectory` is suspended must
+    /// not find this run already past its gate -- both would then queue on the one FIFO
+    /// Python worker thread and the second would sit there until the bridge watchdog
+    /// reported a failure that was really a queue. The hook makes that window happen on
+    /// demand: it flips the app to busy mid-resolution, and the run must bail without
+    /// reaching the bridge.
     @MainActor
-    func testRecommendedScrubActionPersistsOnlyWhenAsked() {
+    func testMetadataScrubBailsWhenTheAppGoesBusyDuringOutputResolution() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
         let defaults = RedactionCharacterizationHarness.makeDefaults()
-        MetadataCleaningSettings.balanced.save(defaults: defaults)
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
-        let item = createTestDocumentItem()
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
         viewModel.items = [item]
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // Nothing is busy at the click, so the entry gate passes; the app goes busy while
+        // the output directory is being resolved.
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+        viewModel.metadataScrubResolutionHook = { [weak viewModel] in
+            viewModel?.isPythonInitializing = true
+        }
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+        XCTAssertFalse(ran, "a scrub whose app went busy mid-resolution must bail, not queue")
+        XCTAssertTrue(
+            runner.recorder.events.filter { $0.method == "scrubMetadataOnlyAsync" }.isEmpty,
+            "nothing may reach the Python worker thread once the re-check fails"
+        )
+
+        // The same run with no interruption still goes through, so the re-check is not
+        // simply blocking the action.
+        viewModel.metadataScrubResolutionHook = nil
+        viewModel.isPythonInitializing = false
+        let secondRun = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+        XCTAssertTrue(secondRun)
+        XCTAssertEqual(runner.recorder.events.filter { $0.method == "scrubMetadataOnlyAsync" }.count, 1)
+    }
+
+    /// F3 (S7 review): the checkbox persists, but only for a run that actually
+    /// started. It used to save first, so a scrub the busy gate refused still
+    /// rewrote the user's saved settings from an action that did nothing.
+    @MainActor
+    func testRecommendedScrubActionPersistsOnlyWhenAskedAndOnlyWhenTheRunStarts() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+        MetadataCleaningSettings.balanced.save(defaults: defaults)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        viewModel.runnerProvider = { RecordingRedactionRunner() }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
 
         var recommended = MetadataCleaningSettings.balanced
         recommended.cleanEditorState = true
@@ -5111,13 +5338,74 @@ final class MarcutAppTests: XCTestCase {
         let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
         XCTAssertEqual(actions.currentMetadataSettings(), .balanced)
 
-        // The runner is unavailable in this test, so the scrub itself is a no-op;
-        // the persistence decision is made before it and is what this pins.
+        // Unchecked: a completed run still leaves the saved settings alone.
         actions.scrubWithRecommendedSettings?(recommended, false)
+        await settleExplorerScrubTask()
         XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), .balanced)
 
+        // Checked, and the run starts: persisted.
         actions.scrubWithRecommendedSettings?(recommended, true)
+        await settleExplorerScrubTask(until: { MetadataCleaningSettings.load(defaults: defaults) == recommended })
         XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), recommended)
+
+        // Checked, but the app is busy so the run never starts: nothing is persisted.
+        MetadataCleaningSettings.balanced.save(defaults: defaults)
+        viewModel.isPythonInitializing = true
+        var other = MetadataCleaningSettings.balanced
+        other.cleanChartCaches = true
+        actions.scrubWithRecommendedSettings?(other, true)
+        await settleExplorerScrubTask()
+        XCTAssertEqual(
+            MetadataCleaningSettings.load(defaults: defaults), .balanced,
+            "a scrub the busy gate refused must not rewrite the saved settings"
+        )
+    }
+
+    /// F3 (S7 review): the post-`await` busy re-check used to `return false` in
+    /// silence, and every caller discards that flag -- the user clicked Scrub and
+    /// nothing whatsoever happened. It now reports through the same item-error path
+    /// the output-resolution failure uses.
+    @MainActor
+    func testMetadataScrubReportsWhenItBailsOnTheBusyRecheck() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        viewModel.runnerProvider = { RecordingRedactionRunner() }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+        viewModel.metadataScrubResolutionHook = { [weak viewModel] in
+            viewModel?.isPythonInitializing = true
+        }
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+
+        XCTAssertFalse(ran)
+        XCTAssertEqual(item.status, .failed)
+        let message = try XCTUnwrap(item.errorMessage)
+        XCTAssertTrue(message.contains("busy with another document"), "got: \(message)")
+        XCTAssertTrue(message.contains("try the scrub again"))
+    }
+
+    /// The explorer's scrub action hands its work to a detached `Task`; this waits for
+    /// that task to reach the state the assertion is about (or gives up, so the
+    /// assertion reports the real disagreement rather than hanging).
+    @MainActor
+    private func settleExplorerScrubTask(until condition: @MainActor () -> Bool = { false }) async {
+        for _ in 0 ..< 150 {
+            if condition() { return }
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
     }
 
     // MARK: - Metadata settings: Python parity fixture
@@ -5643,7 +5931,9 @@ final class MarcutAppTests: XCTestCase {
         softwareFingerprint: [String: Any] = [:],
         package: [String: Any]? = nil,
         diff: [String: Any]? = nil,
-        sessions: [String: Any]? = nil
+        sessions: [String: Any]? = nil,
+        residualScan: [String: Any]? = nil,
+        warnings: [[String: Any]] = []
     ) throws -> MetadataInventory {
         var body: [String: Any] = [
             "inventory_version": 2,
@@ -5665,6 +5955,12 @@ final class MarcutAppTests: XCTestCase {
         }
         if let sessions {
             body["sessions"] = sessions
+        }
+        if let residualScan {
+            body["residual_scan"] = residualScan
+        }
+        if !warnings.isEmpty {
+            body["warnings"] = warnings
         }
 
         let data = try JSONSerialization.data(withJSONObject: body)

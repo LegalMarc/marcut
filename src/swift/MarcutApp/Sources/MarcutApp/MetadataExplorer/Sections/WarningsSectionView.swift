@@ -73,11 +73,29 @@ struct WarningsSectionView: View {
     }
 }
 
+/// The three strings a `ExplorerEmptyState` renders, as a value a view model can
+/// decide and a test can assert without touching SwiftUI (F1, S7 review).
+struct ExplorerEmptyStateContent: Equatable {
+    let systemImage: String
+    let title: String
+    let message: String
+}
+
 /// Shared "there is nothing here, and that is fine" panel.
 struct ExplorerEmptyState: View {
     let systemImage: String
     let title: String
     let message: String
+
+    init(systemImage: String, title: String, message: String) {
+        self.systemImage = systemImage
+        self.title = title
+        self.message = message
+    }
+
+    init(_ content: ExplorerEmptyStateContent) {
+        self.init(systemImage: content.systemImage, title: content.title, message: content.message)
+    }
 
     var body: some View {
         VStack(spacing: 8) {

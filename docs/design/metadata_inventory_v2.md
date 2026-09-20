@@ -21,8 +21,11 @@ and `docs/METADATA_HARDENING.md`'s probe table is generated from the registry
 (`scripts/gen_metadata_inventory_doc.py`). See "P8: the legacy capture, the
 delegate map, and the generated doc" below. P9, the stretch phase, is
 implemented: SmartArt text is indexed and redacted (see "P9: SmartArt
-redaction coverage" below). What remains of the plan is S7 (the Swift
-docs). P7 closes the last three empty sections of the
+redaction coverage" below). S7 (the Swift docs) is done:
+`docs/design/metadata_explorer_native.md` is the condensed Swift design
+record, and `docs/USER_GUIDE.md`, `docs/TECHNICAL_ARCHITECTURE.md`, `CLAUDE.md`
+and the INDEX carry the explorer and the settings mirror. Every phase of the
+plan has landed. P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
 `correlation_ids` (a new `ProbeFinding.correlation_values` channel wired
@@ -65,9 +68,9 @@ container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
 its bounded nested-package recursion, and the two inventory fields the
 Swift side found permanently empty (`PackagePart.export_path`,
 `nested_depth`). P1: the OPC package layer
-Status: **Phases P1, S1, P2, S2, S3, S4, S5 and S6 implemented; the S2 review
+Status: **Phases P1, S1, P2, S2, S3, S4, S5, S6 and S7 implemented; the S2 review
 (F1-F9, O1, O2, O4), its re-review (N1-N6), the S3 review (F1-F10, N4 residual),
-the S4 and S5 reviews and the S6 review (F1-F4) are closed** -- every finding fixed with its own test, see the S2 and S3 sections
+the S4 and S5 reviews, the S6 review (F1-F4) and the S7 review (F1-F7: the residual-scan empty state, the explorer scrub's busy bail and settings persistence, the content-leakage empty state, and the doc corrections) are closed, as are the three S6 follow-ups (N1 the suite count, N2 the scrub gate's post-suspension re-check, N3 the snapshot/restore branch test)** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 75
@@ -1498,7 +1501,10 @@ these three, deliberately deferred rather than folded into that pass:
   Python+Swift change, not a one-file fix.
 ## Swift explorer (S2)
 
-`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`.
+`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`. The condensed Swift
+design record -- file layout, data flow, the S1-S6 decisions and the open
+follow-ups -- is `docs/design/metadata_explorer_native.md`; this document stays
+the contract and the phase status for both sides.
 
 | File | Owns |
 |---|---|
@@ -2108,6 +2114,17 @@ asked for it.
   (F2) took the half that mattered: their **labels** now come from the registry
   through `legacyItem(_:description:warning:binding:)`, so nothing spells a label
   twice, while their descriptions and bindings stay hand-written.
+- **The explorer's scrub gate is re-checked after the output-directory resolution
+  (N2).** `startMetadataScrub` checked `isBusyForPythonWork` and then awaited
+  `OutputArtifactManager.resolveOutputDirectory`, which suspends -- under the Downloads
+  preference it awaits a real file-access grant, which takes as long as the user takes.
+  A batch, or a second explorer scrub, starting inside that window passed its own entry
+  check while this run sat suspended past its own, and both then queued on the single
+  FIFO Python worker thread, where the second waits out the 120 s bridge watchdog and is
+  reported as a failure that is really a queue (S4's F3, one method along). The predicate
+  is re-checked on the near side of the call and the run bails rather than queueing. The
+  suspension is made to happen on demand by `metadataScrubResolutionHook`, a seam
+  production never installs, in the same spirit as `presentInventoryWindow`.
 - **"Setting not available in this version" is kept, not deleted.** It is now
   unreachable for any key this Python version emits (a test walks all 93), but an
   inventory written by a newer engine can still name one, and silently opening an
@@ -2602,9 +2619,14 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-387 tests, 4 skipped, 0 failures as of the S6 review closure (382 at S6), up
-from 363 at the S5 review closure and 309 at the S3 review closure
-(2026-09-19).
+392 tests, 4 skipped, 0 failures as of the S7 review closure (389 after the S6
+follow-ups, 387 at the S6 review closure, 382 at S6), up from 363 at the S5
+review closure and 309 at the S3 review closure (2026-09-19).
+
+S7's review closure adds: the residual empty state across scan performed /
+not performed / failed and the truncated-scan qualification, and the explorer
+scrub action persisting only on a run that started plus the reported busy
+bail.
 
 S6 adds: the inventory-v2 preset values and the three legacy-profile upgrade
 cases (Maximum, Balanced, None) plus the custom one, the profile export/import

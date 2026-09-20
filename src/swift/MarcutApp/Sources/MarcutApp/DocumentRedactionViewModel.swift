@@ -85,6 +85,16 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// testable without an application object.
     var presentInventoryWindow: ((DocumentItem, MetadataInventoryStore.Kind) -> Bool)?
 
+    /// Seam standing in for whatever happens *during* `startMetadataScrub`'s output-directory
+    /// resolution -- the suspension its busy re-check exists to cover (N2).
+    ///
+    /// `resolveOutputDirectory` is `async` and, under the Downloads preference, awaits a real
+    /// file-access grant that can take as long as the user takes. A batch started in that
+    /// window would leave the explorer's scrub queued behind it on the single FIFO Python
+    /// worker thread -- the same failure mode as S4's F3, one method along. Production never
+    /// installs this; a test does, to make the window happen on demand instead of racing it.
+    var metadataScrubResolutionHook: (() async -> Void)?
+
     /// The observable mirror of `BatchCoordinator.processingTasks` being non-empty,
     /// written by the coordinator itself whenever a run registers or finishes.
     ///

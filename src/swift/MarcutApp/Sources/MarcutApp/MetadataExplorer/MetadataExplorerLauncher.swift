@@ -93,14 +93,19 @@ extension DocumentRedactionViewModel {
             },
             scrubWithRecommendedSettings: { [weak self, weak item] settings, persist in
                 guard let self, let item else { return }
-                // Persisting is the user's explicit checkbox, and it happens before
-                // the run so that a cancelled or failed scrub still leaves the
-                // settings they asked to keep.
-                if persist {
-                    settings.save(defaults: self.defaults)
-                }
                 Task { @MainActor in
-                    await self.startMetadataScrub(for: item, overridingSettings: settings)
+                    // Persisting is the user's explicit checkbox, but it waits for the
+                    // run to have completed -- `startMetadataScrub` awaits the scrub
+                    // itself, so this resumes once the run has started and finished,
+                    // failed or not (F3, S7 review). It used to happen first, so a
+                    // scrub the busy gate refused outright still changed the user's
+                    // saved settings on their behalf -- a side effect from an action
+                    // that did nothing. A run that started and then failed still
+                    // persists: they asked to keep these settings, and the attempt was
+                    // real.
+                    let started = await self.startMetadataScrub(for: item, overridingSettings: settings)
+                    guard started, persist else { return }
+                    settings.save(defaults: self.defaults)
                 }
             },
             currentMetadataSettings: { [weak self] in
@@ -307,11 +312,33 @@ extension DocumentRedactionViewModel {
             baseDestination: nil,
             isMetadataOperation: true
         ) else {
-            let message = "\(item.url.lastPathComponent): \(outputArtifactManager.outputLocationErrorMessage())"
-            item.status = .failed
-            item.errorMessage = message
-            outputArtifactManager.setMetadataReportError(message, needsPermissionRetry: true, item: item)
-            updateState()
+            failMetadataScrub(
+                item,
+                message: "\(item.url.lastPathComponent): \(outputArtifactManager.outputLocationErrorMessage())",
+                needsPermissionRetry: true
+            )
+            return false
+        }
+        await metadataScrubResolutionHook?()
+        // N2: the busy gate above was checked before an `await`, so it only described the
+        // app as it was when the menu item was clicked. `resolveOutputDirectory` suspends
+        // (under the Downloads preference it awaits a file-access grant), and a batch or a
+        // second explorer scrub starting in that window would pass its own entry check while
+        // this one was suspended -- both then queue on the single FIFO Python worker thread,
+        // where the second sits until the bridge watchdog reports a failure that is really a
+        // queue. Re-checked on the near side of the call, the same way S4's F3 re-checks
+        // re-inspect at the click.
+        //
+        // F3 (S7 review): this bail used to be silent, and every caller discards the
+        // returned flag, so the user clicked Scrub and nothing at all happened. It
+        // reports through the same item-error path the resolution failure above uses.
+        guard !isBusyForPythonWork else {
+            failMetadataScrub(
+                item,
+                message: "\(item.url.lastPathComponent): Marcut became busy with another document; "
+                    + "try the scrub again.",
+                needsPermissionRetry: false
+            )
             return false
         }
         await processRunner.scrubDocumentMetadataOnly(
@@ -321,6 +348,18 @@ extension DocumentRedactionViewModel {
         )
         updateState()
         return true
+    }
+
+    /// The one way `startMetadataScrub` reports a run that never reached Python:
+    /// the item goes to `.failed` with the reason, and the metadata-report error
+    /// banner carries the same text so it is visible without opening the row.
+    private func failMetadataScrub(_ item: DocumentItem, message: String, needsPermissionRetry: Bool) {
+        item.status = .failed
+        item.errorMessage = message
+        outputArtifactManager.setMetadataReportError(
+            message, needsPermissionRetry: needsPermissionRetry, item: item
+        )
+        updateState()
     }
 
     /// Opens Settings focused on one metadata setting. Returns false when this build

@@ -27,6 +27,14 @@ extension JSONValue {
         return nil
     }
 
+    /// The value when it really is a boolean. A `0`/`1` or a `"true"` string is
+    /// not coerced here for the same reason `stringValue` does not coerce a
+    /// number: a contract flag is written as a JSON boolean or it is absent.
+    var boolValue: Bool? {
+        if case let .bool(value) = self { return value }
+        return nil
+    }
+
     var intValue: Int? {
         switch self {
         case let .int(value): value
