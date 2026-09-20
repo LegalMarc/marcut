@@ -163,6 +163,29 @@ class TestPng:
         assert png.inspect(png.strip(fx.build_png()).data) == []
 
 
+class TestIccpRecompression:
+    """An already-clean profile must come back byte-for-byte."""
+
+    @staticmethod
+    def _iccp_chunk(data: bytes) -> bytes:
+        payloads = _png_chunks(data).get(b"iCCP")
+        assert payloads, "no iCCP chunk"
+        return payloads[0]
+
+    def test_a_clean_profile_is_not_re_deflated(self):
+        stripped = png.strip(fx.build_png()).data
+        again = png.strip(stripped)
+
+        assert not again.changed
+        assert self._iccp_chunk(again.data) == self._iccp_chunk(stripped)
+
+    def test_a_dirty_profile_is_still_rewritten(self):
+        original = fx.build_png()
+        result = png.strip(original)
+        assert result.changed
+        assert self._iccp_chunk(result.data) != self._iccp_chunk(original)
+
+
 class TestPartialStrip:
     """A nested profile we cannot scrub is kept -- and said out loud."""
 

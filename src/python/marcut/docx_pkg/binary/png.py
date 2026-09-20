@@ -218,6 +218,12 @@ def strip(data: bytes) -> StripResult:
                 partial.append(f"PNG iCCP profile not scrubbed ({scrubbed.unsupported})")
                 out.extend(_chunk_bytes(chunk_type, payload))
                 continue
+            if not scrubbed.changed:
+                # Already clean. Re-deflating it at level 9 would rewrite the
+                # chunk for nothing -- different bytes, identical profile --
+                # which makes `changed` lie and defeats idempotence.
+                out.extend(_chunk_bytes(chunk_type, payload))
+                continue
             out.extend(_chunk_bytes(chunk_type, prefix + zlib.compress(scrubbed.data, 9)))
             removed.extend(scrubbed.removed)
             continue
