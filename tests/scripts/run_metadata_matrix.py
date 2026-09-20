@@ -9,9 +9,16 @@ from typing import Dict, List, Tuple
 
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+TESTS_ROOT = Path(__file__).resolve().parents[1]
+#: F8: ``--leak-corpus`` imports ``tests.docx_io_golden.fixtures``, which
+#: only resolves with the *repository* root on the path. Running a script
+#: puts its own directory on ``sys.path``, never the working directory,
+#: so neither root is there on the documented invocation
+#: (``PYTHONPATH=src/python python3 tests/scripts/run_metadata_matrix.py``).
+REPO_ROOT = TESTS_ROOT.parent
+for _entry in (REPO_ROOT, TESTS_ROOT):
+    if str(_entry) not in sys.path:
+        sys.path.insert(0, str(_entry))
 
 from marcut.docx_io import MetadataCleaningSettings  # noqa: E402 -- must follow the sys.path fixup above
 from marcut import pipeline  # noqa: E402 -- must follow the sys.path fixup above
