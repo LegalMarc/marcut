@@ -780,54 +780,6 @@ class MetadataHardener:
                 )
                 self._record_setting_failure("clean_headers_footers", detail=str(exc))
 
-        if settings.clean_alt_text:
-            try:
-                for root in self._iter_part_elements():
-                    for el in root.iter():
-                        if el.tag == '{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr':
-                            if 'descr' in el.attrib:
-                                el.attrib['descr'] = ""
-                            if 'title' in el.attrib:
-                                el.attrib['title'] = ""
-            except Exception as exc:
-                self._append_warning(
-                    "ALT_TEXT_CLEAN_FAILED",
-                    "Alt-text cleanup failed.",
-                    str(exc),
-                )
-                self._record_setting_failure("clean_alt_text", detail=str(exc))
-
-        if settings.clean_language_settings:
-            try:
-                for root in self._iter_part_elements():
-                    for el in list(root.iter(qn('w:lang'))):
-                        parent = el.getparent()
-                        if parent is not None:
-                            parent.remove(el)
-            except Exception as exc:
-                self._append_warning(
-                    "LANGUAGE_SETTINGS_CLEAN_FAILED",
-                    "Language settings cleanup failed.",
-                    str(exc),
-                )
-                self._record_setting_failure("clean_language_settings", detail=str(exc))
-
-        if settings.clean_form_defaults:
-            try:
-                for root in self._iter_part_elements():
-                    for tag in (qn('w:default'), qn('w:result')):
-                        for el in list(root.iter(tag)):
-                            parent = el.getparent()
-                            if parent is not None:
-                                parent.remove(el)
-            except Exception as exc:
-                self._append_warning(
-                    "FORM_DEFAULTS_CLEAN_FAILED",
-                    "Form-default cleanup failed.",
-                    str(exc),
-                )
-                self._record_setting_failure("clean_form_defaults", detail=str(exc))
-
         if settings.clean_hyperlink_urls:
             try:
                 self._unlink_hyperlinks()

@@ -174,20 +174,20 @@ some are on in that preset.
 | `settings.proof_state` | w:settings/w:proofState | software_device | info | `clean_spell_grammar_state` | ON | off | off | `zip_stream` | `word/settings.xml` |
 | `settings.rsids` | w:settings/w:rsids | correlation_ids | high | `clean_rsids` | ON | ON | off | `zip_stream` | `word/settings.xml` |
 | `story.alt_chunks` | Imported content parts (w:altChunk / afchunk.mht) and subdocuments | content_leakage | high | `clean_alt_chunks` | ON | off | off | `zip_stream` | `word/document.xml`, `word/afchunk*.mht` |
-| `story.alt_text` | Drawing alt text and names | content_leakage | medium | `clean_alt_text` | ON | ON | off | `object_graph` | `word/document.xml` |
+| `story.alt_text` | Drawing alt text and names | content_leakage | medium | `clean_alt_text` | ON | ON | off | `zip_stream` | `word/document.xml` |
 | `story.alternate_content` | mc:AlternateContent blocks | container | low | `clean_alternate_content` | ON | off | off | `object_graph` | `word/document.xml` |
 | `story.bookmarks_auto` | Word's automatic bookmarks (_GoBack, _Hlk*, unreferenced _Toc*) | correlation_ids | low | `clean_bookmarks_auto` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
 | `story.bookmarks_user` | User-named bookmarks | correlation_ids | info | -- | -- | -- | -- | `report_only` | `word/document.xml` |
 | `story.data_bindings` | Content-control data bindings | correlation_ids | medium | `clean_data_bindings` | ON | ON | off | `object_graph` | `word/document.xml` |
 | `story.editor_permissions` | Editing-permission ranges and the editors they name | identity | high | `clean_editor_permissions` | ON | ON | off | `zip_stream` | `word/document.xml` |
 | `story.field_caches` | Cached results of date, time, count and revision fields | timestamps | medium | `clean_field_caches` | ON | off | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
-| `story.form_defaults` | Form-field default/result values | content_leakage | low | `clean_form_defaults` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.form_defaults` | Form-field default/result values | content_leakage | low | `clean_form_defaults` | ON | off | off | `zip_stream` | `word/document.xml` |
 | `story.hidden_text` | Runs marked hidden | content_leakage | high | `clean_hidden_text` | ON | ON | off | `object_graph` | `word/document.xml` |
 | `story.hyperlinks` | w:hyperlink anchors, tooltips and document locations | locations_paths | low | `clean_hyperlink_urls` | ON | off | off | `zip_stream` | `word/document.xml` |
 | `story.identity_fields` | Field codes naming a user, template, path or external source | identity | high | `clean_identity_fields` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
 | `story.ink_elements` | Inline ink elements | identity | medium | `clean_ink_annotations` | ON | off | off | `object_graph` | `word/document.xml` |
 | `story.invisible_objects` | Shapes hidden by style | content_leakage | medium | `clean_invisible_objects` | ON | ON | off | `object_graph` | `word/document.xml` |
-| `story.language_settings` | Run/paragraph language tags | software_device | low | `clean_language_settings` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.language_settings` | Run/paragraph language tags | software_device | low | `clean_language_settings` | ON | off | off | `zip_stream` | `word/document.xml` |
 | `story.microsoft_namespaces` | Elements in Microsoft extension namespaces | software_device | low | `clean_microsoft_extension_xml` | ON | off | off | `zip_stream` | -- |
 | `story.nonstandard_namespaces` | Elements in namespaces outside the OOXML core | container | low | `clean_nonstandard_xml` | ON | off | off | `zip_stream` | -- |
 | `story.original_filenames` | Original image filenames in drawing and VML names | content_leakage | medium | `clean_original_filenames` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml` |

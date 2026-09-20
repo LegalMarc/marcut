@@ -80,9 +80,15 @@ OBJECT_GRAPH_DELEGATES: Dict[str, str] = {
     # relationship under the same setting; the probe covers what the object
     # graph never did, the tooltip/docLocation attributes and the HYPERLINK
     # field code's own address.)
-    "story.alt_text": "scrub_metadata",
-    "story.form_defaults": "scrub_metadata",
-    "story.language_settings": "scrub_metadata",
+    # (P8-F3: ``story.alt_text``, ``story.form_defaults`` and
+    # ``story.language_settings`` left this map. None of them needed the
+    # redaction index: each edits attributes or elements *around* the
+    # indexed text, never the text itself. ``story.alt_text`` owns a
+    # stream-phase ``apply`` now; the other two were always scrubbed in
+    # the stream as well -- ``LegacyZipProbe`` removes ``w:lang`` and
+    # ``w:ffData`` defaults across every ``word/**.xml`` -- so the
+    # object-graph pass was a second, narrower copy of work the ZIP pass
+    # had already done.)
     # Relationship/part removals performed on the live object graph.
     # (F4: these delete the relationship; the part itself goes only when
     # clean_orphaned_parts is on. Fixed in a later phase.)

@@ -2300,7 +2300,7 @@ anywhere, each was checked against the fixture:
   encryption. It is a backlog item; an unopenable package is reported by
   `validate_package` (`ZIP_UNREADABLE`) in the meantime.
 
-### `OBJECT_GRAPH_DELEGATES`: 47 -> 13
+### `OBJECT_GRAPH_DELEGATES`: 47 -> 10
 
 The twenty-eight `docprops.core.*`/`docprops.app.*` entries and the six
 `settings.*` entries left the map: they own a stream-phase `apply` now
@@ -2325,10 +2325,22 @@ did. `clean_spell_grammar_state` joins them too, reversing P5-Q1's
 decision to leave it unpinned: the `w:proofState` normalization is in the
 rewrite now.
 
-**What still delegates, and why.** Thirteen entries, each of which needs
+**What still delegates, and why.** Ten entries, each of which needs
 something the stream phase does not have -- the live object graph, the
 redaction index built over it, or the package's relationship collection.
 `tests/test_docprops_settings_probes.py` pins the list.
+
+Three more left in the final fix pass (P8-F3), because the reason given
+for each was wrong: alt text, form defaults and language tags are
+attributes and elements *around* the indexed text, never the text itself,
+so none of them can invalidate the index. `story.alt_text` owns a
+stream-phase `apply` now (`story._alt_text_apply`, blanking
+`wp:docPr/@descr` and `@title` on every story part, as the hardener did).
+`story.form_defaults` and `story.language_settings` needed no new code at
+all: `LegacyZipProbe` already strips `w:lang` and the `w:default`/
+`w:result` values out of every `word/**.xml`, so the object-graph pass was
+a second, narrower copy of work the ZIP pass had already done -- deleting
+it removes a duplicate pass, not a scrub. The goldens did not move.
 
 | Probe | Why it cannot move yet |
 |---|---|
@@ -2337,9 +2349,6 @@ redaction index built over it, or the package's relationship collection.
 | `story.data_bindings` | Rewrites `w:dataBinding` on content controls the index walks. |
 | `story.watermarks` | Removes the VML/header shapes the index and `_remove_headers_footers` share. |
 | `story.ink_elements` | Deletes `w:ink` from the story tree and the relationship that names it. |
-| `story.alt_text` | Edits `wp:docPr`/`pic:cNvPr` on drawings the index resolves. |
-| `story.form_defaults` | Rewrites `w:ffData` defaults inside indexed runs. |
-| `story.language_settings` | Rewrites `w:lang` on indexed runs and paragraph marks. |
 | `container.vba` | Deletes the relationship from the live `part.rels`, not the ZIP entry. |
 | `container.glossary` | Same, for the glossary document relationship. |
 | `container.hyperlink_rels` | Runs in `harden_document`, before the index is built, and unlinks the relationship the index's hyperlink runs point at. |

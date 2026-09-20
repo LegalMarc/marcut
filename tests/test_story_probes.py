@@ -1020,6 +1020,45 @@ class TestOriginalFilenames:
         assert docpr.get("name").startswith("Screenshot")
 
 
+class TestAltTextInTheStream:
+    """P8-F3: ``story.alt_text`` scrubs in the stream now, not on the graph.
+
+    Alt text is an attribute of a drawing, never indexed text, so the
+    object-graph delegate bought nothing -- and a bare
+    ``rewrite_docx_zip()`` (the CLI's scrub-only path never enters
+    ``MetadataHardener``) left the alt text in place.
+    """
+
+    def _docpr(self, path: str):
+        return next(document_root(path).iter(f"{{{WP_NS}}}docPr"))
+
+    def test_setting_on_blanks_descr_and_title(self, drawings_docx):
+        actions = scrub(drawings_docx, clean_alt_text=True)
+        assert "story.alt_text" in {a.probe_id for a in actions}
+        docpr = self._docpr(drawings_docx)
+        # Blanked, not removed: Word writes the attribute on every drawing.
+        assert docpr.get("descr") == ""
+
+    def test_setting_off_preserves_the_alt_text(self, drawings_docx):
+        scrub(drawings_docx, clean_alt_text=False)
+        assert self._docpr(drawings_docx).get("descr") == "a screenshot"
+
+    def test_a_header_is_scrubbed_too(self, tmp_path):
+        header = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:hdr xmlns:w="{W}" xmlns:wp="{WP_NS}"><w:p><w:r><w:drawing>'
+            '<wp:inline><wp:docPr id="9" name="Logo" descr="the client logo"/>'
+            "</wp:inline></w:drawing></w:r></w:p></w:hdr>"
+        ).encode("utf-8")
+        path = build_docx(
+            str(tmp_path / "header.docx"),
+            extra_entries={"word/header9.xml": header},
+        )
+        scrub(path, clean_alt_text=True)
+        root = _safe_fromstring(entry(path, "word/header9.xml"))
+        assert next(root.iter(f"{{{WP_NS}}}docPr")).get("descr") == ""
+
+
 LINKED_IMAGE_TARGET = "https://cdn.example/matters/acme/logo.png"
 
 LINKED_IMAGE_BODY = (

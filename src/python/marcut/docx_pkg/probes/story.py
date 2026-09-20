@@ -311,6 +311,55 @@ _SCAN_PROBES: Tuple[Tuple[Any, ...], ...] = (
 )
 
 
+def _alt_text_apply(spec, editor, settings, plan, ctx) -> bool:
+    """Blank ``wp:docPr/@descr`` and ``@title`` on every story part (P8-F3).
+
+    The same edit ``MetadataHardener`` used to make on the object graph,
+    moved to the stream: alt text is an *attribute of a drawing*, not
+    indexed text, so nothing here needs the redaction index -- which was
+    the only reason the delegate existed. The attributes are blanked
+    rather than removed, exactly as before, because Word writes them on
+    every drawing and a missing ``descr`` is a different document from an
+    empty one.
+    """
+    del plan
+    if not settings.clean_alt_text or not is_story_entry(editor.name):
+        return False
+    root = editor.parse()
+    if root is None:
+        return False
+    cleared = 0
+    for element in root.iter(f"{{{_WP}}}docPr"):
+        for attribute in ("descr", "title"):
+            if element.get(attribute):
+                element.set(attribute, "")
+                cleared += 1
+    if not cleared:
+        return False
+    editor.write(root)
+    ctx.record(
+        spec.id,
+        Action.REMOVED,
+        part=editor.name,
+        detail=f"{cleared} alt-text attribute(s)",
+        locator_value="wp:docPr/@descr",
+    )
+    return True
+
+
+#: ``_SCAN_PROBES`` ids whose scrub happens in the ZIP stream rather than
+#: on the object graph (P8-F3). ``story.alt_text`` owns ``_alt_text_apply``
+#: below; ``story.form_defaults`` and ``story.language_settings`` are
+#: scrubbed by ``LegacyZipProbe``, which strips ``w:lang`` and the
+#: ``w:default``/``w:result`` form values out of every ``word/**.xml`` --
+#: the object-graph pass was a second, narrower copy of that work.
+_STREAM_SCAN_PROBES: Dict[str, Optional[Callable[..., bool]]] = {
+    "story.alt_text": _alt_text_apply,
+    "story.form_defaults": None,
+    "story.language_settings": None,
+}
+
+
 def _scan_row(row: Tuple[Any, ...]) -> Tuple[Any, ...]:
     """Pad a ``_SCAN_PROBES`` row to its full width (leak kind, scanned)."""
     return row if len(row) == 10 else row + (None, False)
@@ -325,7 +374,10 @@ def build_probes() -> List[FunctionProbe]:
                 category=category,
                 default_severity=severity,
                 settings=(setting,),
-                scope=Scope.OBJECT_GRAPH,
+                scope=(
+                    Scope.ZIP_STREAM if probe_id in _STREAM_SCAN_PROBES
+                    else Scope.OBJECT_GRAPH
+                ),
                 glossary_key=glossary,
                 parts=("word/document.xml",),
                 scanned_by_redaction=True,
@@ -333,6 +385,7 @@ def build_probes() -> List[FunctionProbe]:
             _count_findings(
                 scan, locator=locator, leak_kind=leak_kind, leak_scanned=leak_scanned,
             ),
+            _STREAM_SCAN_PROBES.get(probe_id),
         )
         for probe_id, setting, surface, glossary, category, severity, locator, scan,
             leak_kind, leak_scanned in (_scan_row(row) for row in _SCAN_PROBES)
