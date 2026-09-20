@@ -632,7 +632,7 @@ either way it is entered.
 | `MARCUT_INVENTORY_MAX_PARTS` | 2000 | Package part-list cap |
 | `MARCUT_INVENTORY_MAX_LEAKS` (P5) | 500 | Cap on `content_leakage` entries; over it, `INVENTORY_LEAKS_TRUNCATED` |
 | `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
-| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `samples` and `paragraph_refs` (live since P7; the run-length-encoded strip, which is what the explorer actually paints and is orders of magnitude smaller, survives both); (4) sessions that wrote nothing -- no paragraph and no character coverage, which the strip never points at (F6); (5) observations below `medium` severity, entirely; (6) every remaining sample, `medium` and above included. Still over budget after all six: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
+| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `samples` and `paragraph_refs` (live since P7; the run-length-encoded strip, which is what the explorer actually paints and is orders of magnitude smaller, survives both); (4) sessions that wrote nothing -- no paragraph and no character coverage, which the strip never points at, so this step alone can never leave an undescribed index behind (F6; the later steps and the session cap can, and the explorer renders that state explicitly -- S5 F4); (5) observations below `medium` severity, entirely; (6) every remaining sample, `medium` and above included. Still over budget after all six: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (P4) | 2 | How many packages deep `probes/embeddings.py` will open and scrub: the document is depth 0, an embedded `.docx` depth 1. Exceeding it emits `NESTED_PACKAGE_DEPTH_EXCEEDED` and the nested package is left alone, never silently skipped. Also bounds the inventory's nested `PackagePart` listing and the deep explorer's nested export. It does *not* bound `binary/cfb.py`, which has no recursion to bound: a Compound File's `Package` stream is read once and handed back to the probe, and it is the probe's own descent that this cap governs (F11) |
 | `MARCUT_NESTED_PACKAGE_MAX_BYTES` (P4) | 32 MiB | Largest embedded object or Compound File stream that is read at all, for inspection or for scrubbing. Over it: `NESTED_PACKAGE_TOO_LARGE`, and for an OLE stream a `BinaryParseError` that fails the strip closed |
@@ -1028,6 +1028,15 @@ with a behaviour test that fails without it.
   (500), coverage first, indices never renumbered,
   `INVENTORY_SESSIONS_TRUNCATED` on truncation; coverage-less sessions are
   step 4 of the byte-budget drop order, ahead of any observation.
+  Dropping a session never invalidates `paragraph_sessions_rle`, because
+  indices are never renumbered -- but it can leave the strip pointing at
+  an index `sessions[]` no longer describes. That is not a defect to fix
+  here; it is the case the explorer renders explicitly (S5 F4: those runs
+  are hatched, the caption and popover say the index is not described by
+  the report, and the summary carries a notice row). Step 4 is ordered
+  first precisely because a coverage-less session is the one the strip
+  never points at, so dropping it cannot produce that state; the cap and
+  the later steps can, and the reader is told when they do.
 - **F7 -- text collisions.** `TokenSet._by_text` keeps the most
   conservative token for a shared text: setting-on over
   expected-preserved, then higher severity.

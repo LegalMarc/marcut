@@ -149,10 +149,27 @@ _SEVERITY_RANK = {
 }
 
 
-def _conservativeness(token: "Token") -> Tuple[bool, int]:
+#: Tie-break for two tokens that share a text and are equally conservative
+#: (P7-N3). ``Token.severity`` is derived from ``expected_preserved``
+#: alone, so it is *always* equal once the first key is -- which left the
+#: winner decided by insertion order, i.e. by the order ``build_token_set``
+#: happens to walk identities, locations and correlation ids. Lower wins.
+#: A structural class (a path, a URL, an email address, a guid) is
+#: preferred over a word-shaped one: those texts match a hit for a
+#: structural reason, and their locator and explanation say something the
+#: reader can act on, where "person"/"org" on the same bytes says only
+#: that a word matched.
+_TOKEN_CLASS_RANK = {
+    "path": 0, "url": 1, "email": 2, "guid": 3, "username": 4,
+    "person": 5, "org": 6,
+}
+
+
+def _conservativeness(token: "Token") -> Tuple[bool, int, int]:
     return (
         token.expected_preserved,
         _SEVERITY_RANK.get(getattr(token.severity, "value", ""), 9),
+        _TOKEN_CLASS_RANK.get(token.token_class, 9),
     )
 
 
@@ -188,6 +205,11 @@ class TokenSet:
         # severity outranks a lower one. Keeping whichever happened to be
         # inserted last would let a disabled setting silence a hit the
         # user did ask to have removed.
+        #
+        # N3: severity cannot discriminate between two tokens that are
+        # equal on the first key -- it is derived from that key -- so the
+        # class breaks the tie (``_TOKEN_CLASS_RANK``) instead of
+        # insertion order.
         self._by_text = {}
         for token in self.tokens:
             key = token.text.lower()
@@ -355,6 +377,23 @@ def _from_label_source(sources: Sequence[str]) -> bool:
     return any(source in _LABEL_VALUE_SOURCES for source in sources or ())
 
 
+#: The ``MSIP_Label_<guid>_<suffix>`` suffixes whose whole value is an
+#: identifier rather than free text (P7-N1). Matched on the lowercased
+#: locator, which is the property name.
+_LABEL_IDENTIFIER_SUFFIXES = ("_siteid", "_actionid")
+
+
+def _is_label_identifier_property(lowered_locator: str) -> bool:
+    """Is this label property's value an identifier, not prose?
+
+    The locator is an xpath ending in the property name, possibly quoted
+    (``op:property[@name='MSIP_Label_{guid}_SiteId']``), so the suffix is
+    matched anywhere after ``msip_label_`` rather than at the very end.
+    """
+    tail = lowered_locator.rpartition("msip_label_")[2]
+    return any(suffix in tail for suffix in _LABEL_IDENTIFIER_SUFFIXES)
+
+
 def _label_governed_texts(inventory_pre: Any) -> Set[str]:
     """Every value a sensitivity label is the reason for, lowercased.
 
@@ -371,27 +410,52 @@ def _label_governed_texts(inventory_pre: Any) -> Set[str]:
     attributed to the label: the label is a documented reason for it to
     still be in the output, so reporting it as a residual would be wrong
     either way.
+
+    P7-N1: only the *identifier* half of a label property is absorbed
+    whole. An ``MSIP_Label_<guid>_SiteId`` (or ``_ActionId``) value is a
+    guid and nothing else, so taking it whole is taking an identifier.
+    ``_Name``, ``_SetDate``, ``_Method``, ``_Owner`` and the rest carry
+    free text -- and a label named after the organization ("Acme
+    Confidential", or just "Acme") used to move the *organization's* token
+    onto ``clean_sensitivity_labels``, an opt-in that is off by default.
+    A real Acme leak anywhere in the output then read as
+    ``expected_preserved``: the label silenced a residual it had nothing
+    to do with. Those suffixes contribute only the guids inside their
+    value (a label's own guid, a tenant guid quoted in a method string),
+    never the prose.
+
+    The limitation this leaves is per *hit*, not per token: a guid that a
+    label carries and some other surface also carries is still attributed
+    to the label wherever it is found, because the token set is keyed by
+    text and a hit does not say which surface put the bytes there. For a
+    guid that is the right trade (a documented retention beats a false
+    residual); it is only wrong for text a label shares with an unrelated
+    identity, which is exactly what this change stops absorbing.
     """
     texts: Set[str] = set()
 
-    def absorb(value: Any) -> None:
+    def absorb(value: Any, *, whole: bool = True) -> None:
         if not isinstance(value, str):
             return
         value = value.strip()
         if not value:
             return
-        texts.add(value.lower())
+        if whole:
+            texts.add(value.lower())
         for match in _GUID_RE.finditer(value):
             texts.add(match.group(0).lower())
 
     for observation in getattr(inventory_pre, "observations", ()) or ():
         locator_value = observation.locator.value if observation.locator else ""
-        if "msip_label_" not in (locator_value or "").lower():
+        lowered_locator = (locator_value or "").lower()
+        if "msip_label_" not in lowered_locator:
             continue
-        absorb(locator_value)
+        # The locator names the property, so its guid is the label's own.
+        absorb(locator_value, whole=False)
         before = observation.before
         if isinstance(before, str):
-            absorb(before.partition("=")[2] if "=" in before else before)
+            value = before.partition("=")[2] if "=" in before else before
+            absorb(value, whole=_is_label_identifier_property(lowered_locator))
 
     for entry in getattr(inventory_pre, "correlation_ids", ()) or ():
         kind = getattr(entry.kind, "value", entry.kind)

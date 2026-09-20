@@ -201,6 +201,95 @@ class TestTokenRules:
         assert all(t.setting == "clean_sensitivity_labels" for t in guid_tokens)
         assert all(t.expected_preserved for t in guid_tokens)
 
+    def _label_property(self, guid: str, suffix: str, value: str) -> Observation:
+        return Observation(
+            id="obs_000001",
+            probe_id="docprops.custom.typed",
+            surface="custom property",
+            category=Category.IDENTITY,
+            severity=Severity.HIGH,
+            part="docProps/custom.xml",
+            locator=Locator(
+                kind=LocatorKind.XPATH,
+                value=f"op:property[@name='MSIP_Label_{guid}_{suffix}']",
+            ),
+            before=f"MSIP_Label_{guid}_{suffix}={value}",
+            setting="clean_custom_properties",
+            setting_enabled=True,
+            action=Action.PRESERVED,
+        )
+
+    def test_a_label_named_after_the_org_does_not_capture_the_org_token(self):
+        """P7-N1: only the identifier half of a label is absorbed whole.
+
+        ``MSIP_Label_<guid>_Name`` is free text. Absorbing it wholesale
+        moved any identity token with the same text onto
+        ``clean_sensitivity_labels`` -- an opt-in that is off by default --
+        so a real leak of the organization's name anywhere in the output
+        read as ``expected_preserved``, silenced by a label that had
+        nothing to do with it.
+        """
+        guid = "11111111-2222-3333-4444-555555555555"
+        tokens = build_token_set(
+            _sources(
+                observations=[self._label_property(guid, "Name", "Northwind")],
+                identities=[
+                    _identity(
+                        IdentityKind.ORG, "Northwind",
+                        sources=("docprops.app.company",), ident="idn_0002",
+                    )
+                ],
+            ),
+            MetadataCleaningSettings(),
+        )
+        org = [t for t in tokens.tokens if t.token_class == "org"]
+        assert [t.text for t in org] == ["Northwind"]
+        assert org[0].setting != "clean_sensitivity_labels"
+        assert not org[0].expected_preserved
+
+    def test_a_guid_inside_a_free_text_label_property_is_still_absorbed(self):
+        """The guids in a ``_Name``/``_SetDate`` value are identifiers and
+        stay label-governed; only the prose around them is let go."""
+        guid = "11111111-2222-3333-4444-555555555555"
+        tenant = "99999999-8888-7777-6666-555555555555"
+        tokens = build_token_set(
+            _sources(
+                observations=[
+                    self._label_property(guid, "Method", f"Privileged {tenant}")
+                ],
+                identities=[
+                    _identity(
+                        IdentityKind.TENANT, tenant,
+                        sources=("docprops.custom.typed",), ident="idn_0003",
+                    )
+                ],
+            ),
+            MetadataCleaningSettings(),
+        )
+        guids = {t.text.lower(): t for t in tokens.tokens if t.token_class == "guid"}
+        assert tenant in guids
+        assert guids[tenant].setting == "clean_sensitivity_labels"
+
+    def test_a_site_id_value_is_still_absorbed_whole(self):
+        guid = "11111111-2222-3333-4444-555555555555"
+        site = "22222222-3333-4444-5555-666666666666"
+        tokens = build_token_set(
+            _sources(
+                observations=[self._label_property(guid, "SiteId", site)],
+                identities=[
+                    _identity(
+                        IdentityKind.TENANT, site,
+                        sources=("docprops.custom.typed",), ident="idn_0004",
+                    )
+                ],
+            ),
+            MetadataCleaningSettings(),
+        )
+        assert all(
+            t.setting == "clean_sensitivity_labels"
+            for t in tokens.tokens if t.token_class == "guid"
+        )
+
     def test_a_label_guid_stays_label_governed_whichever_loop_sees_it_first(self):
         """F1: the identity and correlation loops run before the observation
         loop, so the exception has to be decided before any of them."""
@@ -296,6 +385,31 @@ class TestCollidingTokens:
         token = hits[0][0]
         assert token.expected_preserved is False
         assert token.severity is Severity.HIGH
+
+    @pytest.mark.parametrize("order", [("org", "path"), ("path", "org")])
+    def test_an_equally_conservative_collision_prefers_the_structural_class(
+        self, order
+    ):
+        """P7-N3: severity cannot break this tie -- it is derived from the
+        first key -- so the winner used to be whichever token happened to
+        be inserted last, i.e. the order ``build_token_set`` walks its
+        sources. A path/url/email/guid wins over a person/org on the same
+        text: the structural class is why the bytes match, and its
+        locator and explanation say something the reader can act on."""
+        classes = {
+            "org": Token(
+                text="LEAKHOST", token_class="org",
+                setting="clean_company", setting_enabled=True,
+            ),
+            "path": Token(
+                text="LEAKHOST", token_class="path",
+                setting="clean_unc_paths", setting_enabled=True,
+            ),
+        }
+        token_set = _token_set(*(classes[name] for name in order))
+        hits = token_set.find("value LEAKHOST here")
+        assert hits
+        assert hits[0][0].token_class == "path"
 
     def test_a_collision_is_reported_as_a_real_residual(self, tmp_path):
         path = tmp_path / "collide.docx"
