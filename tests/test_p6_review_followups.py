@@ -481,3 +481,67 @@ class TestCommentMarkersInTheStreamPass:
         assert b"commentReference" not in document
         result = validate_package(str(out))
         assert not [i for i in result.issues if i.code == "COMMENT_REF_DANGLING"]
+
+
+# -- F10/F11: glossary styles, and one plan-phase pass ----------------------
+
+_GLOSSARY_STYLES = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:styles xmlns:w="{_W}">'
+    f'<w:latentStyles w:count="376"><w:lsdException w:name="Normal"/></w:latentStyles>'
+    f'<w:style w:type="paragraph" w:customStyle="1" w:styleId="AcmeGlossaryHeading" '
+    f'w:rsid="00A1B2C3"><w:name w:val="Acme Glossary Heading"/>'
+    f"<w:personalCompose/></w:style>"
+    f"</w:styles>"
+).encode()
+
+
+class TestGlossaryStyleFingerprint:
+    def test_the_glossary_style_table_is_scrubbed_too(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "glossary-styles.docx")
+        _patch_zip(path, {}, {"word/glossary/styles.xml": _GLOSSARY_STYLES})
+        parts = _scrub(path, clean_style_fingerprint=True)
+        styles = parts["word/glossary/styles.xml"]
+        assert b"latentStyles" not in styles
+        assert b"00A1B2C3" not in styles
+        assert b"personalCompose" not in styles
+        assert b"AcmeGlossaryHeading" not in styles
+
+
+class TestPlanPhaseScansOnce:
+    """The bookmark scan and the style/font reference scan used to make a
+    full pass each, so word/document.xml -- routinely the largest XML part
+    in the package -- was read and parsed twice before a single entry was
+    streamed. One shared pass now answers both (F11)."""
+
+    def test_each_part_is_parsed_once_in_the_plan_phase(self, tmp_path: Path, monkeypatch):
+        from marcut.docx_pkg.probes import plan_scan as plan_scan_module
+
+        path = _base_docx(tmp_path, "one-pass.docx")
+        parsed: list = []
+        real = plan_scan_module._safe_fromstring
+
+        def counting(data, *args, **kwargs):
+            parsed.append(len(data))
+            return real(data, *args, **kwargs)
+
+        with zipfile.ZipFile(path) as zin:
+            scannable = {
+                item.filename: len(zin.read(item.filename))
+                for item in zin.infolist()
+                if item.filename.startswith("word/")
+                and item.filename.endswith(".xml")
+                and not item.filename.startswith("word/_rels/")
+            }
+
+        monkeypatch.setattr(plan_scan_module, "_safe_fromstring", counting)
+        _scrub(path, clean_bookmarks_auto=True, clean_style_fingerprint=True,
+               clean_font_fingerprint=True)
+
+        assert parsed, "the plan phase parsed nothing at all"
+        assert len(parsed) == len(scannable), (
+            f"{len(parsed)} parses for {len(scannable)} scannable parts: "
+            f"{sorted(scannable.items())} vs {parsed}"
+        )
+        document = scannable["word/document.xml"]
+        assert parsed.count(document) == 1

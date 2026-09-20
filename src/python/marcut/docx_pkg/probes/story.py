@@ -541,27 +541,14 @@ def _bookmark_scan(zin, items, settings) -> Tuple[set, bool]:
     reference from a header ``clean_headers_footers`` is about to remove
     kept the bookmark alive and emitted a
     ``BOOKMARK_REFERENCED_TOC_RETAINED`` warning that named a part the
-    reader would not find.
+    reader would not find. That rule, and the size bound, now live in
+    ``plan_scan``, which answers this and the style/font question from one
+    parse of each part (F11).
     """
-    from ..zip_postprocess import part_is_removed_by_settings
+    from .plan_scan import plan_scan
 
-    referenced: set = set()
-    complete = True
-    for item in items:
-        if not is_story_entry(item.filename):
-            continue
-        if part_is_removed_by_settings(item.filename, settings):
-            continue
-        if item.file_size > MAX_BOOKMARK_SCAN_BYTES:
-            complete = False
-            continue
-        try:
-            root = _safe_fromstring(zin.read(item.filename))
-        except Exception:
-            complete = False
-            continue
-        referenced.update(_referenced_bookmark_names(root))
-    return referenced, complete
+    scan = plan_scan(zin, items, settings)
+    return scan.referenced_bookmarks, scan.bookmark_scan_complete
 
 
 def _bookmarks(root) -> List[Tuple[Any, str, str]]:

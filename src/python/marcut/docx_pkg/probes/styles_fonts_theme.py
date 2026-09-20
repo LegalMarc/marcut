@@ -26,7 +26,6 @@ from __future__ import annotations
 
 from typing import Any, List, Set, Tuple
 
-from ..xml_utils import _safe_fromstring
 from ._util import FONT_TABLE_PART, NS, STYLES_PART, local_name, part_xml
 from .base import (
     Action,
@@ -96,6 +95,19 @@ def _is_style_definition_part(name: str) -> bool:
     )
 
 
+def _is_scrubbable_styles_part(name: str) -> bool:
+    """The style tables this setting rewrites in place.
+
+    ``word/glossary/styles.xml`` is the glossary document's own, and it
+    carries the same latent-style table, the same style rsids and the
+    same leftover template styles as the main one -- a glossary that
+    survives ``clean_glossary`` kept all of it.
+    ``stylesWithEffects.xml`` is deliberately not here: it is removed
+    outright, not rewritten.
+    """
+    return name.lower() in (STYLES_PART.lower(), GLOSSARY_STYLES_PART)
+
+
 def _is_scannable_part(name: str) -> bool:
     """Parts whose style/font references matter for the pruning decision."""
     lowered = name.lower()
@@ -132,38 +144,24 @@ def _collect_references(root) -> Tuple[Set[str], Set[str]]:
 
 
 def _reference_scan(zin, items, settings) -> Tuple[Set[str], Set[str], bool]:
-    from ..zip_postprocess import part_is_removed_by_settings
+    """``(style ids, font names, complete)`` still referenced in the output.
 
-    styles: Set[str] = set()
-    fonts: Set[str] = set()
-    complete = True
-    for item in items:
-        name = item.filename
-        if not _is_scannable_part(name):
-            continue
-        if part_is_removed_by_settings(name, settings):
-            continue
-        if item.file_size > MAX_REFERENCE_SCAN_BYTES:
-            complete = False
-            continue
-        try:
-            root = _safe_fromstring(zin.read(name))
-        except Exception:
-            complete = False
-            continue
-        part_styles, part_fonts = _collect_references(root)
-        fonts.update(part_fonts)
-        if _is_style_definition_part(name):
-            # A style table *defines* styles; a ``w:basedOn`` inside it is
-            # handled transitively by ``_styles_own_references`` at prune
-            # time, and counting its ``w:pStyle`` here would make every
-            # style its own referrer and prune nothing. Its fonts are a
-            # different matter: ``w:docDefaults/w:rPr/w:rFonts`` and a
-            # style's own ``w:rFonts`` are often the *only* thing naming a
-            # font, and skipping the part pruned it out of the font table.
-            continue
-        styles.update(part_styles)
-    return styles, fonts, complete
+    One line of delegation to ``plan_scan``, which answers this and the
+    bookmark question from the same parse of each part (F11). The
+    per-part rules live there: a part this scrub deletes references
+    nothing, a part over the size bound clears ``complete``, and a style
+    *definition* part contributes its fonts but not its style ids -- a
+    style table defines styles, so counting its own ``w:pStyle`` would
+    make every style its own referrer and prune nothing.
+    """
+    from .plan_scan import plan_scan
+
+    scan = plan_scan(zin, items, settings)
+    return (
+        scan.referenced_style_ids,
+        scan.referenced_font_names,
+        scan.reference_scan_complete,
+    )
 
 
 def _styles_own_references(root) -> Set[str]:
@@ -359,7 +357,7 @@ class StyleFingerprintProbe:
         settings=("clean_style_fingerprint",),
         scope=Scope.ZIP_STREAM,
         glossary_key="Style Fingerprint",
-        parts=(STYLES_PART, STYLES_WITH_EFFECTS_PART),
+        parts=(STYLES_PART, GLOSSARY_STYLES_PART, STYLES_WITH_EFFECTS_PART),
         explanation=(
             "The latent-style table identifies the Word build that saved the file, "
             "and an unreferenced custom style is a leftover of the template it came from."
@@ -384,7 +382,7 @@ class StyleFingerprintProbe:
         return plan
 
     def apply(self, editor, settings, plan, ctx) -> bool:
-        if not settings.clean_style_fingerprint or editor.name != STYLES_PART:
+        if not settings.clean_style_fingerprint or not _is_scrubbable_styles_part(editor.name):
             return False
         root = editor.parse()
         if root is None:
@@ -426,7 +424,7 @@ class StyleFingerprintProbe:
                     "Unreferenced custom styles were kept because a document part "
                     "was too large to scan for style references."
                 ),
-                "details": STYLES_PART,
+                "details": editor.name,
             })
 
         if not changed:
@@ -588,6 +586,7 @@ def build_probes() -> List[Any]:
 
 __all__ = [
     "ALWAYS_KEPT_STYLE_IDS",
+    "GLOSSARY_STYLES_PART",
     "DEFAULT_SCHEME_NAME",
     "DEFAULT_THEME_NAME",
     "FontFingerprintProbe",
