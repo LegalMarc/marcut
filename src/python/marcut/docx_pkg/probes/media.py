@@ -33,9 +33,9 @@ from typing import Dict, List, Set
 from lxml import etree
 
 from .. import binary
-from ..opc.names import part_key, rels_source_part, resolve_target
+from ..opc.names import part_key
 from ..opc.package import PartKind
-from ..xml_utils import _safe_fromstring
+from ..opc.refs import rel_ids_targeting
 from ._util import qn
 from .base import (
     Action,
@@ -206,27 +206,7 @@ def _unparseable_entries(zin, items) -> Set[str]:
 
 def _references_to(zin, items, quarantined: Set[str]) -> Dict[str, Set[str]]:
     """``{story part -> relationship ids pointing at a quarantined part}``."""
-    targets = {part_key(name) for name in quarantined}
-    references: Dict[str, Set[str]] = {}
-    for item in items:
-        name = item.filename
-        if not name.endswith(".rels"):
-            continue
-        try:
-            root = _safe_fromstring(zin.read(name))
-        except Exception:
-            continue
-        source = rels_source_part(name)
-        if not source:
-            continue
-        for rel in root:
-            target = rel.get("Target") or ""
-            rel_id = rel.get("Id") or ""
-            if not rel_id or (rel.get("TargetMode") or "") == "External":
-                continue
-            if part_key(resolve_target(name, target)) in targets:
-                references.setdefault(source, set()).add(rel_id)
-    return references
+    return rel_ids_targeting(zin, items, {part_key(name) for name in quarantined})
 
 
 # -- quarantine application -----------------------------------------------

@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
 from docx.oxml.ns import qn
 from lxml import etree
 
-from .opc.names import rels_source_dir, resolve_target
+from .opc.names import part_key, rels_source_dir, resolve_target
+from .opc.refs import rel_ids_targeting
 from .opc.reltypes import is_ink_relationship_type
 from .opc.targets import is_file_path, is_internal_url, is_unc_path, is_user_path
 from .settings import MetadataCleaningSettings
@@ -428,6 +429,21 @@ def _plan_removals(
                 plan.orphaned_parts.add(name)
         removed_parts.update(plan.orphaned_parts)
 
+    # An embedding is never referenced only by its relationship: a chart
+    # points at its cached workbook through ``c:externalData r:id`` and a
+    # story part embeds an object through ``w:object``/``o:OLEObject r:id``.
+    # Dropping the part and its relationship while leaving those behind is a
+    # dangling ``r:id``, which ``validate_package`` fails the output on
+    # (``R_REF_DANGLING``, F1) -- so resolve the referencing parts here, in
+    # the same plan pass, and let the stream phase prune them.
+    if settings.clean_ole_objects:
+        embeddings = {
+            part_key(name) for name in removed_parts
+            if part_key(name).startswith("word/embeddings/")
+        }
+        for source, rel_ids in rel_ids_targeting(zin, items, embeddings).items():
+            plan.removed_object_refs.setdefault(source, set()).update(rel_ids)
+
     # PRE-SCAN Styles to build ID mapping before general file processing
     if settings.clean_style_names:
         try:
@@ -447,6 +463,76 @@ def _plan_removals(
             pass
 
     return plan
+
+
+#: The run Word shows where an embedded object used to be. Shared with
+#: ``hardening.py``'s object-graph path, which replaces a ``w:object`` the
+#: same way when ``clean_ole_objects`` is on, so the two paths cannot drift
+#: apart on what the reader sees.
+PLACEHOLDER_OBJECT_TEXT = "[REDACTED DATA OBJECT]"
+
+_R_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_C_NAMESPACE = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_EXTERNAL_DATA_TAG = f"{{{_C_NAMESPACE}}}externalData"
+_OBJECT_TAGS = (qn("w:object"), qn("w:control"))
+
+
+def _references_rel(element, rel_ids: Iterable[str]) -> bool:
+    """``element`` or one of its descendants carries an ``r:*`` id in ``rel_ids``."""
+    from .opc.refs import iter_r_references
+
+    wanted = set(rel_ids)
+    return any(ref.r_id in wanted for ref in iter_r_references(element))
+
+
+def _object_placeholder_run():
+    run = etree.Element(qn("w:r"))
+    text = etree.SubElement(run, qn("w:t"))
+    text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    text.text = PLACEHOLDER_OBJECT_TEXT
+    return run
+
+
+def _prune_removed_object_refs(root, rel_ids) -> bool:
+    """Drop what referenced an embedding ``clean_ole_objects`` removed.
+
+    Two shapes, one pass (F1):
+
+    * ``c:externalData`` -- a chart's link to its cached workbook. The whole
+      element goes, ``c:autoUpdate`` child included; a chart with no
+      external data still parses and still draws its cached numbers.
+    * ``w:object``/``w:control`` -- an embedded object in a story part
+      (body, header, footer, footnotes, endnotes, glossary). Replaced by a
+      ``[REDACTED DATA OBJECT]`` run, the same shape ``hardening.py``
+      produces on the object-graph path, so the zip path leaves no
+      stragglers in the story parts that path does not walk.
+    """
+    changed = False
+    for element in list(root.iter(_EXTERNAL_DATA_TAG)):
+        if not _references_rel(element, rel_ids):
+            continue
+        parent = element.getparent()
+        if parent is not None:
+            parent.remove(element)
+            changed = True
+    for tag in _OBJECT_TAGS:
+        for element in list(root.iter(tag)):
+            if not _references_rel(element, rel_ids):
+                continue
+            parent = element.getparent()
+            if parent is None:
+                continue
+            index = parent.index(element)
+            parent.remove(element)
+            if parent.tag == qn("w:r"):
+                if len(parent) == 0:
+                    text = etree.SubElement(parent, qn("w:t"))
+                    text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                    text.text = PLACEHOLDER_OBJECT_TEXT
+            else:
+                parent.insert(index, _object_placeholder_run())
+            changed = True
+    return changed
 
 
 def _transform_entry(
@@ -473,6 +559,16 @@ def _transform_entry(
     if name == "[Content_Types].xml":
         updated, changed = _update_content_types(data, plan.removed_parts)
         return (updated if changed else data), changed
+
+    object_refs = plan.removed_object_refs.get(name)
+    if object_refs and name.endswith(".xml"):
+        try:
+            root = _safe_fromstring(data)
+            if _prune_removed_object_refs(root, object_refs):
+                data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+                any_change = True
+        except Exception:
+            pass
 
     if settings.clean_embedded_fonts and name == "word/fontTable.xml":
         root = _safe_fromstring(data)
@@ -809,6 +905,8 @@ def rewrite_docx_zip(
                 plan.quarantined_media.update(produced.quarantined_media)
                 for part_name, rel_ids in produced.quarantine_refs.items():
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
+                for part_name, rel_ids in produced.removed_object_refs.items():
+                    plan.removed_object_refs.setdefault(part_name, set()).update(rel_ids)
         if plan is None:
             from .probes.base import RemovalPlan
 

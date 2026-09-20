@@ -184,6 +184,13 @@ class RemovalPlan:
     #: resolved in the plan phase from the ``.rels`` parts alone so the
     #: stream phase never has to look a relationship up.
     quarantine_refs: Dict[str, set] = field(default_factory=dict)
+    #: ``{referencing part -> relationship ids}`` pointing at an embedding
+    #: ``clean_ole_objects`` removed. Resolved in the plan phase like
+    #: ``quarantine_refs``, and consumed by the stream phase to prune the
+    #: ``c:externalData`` / ``w:object`` that referenced it -- a removed
+    #: embedding whose reference survives is a dangling ``r:id``, which
+    #: ``validate_package`` fails the run on (``R_REF_DANGLING``).
+    removed_object_refs: Dict[str, set] = field(default_factory=dict)
     style_id_map: Dict[str, str] = field(default_factory=dict)
     style_name_map: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)

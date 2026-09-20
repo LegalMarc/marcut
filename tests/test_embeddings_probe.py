@@ -21,7 +21,7 @@ from marcut.docx_pkg.probes import embeddings
 from marcut.docx_pkg.probes.base import InspectContext
 from marcut.docx_pkg.probes.embeddings import EmbeddingsProbe
 from marcut.docx_pkg.settings import MetadataCleaningSettings
-from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+from marcut.docx_pkg.zip_postprocess import PLACEHOLDER_OBJECT_TEXT, rewrite_docx_zip
 from tests import binary_fixtures as bfx
 from tests.docx_io_golden.fixtures import (
     _add_default_content_type,
@@ -347,3 +347,139 @@ class TestBounds:
         assert embeddings.container_kind(bfx.build_pdf()[:8]) == "pdf"
         package = bfx.build_minimal_docx()
         assert embeddings.container_kind(package[:8], package) == "opc"
+
+
+# -- F1: a removed embedding must take its references with it -------------
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+O_NS = "urn:schemas-microsoft-com:office:office"
+HEADER_PART = "word/header9.xml"
+HEADER_REL = f"{R_NS}/header"
+
+
+def _ole_object(parent, rel_id: str) -> None:
+    run = ET.SubElement(parent, _qn(W_NS, "r"))
+    obj = ET.SubElement(run, _qn(W_NS, "object"))
+    ET.SubElement(obj, _qn(O_NS, "OLEObject"), {
+        "Type": "Embed", "ProgID": "Excel.Sheet.12",
+        _qn(R_NS, "id"): rel_id, "ObjectID": "_1234567890",
+    })
+
+
+def build_referenced_embeddings_docx(path: str) -> None:
+    """The embeddings fixture, with the references Word actually writes.
+
+    A ``w:object`` in the body *and* in a header (the story part the
+    object-graph hardening pass does not reach through ``python-docx``'s
+    body), plus the chart's ``c:externalData`` -- all three pointing at
+    parts ``clean_ole_objects`` deletes.
+    """
+    build_embeddings_docx(path)
+
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    ct_root = ET.fromstring(content_types)
+    ET.SubElement(ct_root, _qn(CT_NS, "Override"), {
+        "PartName": f"/{HEADER_PART}",
+        "ContentType": (
+            "application/vnd.openxmlformats-officedocument."
+            "wordprocessingml.header+xml"
+        ),
+    })
+    content_types = ET.tostring(ct_root, encoding="utf-8", xml_declaration=True)
+
+    doc_rels = _read_zip_entry(path, "word/_rels/document.xml.rels")
+    doc_rels = _add_relationship(doc_rels, "rIdHeader", HEADER_REL, "header9.xml")
+
+    header_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'<Relationship Id="rIdHdrOle" Type="{OLE_REL}" '
+        'Target="embeddings/oleObject1.bin"/></Relationships>'
+    ).encode("utf-8")
+
+    header_root = ET.Element(_qn(W_NS, "hdr"))
+    header_para = ET.SubElement(header_root, _qn(W_NS, "p"))
+    _ole_object(header_para, "rIdHdrOle")
+    header_xml = ET.tostring(header_root, encoding="utf-8", xml_declaration=True)
+
+    document = ET.fromstring(_read_zip_entry(path, "word/document.xml"))
+    body = document.find(_qn(W_NS, "body"))
+    body_para = ET.SubElement(body, _qn(W_NS, "p"))
+    _ole_object(body_para, "rIdOle")
+    sect_pr = body.find(_qn(W_NS, "sectPr"))
+    if sect_pr is None:
+        sect_pr = ET.SubElement(body, _qn(W_NS, "sectPr"))
+    sect_pr.insert(0, ET.Element(_qn(W_NS, "headerReference"), {
+        "type": "default", _qn(R_NS, "id"): "rIdHeader",
+    }))
+    document_xml = ET.tostring(document, encoding="utf-8", xml_declaration=True)
+
+    _patch_zip(
+        path,
+        {
+            "[Content_Types].xml": content_types,
+            "word/_rels/document.xml.rels": doc_rels,
+            "word/document.xml": document_xml,
+        },
+        {HEADER_PART: header_xml, "word/_rels/header9.xml.rels": header_rels},
+    )
+
+
+@pytest.fixture()
+def referenced_embeddings_docx(tmp_path) -> str:
+    path = str(tmp_path / "referenced.docx")
+    build_referenced_embeddings_docx(path)
+    return path
+
+
+class TestRemovedEmbeddingReferences:
+    """F1: ``clean_ole_objects`` left every reference to what it deleted."""
+
+    def test_the_output_package_still_validates(self, referenced_embeddings_docx):
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_ole_objects = True
+        rewrite_docx_zip(referenced_embeddings_docx, settings)
+
+        result = validate_package(referenced_embeddings_docx)
+        assert result.errors == [], result.errors
+
+    def test_the_chart_loses_its_external_data_and_still_parses(
+        self, referenced_embeddings_docx
+    ):
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_ole_objects = True
+        rewrite_docx_zip(referenced_embeddings_docx, settings)
+
+        chart = ET.fromstring(_entry(referenced_embeddings_docx, CHART_PART))
+        assert chart.find(_qn(C_NS, "externalData")) is None
+        assert chart.find(_qn(C_NS, "chart")) is not None
+
+    def test_body_and_header_objects_become_placeholder_runs(
+        self, referenced_embeddings_docx
+    ):
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_ole_objects = True
+        rewrite_docx_zip(referenced_embeddings_docx, settings)
+
+        for part in ("word/document.xml", HEADER_PART):
+            xml = _entry(referenced_embeddings_docx, part).decode("utf-8")
+            assert "OLEObject" not in xml, part
+            assert PLACEHOLDER_OBJECT_TEXT in xml, part
+
+    @pytest.mark.parametrize("preset", ["maximum", "balanced"])
+    def test_scrub_metadata_only_succeeds_on_a_charted_document(
+        self, referenced_embeddings_docx, tmp_path, monkeypatch, preset
+    ):
+        from marcut import pipeline
+
+        monkeypatch.setenv("MARCUT_METADATA_PRESET", preset)
+        monkeypatch.delenv("MARCUT_METADATA_ARGS", raising=False)
+        monkeypatch.delenv("MARCUT_METADATA_SETTINGS_JSON", raising=False)
+        output = tmp_path / f"scrubbed_{preset}.docx"
+
+        ok, error, _report = pipeline.scrub_metadata_only(
+            referenced_embeddings_docx, str(output)
+        )
+
+        assert ok, error
+        assert validate_package(str(output)).errors == []

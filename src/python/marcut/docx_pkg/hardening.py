@@ -34,6 +34,7 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from .probes.base import Action, ScrubAction
+from .zip_postprocess import PLACEHOLDER_OBJECT_TEXT
 from .settings import MetadataCleaningSettings
 
 
@@ -503,12 +504,12 @@ class MetadataHardener:
                             parent.remove(child)
                             if len(parent) == 0:
                                 t_repl = OxmlElement('w:t')
-                                t_repl.text = "[REDACTED DATA OBJECT]"
+                                t_repl.text = PLACEHOLDER_OBJECT_TEXT
                                 parent.append(t_repl)
                         else:
                             replacement_run = OxmlElement('w:r')
                             t_repl = OxmlElement('w:t')
-                            t_repl.text = "[REDACTED DATA OBJECT]"
+                            t_repl.text = PLACEHOLDER_OBJECT_TEXT
                             replacement_run.append(t_repl)
                             index = parent.index(child)
                             parent.insert(index, replacement_run)

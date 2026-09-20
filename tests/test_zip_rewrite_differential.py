@@ -12,6 +12,13 @@ governed relationship removal at this layer in either version. The new code
 matches the relationship type's exact last path segment, so hyperlink
 relationships now survive ink cleanup.
 
+A second exception, F1, was added by the P4 review: ``clean_ole_objects``
+deleted ``word/embeddings/*`` and its relationship but left the
+``w:object`` / ``c:externalData`` that referenced it behind, pointing at
+nothing. That dangling ``r:id`` fails ``opc/validate.py``'s output gate, so
+the current code prunes those references in the same pass (see
+``_is_expected_f1_difference``).
+
 This runs the frozen pre-P1 copy (``tests/legacy/zip_postprocess_pre_p1.py``)
 and the current implementation over the same input across every single
 setting toggled alone, all-on, all-off, and a batch of seeded random
@@ -226,6 +233,99 @@ def _is_expected_b1_difference(
         return {rid: rel for rid, rel in rels.items() if not is_hyperlink_relationship_type(rel[0])}
 
     return _sans_hyperlinks(old_rels) == _sans_hyperlinks(new_rels)
+
+
+def _f1_normalized(data: bytes):
+    """A part with every embedded-object reference reduced to one shape.
+
+    Both sides of the F1 exception are put through this: every
+    ``w:object``/``w:control`` becomes the placeholder run the fix writes,
+    and every ``c:externalData`` goes. On the new side that is a no-op (the
+    fix already did it); on the old side it is exactly the fix.
+    """
+    from lxml import etree as _etree
+
+    from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+    root = _safe_fromstring(data)
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+    for tag in (f"{C}externalData",):
+        for element in list(root.iter(tag)):
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
+    for tag in (f"{W}object", f"{W}control"):
+        for element in list(root.iter(tag)):
+            parent = element.getparent()
+            if parent is None:
+                continue
+            index = parent.index(element)
+            parent.remove(element)
+            if parent.tag == f"{W}r":
+                if len(parent) == 0:
+                    text = _etree.SubElement(parent, f"{W}t")
+                    text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                    text.text = NEW.PLACEHOLDER_OBJECT_TEXT
+            else:
+                run = _etree.Element(f"{W}r")
+                text = _etree.SubElement(run, f"{W}t")
+                text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                text.text = NEW.PLACEHOLDER_OBJECT_TEXT
+                parent.insert(index, run)
+    return _etree.tostring(root)
+
+
+def _has_embedded_object(data: bytes) -> bool:
+    """``data`` carries a ``w:object``/``w:control``/``c:externalData``."""
+    from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+    try:
+        root = _safe_fromstring(data)
+    except Exception:
+        return False
+    locals_ = {"object", "control", "externalData"}
+    return any(
+        isinstance(el.tag, str) and el.tag.rpartition("}")[2] in locals_
+        for el in root.iter()
+    )
+
+
+def _is_expected_f1_difference(
+    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str]
+) -> bool:
+    """The second documented exception, F1 (P4 review).
+
+    ``clean_ole_objects`` deletes ``word/embeddings/*`` and its
+    relationship. The old code stopped there, so the ``w:object`` /
+    ``c:externalData`` that referenced the embedding stayed behind with an
+    ``r:id`` pointing at nothing -- a dangling reference
+    ``opc/validate.py`` fails the output on (``R_REF_DANGLING``), which
+    aborted the scrub of every charted document. The new code prunes those
+    references in the same pass, leaving the ``[REDACTED DATA OBJECT]`` run
+    the object-graph hardening path already writes.
+
+    Allowed only with ``clean_ole_objects`` on, only in XML parts, and only
+    when the two sides agree once *both* are normalized the same way: any
+    difference outside the pruned objects is still a regression. The old
+    side is also required to actually carry one of those elements, so an
+    unrelated difference cannot slip through on an empty transform.
+    """
+    if not kw.get("clean_ole_objects"):
+        return False
+    with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
+        for name in differing:
+            if not name.endswith(".xml") or name == "[Content_Types].xml":
+                return False
+            old_bytes = zold.read(name)
+            if not _has_embedded_object(old_bytes):
+                return False
+            try:
+                if _f1_normalized(old_bytes) != _f1_normalized(znew.read(name)):
+                    return False
+            except Exception:
+                return False
+    return True
 
 
 def _parse_content_types(data: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
@@ -592,8 +692,16 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
                 )
             if ct_pruned:
                 rest = [n for n in rest if n != "[Content_Types].xml"]
+        # B1 and F1 can land in the same run (ink cleanup and OLE removal
+        # are independent settings), so each documented exception clears
+        # only the entries it explains rather than the whole difference.
+        b1_entry = "word/_rels/document.xml.rels"
+        if b1_entry in rest and _is_expected_b1_difference(
+            kw, old_rows, new_rows, a, b, [b1_entry]
+        ):
+            rest = [n for n in rest if n != b1_entry]
         if _media_differences_explained(kw, media, a, b) and (
-            not rest or _is_expected_b1_difference(kw, old_rows, new_rows, a, b, rest)
+            not rest or _is_expected_f1_difference(kw, a, b, rest)
         ):
             return
     raise AssertionError(

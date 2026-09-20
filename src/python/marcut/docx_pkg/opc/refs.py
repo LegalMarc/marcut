@@ -5,11 +5,15 @@ carries an ``rId`` (``r:id``, ``r:embed``, ``r:link``, ``r:pict``,
 ``r:href``, and the chart-specific ``r:dm``/``r:lo``/``r:qs``/``r:cs``), so
 dangling-reference detection and reference inventories never have to
 re-enumerate that list.
+
+:func:`rel_ids_targeting` is the other direction -- the ``*.rels`` side --
+answering "which part references this one, under which ``rId``" for the
+plan phase of a removal (a quarantined image, a deleted embedding).
 """
 
 from __future__ import annotations
 
-from typing import Iterator, NamedTuple
+from typing import Dict, Iterator, NamedTuple, Set
 
 R_NAMESPACE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
@@ -41,3 +45,40 @@ def iter_r_references(root) -> Iterator[RReference]:
             value = attrib.get(qname)
             if value:
                 yield RReference(str(element.tag), local, str(value))
+
+
+def rel_ids_targeting(zin, items, targets) -> Dict[str, Set[str]]:
+    """``{source part -> relationship ids resolving to one of ``targets``}``.
+
+    Plan-phase resolution, done from the ``*.rels`` parts alone so the
+    stream phase never has to look a relationship up: given the set of part
+    keys about to be removed, it says which part references them and under
+    which ``rId``. ``targets`` holds :func:`~marcut.docx_pkg.opc.names.part_key`
+    values; external relationships are skipped, since they resolve to a URL
+    rather than to a part.
+    """
+    from ..xml_utils import _safe_fromstring
+    from .names import part_key, rels_source_part, resolve_target
+
+    references: Dict[str, Set[str]] = {}
+    if not targets:
+        return references
+    for item in items:
+        name = item.filename
+        if not name.endswith(".rels"):
+            continue
+        try:
+            root = _safe_fromstring(zin.read(name))
+        except Exception:
+            continue
+        source = rels_source_part(name)
+        if not source:
+            continue
+        for rel in root:
+            rel_id = rel.get("Id") or ""
+            target = rel.get("Target") or ""
+            if not rel_id or (rel.get("TargetMode") or "") == "External":
+                continue
+            if part_key(resolve_target(name, target)) in targets:
+                references.setdefault(source, set()).add(rel_id)
+    return references
