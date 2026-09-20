@@ -943,6 +943,25 @@ class TestCfb:
         ):
             assert gone not in result.data, gone
 
+    def test_a_utf16_property_set_is_blanked_in_its_own_encoding(self):
+        """F9: under code page 1200 a VT_LPSTR is UTF-16LE, not ANSI.
+
+        Filling it with 0x20 bytes spelled a run of U+2020 daggers, so the
+        value was still there for any reader -- and ``inspect`` still
+        reported it after a strip that claimed success.
+        """
+        original = fx.build_cfb({
+            "\x05SummaryInformation": fx.build_summary_information_utf16(),
+        })
+        assert fx.CFB_AUTHOR.encode("utf-16-le") in original
+
+        result = cfb.strip(original)
+
+        assert result.unsupported is None and result.changed
+        assert len(result.data) == len(original)
+        assert fx.CFB_AUTHOR.encode("utf-16-le") not in result.data
+        assert cfb.inspect(result.data) == []
+
     def test_strip_keeps_the_nested_package_and_the_prog_id(self):
         result = cfb.strip(fx.build_cfb())
         parsed = cfb.CfbFile(result.data)

@@ -836,6 +836,29 @@ def build_summary_information() -> bytes:
     )])
 
 
+def build_summary_information_utf16() -> bytes:
+    """The same stream under code page 1200: ``VT_LPSTR`` bytes are UTF-16LE.
+
+    Word writes this whenever the ANSI code page cannot hold the values
+    (MS-OLEPS 2.5): the type stays ``VT_LPSTR``, only the encoding changes.
+    """
+    def _wide(text: str) -> bytes:
+        # ``_property_value_bytes`` appends the terminator byte; UTF-16
+        # needs two, so the other one comes from here.
+        return text.encode("utf-16-le") + b"\x00"
+
+    return build_property_set_stream([(
+        _SUMMARY_FMTID,
+        [
+            (1, _VT_I2, 0x04B0),  # code page 1200
+            (2, _VT_LPSTR, _wide(CFB_TITLE)),
+            (4, _VT_LPSTR, _wide(CFB_AUTHOR)),
+            (8, _VT_LPSTR, _wide(CFB_LAST_AUTHOR)),
+            (18, _VT_LPSTR, _wide(CFB_APPLICATION)),
+        ],
+    )])
+
+
 def build_document_summary_information() -> bytes:
     return build_property_set_stream([
         (

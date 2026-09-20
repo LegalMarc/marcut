@@ -127,6 +127,8 @@ _DOCSUMMARY_PIDS: Dict[int, Tuple[str, str]] = {
 }
 
 _CODEPAGE_PID = 1
+#: Code page 1200: the section's ``VT_LPSTR`` values are UTF-16LE, not ANSI.
+_CODEPAGE_UTF16 = 0x04B0
 
 
 @dataclass(frozen=True)
@@ -414,7 +416,7 @@ def _map_range(
 
 
 def _decode(raw: bytes, code_page: int) -> str:
-    encoding = "utf-16-le" if code_page == 0x04B0 else _ansi_encoding(code_page)
+    encoding = "utf-16-le" if code_page == _CODEPAGE_UTF16 else _ansi_encoding(code_page)
     return raw.decode(encoding, "replace").rstrip("\x00").strip()
 
 
@@ -473,7 +475,7 @@ def _property_value(stream: bytes, offset: int, code_page: int):
         if byte_length > len(stream) or start + byte_length > len(stream):
             raise BinaryParseError("property string runs past the stream")
         raw = stream[start:start + byte_length]
-        text = _decode(raw, 0x04B0 if value_type == _VT_LPWSTR else code_page)
+        text = _decode(raw, _CODEPAGE_UTF16 if value_type == _VT_LPWSTR else code_page)
         return value_type, text, start, byte_length
     if value_type == _VT_FILETIME:
         if offset + 12 > len(stream):
@@ -489,11 +491,24 @@ def _property_value(stream: bytes, offset: int, code_page: int):
     return value_type, None, offset + 4, 0
 
 
-def _blank(value_type: int, length: int) -> bytes:
-    """The same-length replacement for a scrubbed value."""
-    if value_type == _VT_LPWSTR:
+def _blank(value_type: int, length: int, code_page: int = 1252) -> bytes:
+    """The same-length replacement for a scrubbed value.
+
+    ``VT_LPSTR`` is only ANSI when the section says so: under code page
+    1200 its bytes are UTF-16LE, and filling them with 0x20 bytes spells
+    a run of U+2020 daggers rather than spaces (F9) -- a value a reader
+    still sees and ``inspect`` still reports. The encoding follows the
+    section's code page, and the byte length never changes.
+    """
+    wide = value_type == _VT_LPWSTR or (
+        value_type == _VT_LPSTR and code_page == _CODEPAGE_UTF16
+    )
+    if wide:
         # Spaces, then the two-byte terminator the string had.
-        return (" " * max(0, length // 2 - 1)).encode("utf-16-le") + b"\x00\x00"
+        blank = (" " * max(0, length // 2 - 1)).encode("utf-16-le") + b"\x00\x00"
+        if len(blank) > length:  # pragma: no cover - only for a 1-byte value
+            return blank[:length]
+        return blank + b"\x00" * (length - len(blank))
     if value_type == _VT_LPSTR:
         return b"\x20" * max(0, length - 1) + b"\x00"
     return b"\x00" * length
@@ -550,7 +565,9 @@ def _inspect_property_set(
                     value=text_excerpt(str(value).encode("utf-8", "replace")),
                     severity=Severity.HIGH if hint == "identity" else Severity.MEDIUM,
                 ))
-                patches.append(_Patch(name, start, _blank(value_type, length), label))
+                patches.append(
+                    _Patch(name, start, _blank(value_type, length, code_page), label)
+                )
             elif value_type == _VT_FILETIME:
                 text = _filetime_text(value)
                 if text is None:
