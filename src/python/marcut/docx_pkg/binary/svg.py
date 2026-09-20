@@ -345,6 +345,11 @@ def strip(data: bytes) -> StripResult:
         # would make ``changed`` lie and defeat idempotence.
         return StripResult(data=data, changed=False)
 
+    # Removing the last <inkscape:*>/<sodipodi:*> element leaves its
+    # namespace *declaration* on the root -- an xmlns naming the editor,
+    # which is exactly the fact the removal was meant to take out (F6).
+    etree.cleanup_namespaces(root)
+
     try:
         stripped = _serialize(root, data)
     except Exception as exc:  # pragma: no cover - serialization is total in practice

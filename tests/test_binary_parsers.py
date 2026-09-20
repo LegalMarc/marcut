@@ -738,6 +738,13 @@ class TestSvg:
         with_declaration = b'<?xml version="1.0" encoding="UTF-8"?>' + without
         assert svg.strip(with_declaration).data.startswith(b"<?xml")
 
+    def test_unused_editor_namespace_declarations_are_dropped(self):
+        """F6: the xmlns names the editor even after its elements are gone."""
+        result = svg.strip(fx.build_svg())
+
+        assert b"inkscape" not in result.data
+        assert b"sodipodi" not in result.data
+
     def test_malformed_svg_fails_closed(self):
         broken = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><rect'
         result = svg.strip(broken)
