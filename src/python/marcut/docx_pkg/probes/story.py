@@ -12,10 +12,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..fields import (
     clear_field_cache,
+    is_switch,
     iter_fields,
     replace_field_with_text,
     set_instruction,
     strip_hyperlink_target,
+    switch_takes_argument,
 )
 from ..opc.names import rels_path_for
 from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
@@ -492,9 +494,18 @@ def _referenced_bookmark_names(root) -> set:
 def _bookmarks_in_instruction(instruction: str) -> set:
     """Bookmark names a field instruction references.
 
-    ``REF _Toc1 \\h``, ``PAGEREF _Toc1``, ``HYPERLINK \\l "_Toc1"``. Switch
-    arguments are skipped; everything else after the keyword is a candidate
-    name, which keeps this tolerant of instruction shapes it has not seen.
+    ``REF _Toc1 \\h``, ``PAGEREF _Toc1``, ``HYPERLINK \\l "_Toc1"``.
+
+    A ``HYPERLINK`` names its bookmark only through ``\\l``: its first
+    plain token is the address, and ``\\o "tip"`` / ``\\t "_blank"`` put a
+    plain token in front of the ``\\l`` that follows. Taking the first
+    non-switch token therefore read the tooltip (or the URL) as the
+    bookmark and never reached the anchor -- which made a referenced
+    ``_Toc`` look unreferenced, and deleted it. So a switch is consumed
+    together with its argument and the scan keeps going.
+
+    ``REF``/``PAGEREF``/``NOTEREF`` still name their bookmark as the first
+    argument, which is what the second branch reads.
     """
     tokens = instruction.replace('"', " ").split()
     found: set = set()
@@ -505,17 +516,26 @@ def _bookmarks_in_instruction(instruction: str) -> set:
             index += 1
             continue
         index += 1
+        hyperlink = keyword == "HYPERLINK"
         while index < len(tokens):
             token = tokens[index]
             if token.upper() in _BOOKMARK_REFERENCING_KEYWORDS:
                 break
-            if token.startswith("\\"):
+            if is_switch(token):
                 index += 1
+                if (
+                    switch_takes_argument(token)
+                    and index < len(tokens)
+                    and not is_switch(tokens[index])
+                ):
+                    if token.lower() == "\\l":
+                        found.add(tokens[index])
+                    index += 1
                 continue
-            found.add(token)
             index += 1
-            # Only the first non-switch argument is the target; the rest of
-            # a HYPERLINK instruction is a URL or display text.
+            if hyperlink:
+                continue  # the address, not a bookmark: keep looking for \l
+            found.add(token)
             break
     return found
 

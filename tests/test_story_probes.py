@@ -213,6 +213,40 @@ class TestBookmarks:
         assert not result.errors, result.as_inventory_dict()
 
 
+class TestBookmarkReferencesInInstructions:
+    """A HYPERLINK names its bookmark through ``\\l`` and nothing else.
+
+    Reading the first non-switch token took the tooltip or the URL and
+    stopped, so the anchor after it was never seen -- and a referenced
+    _Toc bookmark was deleted as unreferenced."""
+
+    @pytest.mark.parametrize("instruction,expected", [
+        (' HYPERLINK \\o "tip" \\l "_Toc6" ', {"_Toc6"}),
+        (' HYPERLINK "https://h/d.docx" \\l "_Toc4" ', {"_Toc4"}),
+        (' HYPERLINK \\t "_blank" \\l "_Toc7" ', {"_Toc7"}),
+        (' HYPERLINK "https://h/d.docx" ', set()),
+        (" REF _Toc1 \\h ", {"_Toc1"}),
+        (" PAGEREF _Toc2 ", {"_Toc2"}),
+        (" NOTEREF _Ref3 \\f \\h ", {"_Ref3"}),
+    ])
+    def test_only_the_anchor_is_read_as_a_bookmark(self, instruction, expected):
+        from marcut.docx_pkg.probes.story import _bookmarks_in_instruction
+
+        assert _bookmarks_in_instruction(instruction) == expected
+
+    def test_a_hyperlink_anchor_protects_its_toc_bookmark(self, tmp_path):
+        body = (
+            '<w:p><w:bookmarkStart w:id="40" w:name="_Toc6"/>'
+            '<w:bookmarkEnd w:id="40"/></w:p>'
+            "<w:p><w:fldSimple w:instr=' HYPERLINK \\o &quot;tip&quot; "
+            "\\l &quot;_Toc6&quot; '><w:r><w:t>1. Background</w:t></w:r>"
+            "</w:fldSimple></w:p>"
+        )
+        path = build_docx(str(tmp_path / "hyperlink_anchor.docx"), body)
+        scrub(path, clean_bookmarks_auto=True)
+        assert _bookmark_names(path) == {"_Toc6"}
+
+
 # -- field codes ----------------------------------------------------------
 
 def _complex_field(instruction_runs, cache: str = "", separate: bool = True) -> str:
