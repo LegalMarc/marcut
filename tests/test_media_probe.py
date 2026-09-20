@@ -38,6 +38,7 @@ R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 V_NS = "urn:schemas-microsoft-com:vml"
+CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 IMAGE_REL = f"{R_NS}/image"
 
 #: ``part name -> (bytes, relationship id, owning .rels part)``.
@@ -94,6 +95,16 @@ def build_media_docx(path: str) -> None:
         ("tiff", "image/tiff"), ("webp", "image/webp"),
     ):
         content_types = _add_default_content_type(content_types, extension, media_type)
+    # An explicit Override for the part that gets quarantined, so the
+    # "the Override is gone" assertion is testing something. A Default by
+    # extension cannot show that: it names no part.
+    ct_root = ET.fromstring(content_types)
+    ET.SubElement(
+        ct_root,
+        _qn(CT_NS, "Override"),
+        {"PartName": f"/{BROKEN_PART}", "ContentType": "image/jpeg"},
+    )
+    content_types = ET.tostring(ct_root, encoding="utf-8", xml_declaration=True)
 
     doc_rels = _read_zip_entry(path, "word/_rels/document.xml.rels")
     for index, name in enumerate(
@@ -236,7 +247,16 @@ class TestQuarantine:
         rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
         assert BROKEN_PART not in _entry_names(media_docx)
         assert b"rIdBroken" not in _read_zip_entry(media_docx, "word/_rels/header1.xml.rels")
-        assert b"broken.jpeg" not in _read_zip_entry(media_docx, "[Content_Types].xml")
+        # Pruned by the shared `zip_postprocess._update_content_types` pass,
+        # because the part is in `plan.removed_parts` like any other removal.
+        content_types = _read_zip_entry(media_docx, "[Content_Types].xml")
+        assert b"broken.jpeg" not in content_types
+        overrides = [
+            node.get("PartName")
+            for node in _safe_parse(content_types).iter()
+            if str(node.tag).endswith("Override")
+        ]
+        assert f"/{BROKEN_PART}" not in overrides
 
     def test_the_referencing_picture_becomes_a_placeholder(self, media_docx):
         rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
@@ -261,6 +281,11 @@ class TestQuarantine:
         warnings: list = []
         _run_with_warnings(media_docx, _scrub_settings(replace_unparseable_media=True), warnings)
         assert any(w["code"] == "MEDIA_QUARANTINED" for w in warnings)
+
+    def test_the_fixture_really_declares_that_override(self, media_docx):
+        """Guard the guard: without this, the assertion above is vacuous."""
+        content_types = _read_zip_entry(media_docx, "[Content_Types].xml")
+        assert f'PartName="/{BROKEN_PART}"'.encode() in content_types
 
     def test_setting_off_keeps_the_unparseable_part(self, media_docx):
         rewrite_docx_zip(media_docx, _scrub_settings())

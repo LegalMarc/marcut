@@ -16,9 +16,11 @@ all real places a picture lives, and a part is scrubbed wherever it is.
 ``replace_unparseable_media`` (off in every preset) handles the one case a
 fail-closed parser cannot fix: a recognized format we could not parse, whose
 bytes therefore survive untouched. With it on, the part is quarantined --
-removed from the package, its relationship dropped, its ``Override`` pruned,
-and the ``w:drawing``/``w:pict`` that referenced it replaced by a
-``[REDACTED IMAGE]`` run, in every story part that referenced it.
+removed from the package (which prunes its ``Override`` through the shared
+``zip_postprocess._update_content_types`` pass, like any other removed
+part), its relationship dropped, and the ``w:drawing``/``w:pict`` that
+referenced it replaced by a ``[REDACTED IMAGE]`` run, in every story part
+that referenced it.
 
 Media bytes are read one part at a time and never retained; a part larger
 than :data:`MAX_MEDIA_BYTES` is reported rather than read.
@@ -26,7 +28,7 @@ than :data:`MAX_MEDIA_BYTES` is reported rather than read.
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Set
+from typing import Dict, List, Set
 
 from lxml import etree
 
@@ -61,7 +63,6 @@ _MEDIA_EXTENSIONS = frozenset({
 
 _R_REFERENCE_ATTRS = (qn("r", "embed"), qn("r", "id"), qn("r", "link"))
 _DRAWING_TAGS = (qn("w", "drawing"), qn("w", "pict"), qn("w", "object"))
-_CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 
 PROBE_ID = "media.image_metadata"
 
@@ -313,17 +314,6 @@ def _replace_drawings(root, rel_ids: Set[str]) -> int:
     return replaced
 
 
-def _prune_overrides(root, removed: Iterable[str]) -> int:
-    """Drop ``[Content_Types].xml`` overrides for parts that are now gone."""
-    targets = {part_key(name) for name in removed}
-    pruned = 0
-    for override in list(root.findall(f"{{{_CONTENT_TYPES_NS}}}Override")):
-        if part_key(override.get("PartName") or "") in targets:
-            root.remove(override)
-            pruned += 1
-    return pruned
-
-
 def _serialize(root) -> bytes:
     return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
 
@@ -426,8 +416,6 @@ class MediaProbe:
         quarantined: Set[str] = getattr(plan, "quarantined_media", set())
         if not quarantined:
             return False
-        if editor.name == "[Content_Types].xml":
-            return self._prune_content_types(editor, quarantined)
         rel_ids = getattr(plan, "quarantine_refs", {}).get(editor.name)
         if not rel_ids:
             return False
@@ -449,14 +437,6 @@ class MediaProbe:
             locator_value=f"{editor.name}#quarantine",
         )
         return True
-
-    def _prune_content_types(self, editor, quarantined: Set[str]) -> bool:
-        root = editor.parse()
-        if root is None or not _prune_overrides(root, quarantined):
-            return False
-        editor.data = _serialize(root)
-        return True
-
 
 def build_probes() -> List[MediaProbe]:
     return [MediaProbe()]
