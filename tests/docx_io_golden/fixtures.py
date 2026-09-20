@@ -1421,6 +1421,13 @@ LEAK_TOKENS = {
     "nested": "LEAKNESTED Quinnvale",
     "theme": "LEAKTHEME House Twentyfour",
     "theme_family": "LEAKTHEME Office",
+    # F9: the container's own external relationship targets. The scrub
+    # owns these through clean_unc_paths / clean_external_links /
+    # clean_hyperlinks, and until now the independent grep never looked
+    # at a single one of them.
+    "template_unc": "\\\\LEAKTEMPLATEHOST\\templates\\leakbrief.dotx",
+    "external_file": "file:///Volumes/LEAKVOLUME/leaklogo.png",
+    "hyperlink": "https://leakintranet.example.test/leakpath",
 }
 
 #: ``{part -> [(old, new), ...]}``: what each planted token replaces.
@@ -1486,6 +1493,13 @@ _LEAK_SUBSTITUTIONS = {
         ("Acme House Theme 2024", LEAK_TOKENS["theme"]),
         ("Acme Office Theme", LEAK_TOKENS["theme_family"]),
         ('name="Acme"', 'name="LEAKSCHEME"'),
+    ],
+    "word/_rels/settings.xml.rels": [
+        (V2_P6_VALUES["attached_template"], LEAK_TOKENS["template_unc"]),
+    ],
+    "word/_rels/document.xml.rels": [
+        ("file:///Volumes/matters/acme/logo.png", LEAK_TOKENS["external_file"]),
+        ("https://example.com/redact-me", LEAK_TOKENS["hyperlink"]),
     ],
     "customXml/itemProps1.xml": [
         ("{EF278816-EC6F-A645-907D-7F25AECB1D4A}",
@@ -1556,6 +1570,14 @@ def _leak_nested_docx() -> bytes:
     return buf.getvalue()
 
 
+def _substitute_leak_tokens(data: bytes, name: str) -> bytes:
+    """Apply this part's planted tokens to its bytes."""
+    text = data.decode("utf-8")
+    for old, new in _LEAK_SUBSTITUTIONS.get(name, ()):
+        text = text.replace(old, new)
+    return text.encode("utf-8")
+
+
 def build_leak_corpus_docx(path: str) -> None:
     """The kitchen-sink v2 fixture with a distinctive token on every
     identity-bearing *metadata* surface (P7).
@@ -1568,11 +1590,8 @@ def build_leak_corpus_docx(path: str) -> None:
     build_kitchen_sink_v2_docx(path)
 
     updates: dict = {}
-    for name, pairs in _LEAK_SUBSTITUTIONS.items():
-        data = _read_zip_entry(path, name).decode("utf-8")
-        for old, new in pairs:
-            data = data.replace(old, new)
-        updates[name] = data.encode("utf-8")
+    for name in _LEAK_SUBSTITUTIONS:
+        updates[name] = _substitute_leak_tokens(_read_zip_entry(path, name), name)
 
     # An image part with a relationship of its own, so it is not an orphan
     # and ``clean_image_metadata`` is the setting that has to close it.
@@ -1588,7 +1607,11 @@ def build_leak_corpus_docx(path: str) -> None:
         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
         "embeddings/leakNested.docx",
     )
-    updates["word/_rels/document.xml.rels"] = doc_rels
+    # F9: the two external targets planted above live in this part too,
+    # and _add_relationship re-read the original -- re-apply them.
+    updates["word/_rels/document.xml.rels"] = _substitute_leak_tokens(
+        doc_rels, "word/_rels/document.xml.rels"
+    )
 
     content_types = _read_zip_entry(path, "[Content_Types].xml")
     content_types = _add_default_content_type(

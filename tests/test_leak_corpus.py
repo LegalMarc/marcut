@@ -49,6 +49,7 @@ BALANCED_SURVIVORS = {
     "guid": "clean_sensitivity_labels is opt-in, so the MSIP label guid stays",
     "partner": "clean_glossary is off, so the building block's description stays",
     "workbook": "clean_chart_labels/glossary are off, so the chart's source formula stays",
+    "hyperlink": "clean_hyperlink_urls is off, so the hyperlink relationship keeps its target",
 }
 
 
@@ -169,6 +170,31 @@ class TestBalanced:
     def test_the_output_is_still_a_valid_package(self, result):
         assert result["integrity"].ok
         docx.Document(result["output"])
+
+
+class TestContainerExternalTargets:
+    """F9: the container's own external relationship targets -- the
+    attachedTemplate UNC, an external file path and a hyperlink -- are now
+    part of what the independent grep looks for."""
+
+    @pytest.fixture(scope="class")
+    def result(self, tmp_path_factory, corpus):
+        output = tmp_path_factory.mktemp("external") / "scrubbed.docx"
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        settings.clean_sensitivity_labels = True
+        return {"output": str(output), **_scrub(corpus, str(output), settings)}
+
+    @pytest.mark.parametrize(
+        "label", ["template_unc", "external_file", "hyperlink"]
+    )
+    def test_the_corpus_plants_it(self, corpus, label):
+        assert label in fx.leak_tokens_present(corpus)
+
+    @pytest.mark.parametrize(
+        "label", ["template_unc", "external_file", "hyperlink"]
+    )
+    def test_maximum_removes_it(self, result, label):
+        assert label not in fx.leak_tokens_present(result["output"])
 
 
 class TestFieldSurfacesLeftOn:
