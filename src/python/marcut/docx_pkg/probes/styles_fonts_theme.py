@@ -304,7 +304,7 @@ def _theme_identity_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
         for element in root.iter():
             if not isinstance(element.tag, str) or element is root:
                 continue
-            if local_name(element.tag) in ("clrScheme", "fontScheme", "fmtScheme"):
+            if local_name(element.tag) in ("clrScheme", "fontScheme", "fmtScheme", "custClr"):
                 value = element.get("name")
                 if value:
                     names.append(value)
@@ -552,7 +552,11 @@ class ThemeIdentityProbe:
                 if element.get("name") not in (None, DEFAULT_SCHEME_NAME):
                     element.set("name", DEFAULT_SCHEME_NAME)
                     changed += 1
-            elif name == "srgbClr" and element.get("name"):
+            elif name == "custClr" and element.get("name"):
+                # a:custClrLst/a:custClr is where a custom palette's colour
+                # names live ("Acme Slate"), and they name the firm's brand
+                # guide. a:srgbClr carries no @name at all -- the old target
+                # matched nothing.
                 del element.attrib["name"]
                 changed += 1
         for element in list(root.iter(f"{{{_A}}}extLst")):

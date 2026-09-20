@@ -371,3 +371,31 @@ class TestRetainedLabelRenumbering:
         assert "Matter" not in custom and "Reviewer" not in custom
         assert 'pid="2"' in custom and 'pid="3"' in custom
         assert 'pid="5"' not in custom and 'pid="6"' not in custom
+
+
+# -- F8: custom theme colour names ------------------------------------------
+
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+
+class TestThemeCustomColourNames:
+    def test_custClr_names_are_removed(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "theme-colours.docx")
+        with zipfile.ZipFile(path) as zin:
+            theme = zin.read("word/theme/theme1.xml").decode()
+        theme = theme.replace(
+            "</a:theme>",
+            '<a:custClrLst>'
+            '<a:custClr name="Acme Slate"><a:srgbClr val="46535B"/></a:custClr>'
+            '<a:custClr name="Acme Gold"><a:srgbClr val="C8A15B"/></a:custClr>'
+            "</a:custClrLst></a:theme>",
+            1,
+        )
+        _patch_zip(path, {"word/theme/theme1.xml": theme.encode()})
+
+        parts = _scrub(path, clean_theme_identity=True)
+        rewritten = parts["word/theme/theme1.xml"]
+        assert b"Acme Slate" not in rewritten
+        assert b"Acme Gold" not in rewritten
+        # The palette itself is kept: only the names identified the firm.
+        assert b"46535B" in rewritten and b"C8A15B" in rewritten
