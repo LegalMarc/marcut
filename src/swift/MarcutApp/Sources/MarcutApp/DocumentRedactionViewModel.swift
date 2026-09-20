@@ -632,9 +632,11 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// forwarder here until #111: `batchCoordinator` now calls `processRunner
     /// .scrubDocumentMetadataOnly` directly, so that forwarder had no remaining caller and was
     /// removed rather than kept as dead code.
-    func processDocument(_ item: DocumentItem, destination: URL) async {
+    @discardableResult
+    func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
         await processRunner.processDocument(item, destination: destination)
     }
+
 
     /// Forwards to `processRunner` (`docs/design/view_controller_decomposition.md` §2.1, slice 8,
     /// #110); `generateMetadataReportsInPlace` above, `DocumentShareService`'s constructor

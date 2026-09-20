@@ -476,7 +476,18 @@ final class ProcessRunner {
 
     // MARK: - Redaction
 
-    func processDocument(_ item: DocumentItem, destination: URL) async {
+    /// Runs one document and returns the completion `Task` it registered, or `nil`
+    /// when the run bailed before one existed (no runtime, bad backend, pre-flight
+    /// failure).
+    ///
+    /// Callers that need to wait for the document to finish must await *this*
+    /// handle. Re-reading `processingTasks[item.id]` instead is a race: a concurrent
+    /// `stopProcessing()` empties that dictionary, so the lookup returns `nil` and
+    /// the batch loop advances to the next document while the completion task is
+    /// still resolving.
+    @discardableResult
+    func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
+
         // Show immediate progress indication on main thread
         await MainActor.run {
             item.status = .processing
@@ -536,8 +547,9 @@ final class ProcessRunner {
                 title: "Processing Failed",
                 body: "Fatal Error: Embedded AI runtime could not be initialized."
             )
-            return
+            return nil
         }
+
 
         if settings.mode.usesLLM {
             guard backend == "ollama" else {
@@ -550,7 +562,8 @@ final class ProcessRunner {
                     item.errorMessage = "Unsupported backend. Use Ollama in Settings and restart."
                     updateState()
                 }
-                return
+                return nil
+
             }
         }
 
@@ -567,7 +580,8 @@ final class ProcessRunner {
                     item.errorMessage = "AI service is not ready (missing model or offline). Please restart the app or redownload the model. Check App Log in Settings."
                     updateState()
                 }
-                return
+                return nil
+
             }
         }
 
@@ -575,8 +589,9 @@ final class ProcessRunner {
             "🚀 Using in-process PythonKit pipeline (\(useEnhanced ? "LLM" : "Rules") mode) -> output=\(outputPath), report=\(reportPath)",
             component: "DocumentRedactionViewModel"
         )
-        await processDocumentWithPythonKit(
+        return await processDocumentWithPythonKit(
             item,
+
             outputPath: outputPath,
             reportPath: reportPath,
             scrubReportPath: scrubReportPath,
@@ -710,8 +725,9 @@ final class ProcessRunner {
         useEnhanced: Bool,
         modelName: String,
         runner: any RedactionRunning
-    ) async {
+    ) async -> Task<Void, Never>? {
         runner.clearCancellationRequest()
+
         // Mint a fresh attempt token for this run (see `activeAttemptTokens`) so a stale
         // completion from an earlier, abandoned attempt on this same item can't clobber it.
         let attemptToken = mintAttemptToken(item.id)
@@ -761,11 +777,12 @@ final class ProcessRunner {
                     component: "DocumentRedactionViewModel"
                 )
                 finalizeProcessing(item)
-                return
+                return nil
             }
         }
 
         setenv("MARCUT_SCRUB_REPORT_PATH", scrubReportPath, 1)
+
         DebugLogger.shared.log("📄 Scrub report path: \(scrubReportPath)", component: "DocumentRedactionViewModel")
 
         let streamAndResult: (AsyncStream<PythonRunnerProgressUpdate>, Task<PythonRunOutcome, Never>) = runner
@@ -952,7 +969,9 @@ final class ProcessRunner {
         }
 
         registerProcessingTask(item.id, completionTask)
+        return completionTask
     }
+
 
     private func awaitPythonOutcome(
         _ resultTask: Task<PythonRunOutcome, Never>,

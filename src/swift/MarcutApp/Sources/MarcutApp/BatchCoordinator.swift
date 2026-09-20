@@ -258,10 +258,13 @@ final class BatchCoordinator {
                 continue
             }
 
-            await processRunner.processDocument(item, destination: resolvedDestination)
-            if let task = processingTasks[item.id] {
-                await task.value
-            }
+            // Await the handle `processDocument` returned, never a fresh lookup in
+            // `processingTasks`: `stopProcessing()` clears that dictionary, so a
+            // re-read can miss a completion task that is still resolving and let this
+            // loop advance into the next document mid-cancellation.
+            let completionTask = await processRunner.processDocument(item, destination: resolvedDestination)
+            await completionTask?.value
+
 
             // Clear cancellation again after document completion to ensure clean state
             pythonRunner?.clearCancellationRequest()
@@ -517,10 +520,11 @@ final class BatchCoordinator {
                     }
                 }
             case .redaction:
-                await self.processRunner.processDocument(item, destination: resolvedDestination)
-                if let completionTask = self.processingTasks[item.id] {
-                    await completionTask.value
-                }
+                let completionTask = await self.processRunner.processDocument(
+                    item, destination: resolvedDestination
+                )
+                await completionTask?.value
+
                 if item.status == .completed {
                     if self.outputArtifactManager.outputSaveLocationPreference == .sameAsOriginal {
                         await self.processAllDocuments(to: nil, includeRetryItems: false)
