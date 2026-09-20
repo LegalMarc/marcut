@@ -295,40 +295,110 @@ class _no_warnings:
 
 
 class TestScrubReportPrePostValues(unittest.TestCase):
-    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
-    def test_preserved_field_uses_true_post_value(self):
-        settings = MetadataCleaningSettings.from_preset("none")
-        report = pipeline._build_scrub_report(  # pylint: disable=protected-access
-            {"author": "Alice"},
-            {"author": "Bob"},
-            settings,
-            file_path=None,
-            input_path=None,
-            report_dir=None,
+    """The report's groups, values and export budgets.
+
+    P8: ``_build_scrub_report`` derives all of this from one inventory
+    built off a real package, so these drive it with real documents
+    instead of hand-built before/after dicts.
+    """
+
+    def _package(self, tmpdir, name="input.docx", *, title=None, media=None):
+        """A minimal but *valid* OPC package the probes can actually read."""
+        path = os.path.join(tmpdir, name)
+        content_types = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-'
+            'package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="bin" ContentType="image/png"/>'
+            '<Override PartName="/word/document.xml" ContentType="application/vnd.'
+            'openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+            '<Override PartName="/docProps/core.xml" ContentType="application/vnd.'
+            'openxmlformats-package.core-properties+xml"/></Types>'
         )
-        author_row = next(row for row in report["groups"]["Core Properties"] if row["field"] == "Author")
-        self.assertEqual(author_row["before"], "Alice")
-        self.assertEqual(author_row["after"], "Bob")
-        self.assertEqual(author_row["status"], "observed")
+        root_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+            'relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.'
+            'org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.'
+            'openxmlformats.org/package/2006/relationships/metadata/core-properties" '
+            'Target="docProps/core.xml"/></Relationships>'
+        )
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/'
+            '2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f'<dc:creator>Alice Example</dc:creator><dc:title>{title or "A title"}</dc:title>'
+            '</cp:coreProperties>'
+        )
+        document = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/'
+            '2006/main"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr/>'
+            '</w:body></w:document>'
+        )
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("[Content_Types].xml", content_types)
+            zf.writestr("_rels/.rels", root_rels)
+            zf.writestr("docProps/core.xml", core)
+            zf.writestr("word/document.xml", document)
+            for media_name, payload in (media or {}).items():
+                zf.writestr(media_name, payload)
+        return path
+
+    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
+    def test_a_setting_that_is_off_reports_the_surface_as_preserved(self):
+        settings = MetadataCleaningSettings.from_preset("none")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package_path = self._package(tmpdir)
+            report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
+                settings, input_path=package_path, mode="inspect", report_dir=None,
+            )
+        author_row = next(
+            row for row in report["groups"]["Core Properties"]
+            if row["field"] == "Author"
+        )
+        self.assertEqual(author_row["before"], "Alice Example")
+        self.assertEqual(author_row["status"], "preserved")
+        self.assertEqual(report["summary"]["total_cleaned"], 0)
+
+    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
+    def test_a_setting_that_removed_the_surface_reports_it_as_cleaned(self):
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package_path = self._package(tmpdir)
+            output_path = os.path.join(tmpdir, "out.docx")
+            ok, error, report = pipeline.scrub_metadata_only(package_path, output_path)
+            self.assertTrue(ok, error)
+        author_row = next(
+            row for row in report["groups"]["Core Properties"]
+            if row["field"] == "Author"
+        )
+        self.assertEqual(author_row["before"], "Alice Example")
+        self.assertEqual(author_row["status"], "cleaned")
+        self.assertGreater(report["summary"]["total_cleaned"], 0)
+        del settings
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
     def test_input_file_info_snapshot_is_respected(self):
         settings = MetadataCleaningSettings.from_preset("none")
-        report = pipeline._build_scrub_report(  # pylint: disable=protected-access
-            {},
-            {},
-            settings,
-            file_path=None,
-            input_path="/tmp/ignored.docx",
-            input_file_info={
-                "sha256": "prehash",
-                "file_name": "input.docx",
-                "file_extension": "docx",
-                "mime_type": "application/octet-stream",
-                "size_bytes": 123,
-            },
-            report_dir=None,
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package_path = self._package(tmpdir)
+            report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
+                settings,
+                input_path=package_path,
+                mode="inspect",
+                input_file_info={
+                    "sha256": "prehash",
+                    "file_name": "input.docx",
+                    "file_extension": "docx",
+                    "mime_type": "application/octet-stream",
+                    "size_bytes": 123,
+                },
+                report_dir=None,
+            )
         self.assertEqual(report["file_info"]["input"]["sha256"], "prehash")
         self.assertEqual(report["summary"]["input_sha256"], "prehash")
 
@@ -336,28 +406,14 @@ class TestScrubReportPrePostValues(unittest.TestCase):
     def test_forensic_exports_are_disabled_by_default(self):
         settings = MetadataCleaningSettings.from_preset("none")
         with tempfile.TemporaryDirectory() as tmpdir:
-            package_path = os.path.join(tmpdir, "input.docx")
-            with zipfile.ZipFile(package_path, "w") as zf:
-                zf.writestr("[Content_Types].xml", "<Types />")
-                zf.writestr("word/document.xml", "<w:document>Original text</w:document>")
-
-            before = {
-                "_binary_parts": [
-                    {
-                        "name": "word/media/image1.bin",
-                        "type": "image",
-                        "data": b"raw-binary",
-                        "size": 10,
-                        "extension": ".bin",
-                    }
-                ]
-            }
-            report = pipeline._build_scrub_report(  # pylint: disable=protected-access
-                before,
-                {},
+            package_path = self._package(
+                tmpdir, media={"word/media/image1.bin": b"raw-binary"}
+            )
+            report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
                 settings,
-                file_path=package_path,
                 input_path=package_path,
+                mode="inspect",
+                file_path=package_path,
                 report_dir=tmpdir,
             )
 
@@ -370,118 +426,80 @@ class TestScrubReportPrePostValues(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmpdir, "forensic_explorer")))
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
+    def test_binary_parts_are_enumerated_without_being_read_when_exports_are_off(self):
+        """P8: the disabled path still has to know the document carries
+        binaries so it can say they were not written out -- but it must
+        not pull their bytes into memory to find out."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package_path = self._package(
+                tmpdir, media={"word/media/image1.bin": b"x" * 128}
+            )
+            parts = pipeline._collect_binary_parts(  # pylint: disable=protected-access
+                package_path, read_bytes=False
+            )
+        self.assertEqual(len(parts), 1)
+        self.assertNotIn("data", parts[0])
+        self.assertEqual(parts[0]["size"], 128)
+        self.assertEqual(parts[0]["type"], "image")
+
+    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
     def test_report_values_are_bounded_with_warnings(self):
         settings = MetadataCleaningSettings.from_preset("none")
-        previous = {
-            "MARCUT_METADATA_REPORT_MAX_STRING_CHARS": os.environ.get("MARCUT_METADATA_REPORT_MAX_STRING_CHARS"),
-            "MARCUT_METADATA_REPORT_MAX_LIST_ITEMS": os.environ.get("MARCUT_METADATA_REPORT_MAX_LIST_ITEMS"),
-        }
+        previous = os.environ.get("MARCUT_METADATA_REPORT_MAX_STRING_CHARS")
         os.environ["MARCUT_METADATA_REPORT_MAX_STRING_CHARS"] = "16"
-        os.environ["MARCUT_METADATA_REPORT_MAX_LIST_ITEMS"] = "1"
         try:
-            report = pipeline._build_scrub_report(  # pylint: disable=protected-access
-                {
-                    "hidden_text": ["x" * 40, "second item"],
-                    "custom_xml_parts": [{"part": "/customXml/item1.xml", "xml": "y" * 40}],
-                },
-                {},
-                settings,
-                file_path=None,
-                input_path=None,
-                report_dir=None,
-            )
+            with tempfile.TemporaryDirectory() as tmpdir:
+                package_path = self._package(tmpdir, title="T" * 200)
+                report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
+                    settings, input_path=package_path, mode="inspect", report_dir=None,
+                )
         finally:
-            for key, value in previous.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+            if previous is None:
+                os.environ.pop("MARCUT_METADATA_REPORT_MAX_STRING_CHARS", None)
+            else:
+                os.environ["MARCUT_METADATA_REPORT_MAX_STRING_CHARS"] = previous
 
-        structure_group = report["groups"]["Document Structure"]
-        hidden_text_row = next(row for row in structure_group if row["field"] == "Hidden Text")
-        self.assertTrue(hidden_text_row["before"]["truncated"])
-        self.assertEqual(hidden_text_row["before"]["limit_count"], 1)
-        self.assertTrue(hidden_text_row["before"]["items"][0]["truncated"])
+        title_row = next(
+            row for row in report["groups"]["Core Properties"]
+            if row["field"] == "Title"
+        )
+        # P8: the *inventory* applies this same budget first (the plan
+        # deliberately reuses MARCUT_METADATA_REPORT_MAX_STRING_CHARS for
+        # it), so the row already holds the bounded string rather than the
+        # report serializer's truncation envelope. Either way the value is
+        # bounded and the run says so.
+        self.assertEqual(title_row["before"], "T" * 16)
         warning_codes = {warning["code"] for warning in report.get("warnings", [])}
-        self.assertIn("METADATA_REPORT_LIST_TRUNCATED", warning_codes)
         self.assertIn("METADATA_REPORT_VALUE_TRUNCATED", warning_codes)
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
-    def test_metadata_reader_summarizes_binary_payloads_by_default(self):
-        class DummyPart:
-            partname = "/word/media/image1.bin"
-            blob = b"x" * 128
-            content_type = "application/octet-stream"
+    def test_an_image_over_the_media_budget_is_named_not_silently_dropped(self):
+        """The scrub path says so (``IMAGE_METADATA_SNIFF_SKIPPED`` from
+        ``probes/media.py``); the report has to say the same thing, or it
+        claims an image carries no metadata when nobody ever looked.
 
-        class DummyPackage:
-            parts = [DummyPart()]
-            rels = {}
-
-        class DummyDocumentPart:
-            package = DummyPackage()
-            rels = {}
-
-        class DummyDoc:
-            core_properties = object()
-            element = None
-            settings = None
-            part = DummyDocumentPart()
-
-        class DummyManager:
-            doc = DummyDoc()
-
-        values = pipeline._read_metadata_values(DummyManager())  # pylint: disable=protected-access
-
-        binary_parts = values.get("_binary_parts") or []
-        self.assertEqual(len(binary_parts), 1)
-        self.assertNotIn("data", binary_parts[0])
-        self.assertEqual(binary_parts[0]["size"], 128)
-
-    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
-    def test_metadata_reader_warns_when_an_image_exceeds_the_media_budget(self):
-        """An image too large to inspect is named, not silently dropped.
-
-        The scrub path says so (``MEDIA_TOO_LARGE`` from ``probes/media.py``);
-        the report path has to say the same thing, or the report claims an
-        image carries no metadata when nobody ever looked.
+        P8: the warning reaches the report through the inventory now, and
+        must do so whether or not the inventory payload itself is emitted.
         """
+        from marcut.docx_pkg.probes import media as media_probe
         from tests import binary_fixtures as bfx
 
-        class DummyPart:
-            partname = "/word/media/huge.jpeg"
-            blob = bfx.build_jpeg()
-            content_type = "image/jpeg"
-
-        class DummyPackage:
-            parts = [DummyPart()]
-            rels = {}
-
-        class DummyDocumentPart:
-            package = DummyPackage()
-            rels = {}
-
-        class DummyDoc:
-            core_properties = object()
-            element = None
-            settings = None
-            part = DummyDocumentPart()
-
-        class DummyManager:
-            doc = DummyDoc()
-
-        original = pipeline._MEDIA_INSPECT_MAX_BYTES
-        pipeline._MEDIA_INSPECT_MAX_BYTES = 4  # smaller than any real image
+        settings = MetadataCleaningSettings.from_preset("none")
+        original = media_probe.MAX_MEDIA_BYTES
+        media_probe.MAX_MEDIA_BYTES = 4  # smaller than any real image
         try:
-            values = pipeline._read_metadata_values(DummyManager())
+            with tempfile.TemporaryDirectory() as tmpdir:
+                package_path = self._package(
+                    tmpdir, media={"word/media/huge.bin": bfx.build_jpeg()}
+                )
+                report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
+                    settings, input_path=package_path, mode="inspect", report_dir=None,
+                )
         finally:
-            pipeline._MEDIA_INSPECT_MAX_BYTES = original
+            media_probe.MAX_MEDIA_BYTES = original
 
-        warning_codes = [
-            warning["code"]
-            for warning in values.get("_metadata_capture_warnings") or []
-        ]
-        self.assertIn("MEDIA_TOO_LARGE", warning_codes)
-        self.assertEqual(values.get("image_exif"), [])
+        warning_codes = [w["code"] for w in report.get("warnings", [])]
+        self.assertIn("IMAGE_METADATA_SNIFF_SKIPPED", warning_codes)
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
     def test_forensic_exports_are_bounded_and_private_when_enabled(self):
@@ -496,35 +514,15 @@ class TestScrubReportPrePostValues(unittest.TestCase):
         os.environ["MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS"] = "8"
         try:
             with tempfile.TemporaryDirectory() as tmpdir:
-                package_path = os.path.join(tmpdir, "input.docx")
-                with zipfile.ZipFile(package_path, "w") as zf:
-                    zf.writestr("[Content_Types].xml", "<Types />")
-                    zf.writestr("word/document.xml", "<w:document>Original text</w:document>")
-
-                before = {
-                    "_binary_parts": [
-                        {
-                            "name": "word/media/image1.bin",
-                            "type": "image",
-                            "data": b"raw-binary",
-                            "size": 10,
-                            "extension": ".bin",
-                        },
-                        {
-                            "name": "word/media/image2.bin",
-                            "type": "image",
-                            "data": b"extra",
-                            "size": 5,
-                            "extension": ".bin",
-                        },
-                    ]
-                }
-                report = pipeline._build_scrub_report(  # pylint: disable=protected-access
-                    before,
-                    {},
+                package_path = self._package(tmpdir, media={
+                    "word/media/image1.bin": b"raw-binary",
+                    "word/media/image2.bin": b"extra",
+                })
+                report, _inventory = pipeline._build_scrub_report(  # pylint: disable=protected-access
                     settings,
-                    file_path=package_path,
                     input_path=package_path,
+                    mode="inspect",
+                    file_path=package_path,
                     report_dir=tmpdir,
                 )
 
@@ -922,24 +920,26 @@ class TestMetadataScrubReport(unittest.TestCase):
         output_docx, report = self._run_scrub(self.input_docx, "report_fields.docx")
         self.assertTrue(os.path.exists(output_docx))
 
+        # P8: a row exists only for a surface the document actually has.
+        # The fixture carries no docProps/app.xml HyperlinkBase, so the
+        # legacy table's permanently-"unchanged" Hyperlink Base row is gone.
         app_fields = {item["field"] for item in report["groups"]["App Properties"]}
-        self.assertIn("Hyperlink Base", app_fields)
+        self.assertIn("Application", app_fields)
+        self.assertNotIn("Hyperlink Base", app_fields)
 
         custom_fields = {item["field"] for item in report["groups"]["Custom Properties"]}
         self.assertIn("Custom Properties & Custom XML", custom_fields)
 
+        # The surfaces this plain fixture actually carries. The rest of
+        # the group's vocabulary (Mail Merge Data, Data Bindings, Document
+        # Versions, Ink Annotations, Hidden Text, Invisible Objects,
+        # Headers & Footers, Watermarks) has its own test below, each
+        # against a document that has the surface -- the legacy table
+        # listed all of them on every document whether or not it did.
         doc_fields = {item["field"] for item in report["groups"]["Document Structure"]}
-        for name in [
-            "Mail Merge Data",
-            "Data Bindings",
-            "Document Versions",
-            "Ink Annotations",
-            "Hidden Text",
-            "Invisible Objects",
-            "Headers & Footers",
-            "Watermarks",
-        ]:
+        for name in ["RSIDs", "Document GUID", "Spell/Grammar State", "Editor State"]:
             self.assertIn(name, doc_fields)
+        self.assertNotIn("Watermarks", doc_fields)
 
     @unittest.skipUnless(DOCX_AVAILABLE and IMPORTS_SUCCESS, "python-docx or marcut not available")
     def test_scrub_accepts_track_changes_for_final_copy(self):
@@ -1071,10 +1071,14 @@ class TestMetadataScrubReport(unittest.TestCase):
         custom_group = report["groups"]["Custom Properties"]
         entry = next(item for item in custom_group if item["field"] == "Custom Properties & Custom XML")
         before = entry["before"]
-        self.assertIn("custom_property_names", before)
-        self.assertIn("ClientId", before["custom_property_names"])
-        self.assertTrue(any(part.get("part") == "/customXml/item1.xml" for part in before["custom_xml_parts"]))
-        self.assertGreaterEqual(before["custom_xml_rel_count"], 1)
+        # P8: the row's value is the probe's own observation payload now,
+        # not a hand-shaped {custom_property_names, custom_xml_parts,
+        # custom_xml_rel_count} dict assembled in the report builder. Two
+        # probes share this glossary key (docprops.custom and
+        # docprops.custom.typed), so it is a list of their payloads.
+        flattened = json.dumps(before)
+        self.assertIn("ClientId", flattened)
+        self.assertIn("customXml/item1.xml", flattened)
 
         with zipfile.ZipFile(output_docx) as zf:
             names = set(zf.namelist())
@@ -1089,7 +1093,9 @@ class TestMetadataScrubReport(unittest.TestCase):
 
         doc_group = report["groups"]["Document Structure"]
         versions_entry = next(item for item in doc_group if item["field"] == "Document Versions")
-        self.assertEqual(versions_entry["before"], "1 parts")
+        # P8: the part names themselves, not a "<n> parts" summary string
+        # the report builder used to compose.
+        self.assertIn("word/versions/versions.xml", json.dumps(versions_entry["before"]))
 
         with zipfile.ZipFile(output_docx) as zf:
             names = set(zf.namelist())
@@ -1103,7 +1109,7 @@ class TestMetadataScrubReport(unittest.TestCase):
 
         doc_group = report["groups"]["Document Structure"]
         ink_entry = next(item for item in doc_group if item["field"] == "Ink Annotations")
-        self.assertIn("1 ink parts", ink_entry["before"])
+        self.assertIn("word/ink/ink1.xml", json.dumps(ink_entry["before"]))
 
         with zipfile.ZipFile(output_docx) as zf:
             names = set(zf.namelist())

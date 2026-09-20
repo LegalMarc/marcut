@@ -11,9 +11,7 @@ import logging
 from dataclasses import fields
 from typing import List, Dict, Any, Tuple, Optional, Callable, TypedDict, Set
 from .version import __version__
-from .docx_pkg import binary as _binary_media
 from .docx_pkg.document import DocxMap
-from .docx_pkg.probes.media import MAX_MEDIA_BYTES as _MEDIA_INSPECT_MAX_BYTES
 from .docx_pkg.settings import MetadataCleaningSettings
 from .docx_revisions import accept_revisions_in_docx_bytes
 from .chunker import make_chunks
@@ -28,6 +26,11 @@ from .model_enhanced import (
 from .cluster import ClusterTable
 from .inventory_schema import INVENTORY_VERSION, MetadataInventory
 from .confidence import combine, low_conf
+from .legacy_report import (
+    forensic_inputs_from_inventory,
+    legacy_groups_from_inventory,
+    legacy_summary_totals,
+)
 from .report import write_report, write_json_file, make_private_file
 from .report_schema import (
     ScrubReport,
@@ -1815,15 +1818,9 @@ def _finalize_and_write(
         scrub_report_path = None
     elif not scrub_report_path:
         scrub_report_path = _default_scrub_report_path(report_path, output_path)
-    scrub_before_values = None
     scrub_input_file_info = None
     if scrub_report_path:
         scrub_input_file_info = _safe_report_file_info(input_path)
-        try:
-            dm_before = DocxMap.load(input_path)
-            scrub_before_values = _read_metadata_values(dm_before)
-        except Exception:
-            scrub_before_values = _read_metadata_values(dm)
 
     # Apply security hardening only if relevant settings are enabled
     # (RSIDs, hyperlinks, OLE objects are hardening targets)
@@ -1914,7 +1911,7 @@ def _finalize_and_write(
                 technical_details="; ".join(sorted(set(new_error_codes))),
             )
 
-        if scrub_report_path and scrub_before_values is not None:
+        if scrub_report_path:
             scrub_report_temp_path = _sibling_temp_path(scrub_report_path)
             scrub_html_temp_path = os.path.splitext(scrub_report_temp_path)[0] + ".html"
             scrub_html_final_path = os.path.splitext(scrub_report_path)[0] + ".html"
@@ -1922,18 +1919,12 @@ def _finalize_and_write(
             report_dir = os.path.dirname(scrub_report_path)
             if report_dir:
                 os.makedirs(report_dir, exist_ok=True)
-            try:
-                dm_after = DocxMap.load(output_temp_path)
-                scrub_after_values = _read_metadata_values(dm_after)
-            except Exception:
-                scrub_after_values = _read_metadata_values(dm)
-
-            report = _build_scrub_report(
-                scrub_before_values,
-                scrub_after_values,
+            report, inventory = _build_scrub_report(
                 metadata_settings,
-                file_path=output_path,
                 input_path=input_path,
+                output_path=output_temp_path,
+                mode="scrub",
+                file_path=output_path,
                 input_file_info=scrub_input_file_info,
                 output_file_info=_final_output_file_info(
                     output_temp_path, output_path
@@ -1941,18 +1932,11 @@ def _finalize_and_write(
                 report_dir=os.path.dirname(scrub_report_path),
                 warnings=warnings,
                 content_path=output_temp_path,
-            )
-            _attach_inventory(
-                report,
-                input_path=input_path,
-                output_path=output_temp_path,
-                settings=metadata_settings,
-                mode="scrub",
-                warnings=warnings,
                 actions=getattr(dm, "scrub_actions", None),
                 output_display_path=output_path,
                 integrity=output_integrity,
             )
+            _attach_inventory(report, inventory)
             # Validate the in-memory shape before it ever reaches the T7
             # temp write -- a schema-invalid report must never be staged
             # for atomic promotion. See report_schema.ScrubReport.
@@ -2819,31 +2803,6 @@ def _final_output_file_info(temp_path: str, final_path: str) -> Dict[str, Any]:
     return info
 
 
-def _legacy_capture_oversized(path: str) -> bool:
-    """N7: True iff any story part's raw ``ZipInfo.file_size`` exceeds the
-    OPC layer's XML parse cap.
-
-    ``metadata_report_only`` used to run ``DocxMap.load()`` (a full,
-    unbounded ``python-docx`` parse) plus ``_read_metadata_values`` before
-    ``build_inventory`` ever got a chance to apply its own bound -- so the
-    "bounded by ``MARCUT_OPC_XML_PARSE_MAX_BYTES``" story only ever covered
-    half the ``marcut inspect`` path. A 50 MB ``document.xml`` made
-    ``DocxMap.load`` alone exceed 300 s. Tolerates every failure (an
-    unreadable/corrupt package should fail later, at the point that already
-    handles it, not here).
-    """
-    try:
-        from .docx_pkg.opc.package import OpcPackage
-
-        with OpcPackage.open(path) as pkg:
-            cap = pkg.xml_parse_max_bytes
-            if not cap:
-                return False
-            return any(part.size > cap for part in pkg.story_parts())
-    except Exception:
-        return False
-
-
 def _package_validation_baseline(path: str):
     """Validate an input document, tolerating every failure.
 
@@ -2933,72 +2892,39 @@ def _export_index(report: dict) -> Dict[str, Dict[str, str]]:
     return index
 
 
-def _attach_inventory(
-    report: dict,
-    *,
-    input_path: str,
-    output_path: Optional[str],
-    settings,
-    mode: str,
-    warnings: Optional[List[Dict[str, Any]]] = None,
-    actions: Optional[List[Any]] = None,
-    output_display_path: Optional[str] = None,
-    integrity: Optional[Dict[str, Any]] = None,
-) -> None:
-    """Attach the v2 metadata inventory to a scrub/metadata report.
+def _attach_inventory(report: dict, inventory: Optional[Any]) -> None:
+    """Stamp the report's inventory version and emit the inventory itself.
 
     ``inventory_version`` is always stamped so a reader can tell a v2-capable
-    build from an older one; the inventory itself is emitted only when
+    build from an older one; the inventory payload is emitted only when
     ``MARCUT_INVENTORY_V2`` is set (docs/design/metadata_inventory_v2.md).
-    Building it must never fail a redaction: any error becomes a warning on
-    the report, and the report is written without the inventory.
 
-    ``output_path`` is where the output's bytes actually live right now --
-    which, in ``run_redaction``, is a transactional temp path (F1: never the
-    name to report). ``output_display_path`` is the name the user will
-    actually see (the final, non-temp path); it defaults to ``output_path``
-    for callers that already save straight to the final path.
+    P8: the inventory is now *built* by ``_build_scrub_report``, because the
+    report's own ``groups`` table is derived from it, and this only
+    serializes what that returned. Serializing must never fail a redaction:
+    any error becomes a warning on the report, and the report is written
+    without the inventory.
     """
-    from .docx_pkg.inventory import build_inventory, inventory_enabled
+    from .docx_pkg.inventory import inventory_enabled
 
     report["inventory_version"] = INVENTORY_VERSION
-    if not inventory_enabled():
+    if inventory is None or not inventory_enabled():
         return
     try:
-        # N11: ``report["forensic_findings"]["findings"]`` is populated by
-        # ``_build_scrub_report`` (the forensic-heuristics pass) before this
-        # function runs at every one of its three call sites (run_redaction,
-        # scrub_metadata_only, metadata_report_only) -- route the same list
-        # into the typed inventory instead of leaving it hardcoded to [].
-        forensic_findings = (report.get("forensic_findings") or {}).get("findings") or []
-        inventory = build_inventory(
-            input_path,
-            output_path,
-            settings,
-            mode=mode,
-            warnings=list(warnings or []),
-            actions=list(actions or []),
-            preset=_resolve_metadata_preset(settings),
-            marcut_version=__version__,
-            output_display_path=output_display_path or output_path,
-            integrity=integrity,
-            forensic_findings=forensic_findings,
-            export_index=_export_index(report),
-        )
         payload = inventory.model_dump(mode="json")
         # Re-validate the serialized form: the report writer only ever sees
         # this dict, so this is the boundary that must be schema-clean.
         MetadataInventory.model_validate(payload)
         report["inventory"] = payload
         # N6: ``build_inventory`` only ever appended to its own *copy* of
-        # ``warnings`` (passed in as ``list(warnings or [])`` above), so a
-        # warning it raises itself -- INVENTORY_PART_TOO_LARGE,
-        # INVENTORY_OVER_BUDGET, SCRUB_ACTION_UNMATCHED, any of the
-        # truncation warnings -- previously never reached
-        # ``report["warnings"]``, only ``report["inventory"]["warnings"]``.
-        # ``marcut inspect`` (cli.py) prints only the former, so those
-        # warnings were silently invisible on the CLI. Merge them back,
-        # deduplicated against what is already there.
+        # ``warnings``, so a warning it raises itself --
+        # INVENTORY_PART_TOO_LARGE, INVENTORY_OVER_BUDGET,
+        # SCRUB_ACTION_UNMATCHED, any of the truncation warnings --
+        # previously never reached ``report["warnings"]``, only
+        # ``report["inventory"]["warnings"]``. ``marcut inspect`` (cli.py)
+        # prints only the former, so those warnings were silently
+        # invisible on the CLI. Merge them back, deduplicated against what
+        # is already there.
         report_level = report.setdefault("warnings", [])
         seen = {(w.get("code"), w.get("message"), w.get("details")) for w in report_level}
         for w in payload.get("warnings", []):
@@ -3014,1158 +2940,126 @@ def _attach_inventory(
         })
 
 
-def _read_metadata_values(dm) -> dict:
-    """
-    Read current metadata values from document for forensic before/after comparison.
+def _collect_binary_parts(
+    path: Optional[str], *, read_bytes: bool = True
+) -> List[Dict[str, Any]]:
+    """The embedded binaries a forensic export may write out (P8).
 
-    Captures FULL values (no truncation) for all metadata fields including:
-    - Core properties (author, title, dc:rights, etc.)
-    - Extended properties (company, template, statistics)
-    - Comments with anchor text and author info
-    - Full hyperlink URLs
-    - All RSID values
-    - Non-standard/unknown fields discovered dynamically
-    - Binary parts for extraction
+    ``_read_metadata_values`` used to carry these alongside the eighty-eight
+    metadata values it captured, holding every part's bytes in the dict it
+    returned. The inventory does not carry bytes and never will -- a report
+    is not a place to keep a copy of a macro project -- so this reads them
+    straight off the package, under the same per-part and total budgets the
+    exporter itself applies.
+
+    With ``read_bytes=False`` the parts are enumerated but never read: that
+    is the disabled-exports path, which still has to know whether the
+    document *has* embedded binaries so it can say they were not written
+    out.
+
+    Returns ``[]`` for anything that is not a readable package; a failed
+    read is not an error worth failing a redaction over.
     """
-    values = {}
-    binary_parts: List[Dict[str, Any]] = []
-    text_parts: Dict[str, List[str]] = {}
-    capture_warnings: List[Dict[str, Any]] = []
-    forensic_exports_enabled = (
-        _metadata_env_enabled("MARCUT_ENABLE_FORENSIC_EXPORTS")
-        or _metadata_env_enabled("MARCUT_ENABLE_BINARY_EXPORTS")
+    if not path or not os.path.exists(path):
+        return []
+    from .docx_pkg.opc.package import OpcPackage, PartKind
+
+    #: PartKind -> the ``type`` string the report's export layout uses.
+    kinds = {
+        PartKind.MEDIA: "image",
+        PartKind.THUMBNAIL: "thumbnail",
+        PartKind.EMBEDDED_FONT: "font",
+        PartKind.VBA: "macro",
+        PartKind.PRINTER_SETTINGS: "printer_settings",
+        PartKind.EMBEDDING: "ole_embedding",
+        PartKind.ACTIVEX: "activex",
+    }
+    max_part_bytes = _metadata_env_int(
+        "MARCUT_REPORT_EXPORT_MAX_PART_BYTES", 2 * 1024 * 1024
     )
-    max_capture_string_chars = _metadata_env_int("MARCUT_METADATA_CAPTURE_MAX_STRING_CHARS", 20_000)
-    max_binary_capture_part_bytes = _metadata_env_int("MARCUT_REPORT_EXPORT_MAX_PART_BYTES", 2 * 1024 * 1024)
-    max_binary_capture_total_bytes = _metadata_env_int("MARCUT_REPORT_EXPORT_MAX_BYTES", 10 * 1024 * 1024)
-    captured_binary_bytes = 0
-
-    def _add_capture_warning(code: str, message: str, details: str = "") -> None:
-        warning = {"code": code, "message": message}
-        if details:
-            warning["details"] = details
-        capture_warnings.append(warning)
-
-    def _bounded_text(value: str, source: str) -> str | Dict[str, Any]:
-        text = value or ""
-        if max_capture_string_chars and len(text) > max_capture_string_chars:
-            _add_capture_warning(
-                "METADATA_CAPTURE_TEXT_TRUNCATED",
-                "A metadata text/XML preview was truncated before report retention.",
-                f"{source}: {len(text)} chars > {max_capture_string_chars} chars",
-            )
-            return {
-                "preview": text[:max_capture_string_chars],
-                "truncated": True,
-                "original_chars": len(text),
-                "limit_chars": max_capture_string_chars,
-            }
-        return text
-
-    def _extract_text_from_part(part_blob) -> str:
-        try:
-            from lxml import etree
-            root = etree.fromstring(part_blob)
-            texts = []
-            for el in root.iter():
-                if isinstance(el.tag, str) and el.tag.endswith("}t") and el.text:
-                    texts.append(el.text)
-            return " ".join(texts).strip()
-        except Exception:
-            return ""
-
-    # ========== CORE PROPERTIES (docProps/core.xml) ==========
+    max_total_bytes = _metadata_env_int(
+        "MARCUT_REPORT_EXPORT_MAX_BYTES", 10 * 1024 * 1024
+    )
+    collected: List[Dict[str, Any]] = []
+    total = 0
     try:
-        cp = dm.doc.core_properties
-
-        values['author'] = str(cp.author or '')
-        values['last_modified_by'] = str(cp.last_modified_by or '')
-        values['title'] = str(cp.title or '')
-        values['subject'] = str(cp.subject or '')
-        values['keywords'] = str(cp.keywords or '')
-        values['comments'] = str(cp.comments or '')  # Document-level comments property
-        values['category'] = str(getattr(cp, 'category', '') or '')
-        values['content_status'] = str(getattr(cp, 'content_status', '') or '')
-        values['revision'] = str(cp.revision or '')
-        values['created'] = str(cp.created or '')
-        values['modified'] = str(cp.modified or '')
-        values['last_printed'] = str(getattr(cp, 'last_printed', '') or '')
-        values['identifier'] = str(getattr(cp, 'identifier', '') or '')
-        values['language'] = str(getattr(cp, 'language', '') or '')
-        values['version'] = str(getattr(cp, 'version', '') or '')
-    except Exception:
-        pass
-
-    # Extended core properties from XML (dc:rights, dc:publisher, etc.)
-    try:
-        from lxml import etree
-        for rel in dm.doc.part.package.rels.values():
-            if "core-properties" in rel.reltype:
-                core_part = rel.target_part
-                if hasattr(core_part, '_blob') and core_part._blob:
-                    core_xml = etree.fromstring(core_part._blob)
-                    ns = {
-                        'cp': 'http://schemas.openxmlformats.org/package/2006/metadata/core-properties',
-                        'dc': 'http://purl.org/dc/elements/1.1/',
-                        'dcterms': 'http://purl.org/dc/terms/',
-                    }
-                    for elem in core_xml.findall('.//cp:contentType', namespaces=ns):
-                        values['core_content_type'] = str(elem.text or '')
-                    # Additional Dublin Core fields not in python-docx
-                    for dc_field in ['rights', 'publisher', 'type', 'format', 'source', 'relation', 'coverage']:
-                        for elem in core_xml.findall(f'.//dc:{dc_field}', namespaces=ns):
-                            values[f'dc_{dc_field}'] = str(elem.text or '')
-                    for dcterms_field in ['issued', 'available', 'valid']:
-                        for elem in core_xml.findall(f'.//dcterms:{dcterms_field}', namespaces=ns):
-                            values[f'dcterms_{dcterms_field}'] = str(elem.text or '')
-                break
-    except Exception:
-        pass
-
-    # ========== EXTENDED PROPERTIES (docProps/app.xml) ==========
-    try:
-        from lxml import etree
-        for rel in dm.doc.part.package.rels.values():
-            if "extended-properties" in rel.reltype or "app" in rel.reltype:
-                app_part = rel.target_part
-                if hasattr(app_part, '_blob') and app_part._blob:
-                    app_xml = etree.fromstring(app_part._blob)
-                    ns = {'ep': 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties',
-                          'vt': 'http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes'}
-
-                    # All extended property fields
-                    extended_tags = [
-                        'Company', 'Manager', 'Application', 'AppVersion', 'Template',
-                        'HyperlinkBase', 'TotalTime', 'Words', 'Characters', 'CharactersWithSpaces',
-                        'Pages', 'Paragraphs', 'Lines', 'DocSecurity', 'ScaleCrop',
-                        'SharedDoc', 'LinksUpToDate', 'HyperlinksChanged',
-                        'Slides', 'Notes', 'HiddenSlides', 'MMClips', 'PresentationFormat',
-                    ]
-                    for tag in extended_tags:
-                        for elem in app_xml.findall(f'.//ep:{tag}', namespaces=ns):
-                            key = "hyperlink_base" if tag == "HyperlinkBase" else tag.lower()
-                            values[key] = str(elem.text or '')
-
-                    # HeadingPairs and TitlesOfParts (can reveal document structure)
-                    heading_pairs = []
-                    for hp in app_xml.findall('.//ep:HeadingPairs', namespaces=ns):
-                        for variant in hp.findall('.//vt:lpstr', namespaces=ns):
-                            if variant.text:
-                                heading_pairs.append(variant.text)
-                    if heading_pairs:
-                        values['heading_pairs'] = heading_pairs
-
-                    titles_of_parts = []
-                    for tp in app_xml.findall('.//ep:TitlesOfParts', namespaces=ns):
-                        for variant in tp.findall('.//vt:lpstr', namespaces=ns):
-                            if variant.text:
-                                titles_of_parts.append(variant.text)
-                    if titles_of_parts:
-                        values['titles_of_parts'] = titles_of_parts
-
-                    # DigSig element presence
-                    digsig = app_xml.find('.//ep:DigSig', namespaces=ns)
-                    if digsig is not None:
-                        values['digsig_info'] = 'present'
-
-                    # Hyperlink list (HLinks)
-                    hlinks = []
-                    for hl in app_xml.findall('.//ep:HLinks', namespaces=ns):
-                        for entry in hl.findall('.//vt:lpstr', namespaces=ns):
-                            if entry.text:
-                                hlinks.append(entry.text)
-                    if hlinks:
-                        values['hlinks'] = hlinks
-
-                    # Consolidated document statistics (pages/words/characters/etc.)
-                    stats_map = {
-                        "Pages": values.get("pages"),
-                        "Words": values.get("words"),
-                        "Characters": values.get("characters"),
-                        "Characters with spaces": values.get("characterswithspaces"),
-                        "Paragraphs": values.get("paragraphs"),
-                        "Lines": values.get("lines"),
-                    }
-                    stats = {label: val for label, val in stats_map.items() if val not in (None, "", [], {})}
-                    if stats:
-                        values["document_statistics"] = stats
+        with OpcPackage.open(path) as pkg:
+            for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+                part_type = kinds.get(part.kind)
+                if part_type is None:
+                    continue
+                size = part.size
+                if max_part_bytes and size > max_part_bytes:
+                    continue
+                if max_total_bytes and total + size > max_total_bytes:
                     break
-    except Exception:
-        pass
-
-    # ========== DOCUMENT SETTINGS (settings.xml) ==========
-    try:
-        from docx.oxml.ns import qn
-        if hasattr(dm.doc, 'settings') and dm.doc.settings:
-            settings_xml = dm.doc.settings.element
-
-            # Spell/Grammar State
-            proof_state = settings_xml.find(qn('w:proofState'))
-            if proof_state is not None:
-                spelling = proof_state.get(qn('w:spelling')) or 'clean'
-                grammar = proof_state.get(qn('w:grammar')) or 'clean'
-                values['proof_state'] = f"spelling={spelling}, grammar={grammar}"
-            else:
-                values['proof_state'] = "default (clean)"
-
-            # Attached template path (settings.xml)
-            attached_template = settings_xml.find(qn('w:attachedTemplate'))
-            if attached_template is not None:
-                template_val = attached_template.get(qn('w:val')) or ''
-                template_rid = attached_template.get(qn('r:id')) or ''
-                values['attached_template'] = {
-                    "path": template_val,
-                    "rid": template_rid,
+                entry: Dict[str, Any] = {
+                    "name": part.name,
+                    "type": part_type,
+                    "size": size,
+                    "extension": os.path.splitext(part.name)[1].lower(),
                 }
-            else:
-                values['attached_template'] = {}
-
-            # Document protection settings
-            protection = settings_xml.find(qn('w:documentProtection'))
-            if protection is not None:
-                attrs = {}
-                for key, val in protection.attrib.items():
-                    cleaned_key = key.split('}', 1)[-1] if '}' in key else key
-                    attrs[cleaned_key] = val
-                values['document_protection'] = attrs
-            else:
-                values['document_protection'] = {}
-
-            # Document Variables - FULL capture
-            doc_vars = settings_xml.find(qn('w:docVars'))
-            if doc_vars is not None:
-                doc_var_list = []
-                for var in doc_vars.findall(qn('w:docVar')):
-                    name = var.get(qn('w:name')) or ''
-                    val = var.get(qn('w:val')) or ''
-                    if name:
-                        doc_var_list.append({'name': name, 'value': val})
-                values['doc_vars'] = doc_var_list
-            else:
-                values['doc_vars'] = []
-
-            # Mail merge - full sources
-            mail_merge = settings_xml.find(qn('w:mailMerge'))
-            if mail_merge is not None:
-                mm_info = {'present': True}
-                ds = mail_merge.find(qn('w:dataSource'))
-                if ds is not None:
-                    ds_rel_id = ds.get(qn('r:id'))
-                    mm_info['data_source_rid'] = ds_rel_id
-                hs = mail_merge.find(qn('w:headerSource'))
-                if hs is not None:
-                    hs_rel_id = hs.get(qn('r:id'))
-                    mm_info['header_source_rid'] = hs_rel_id
-                values['mail_merge'] = mm_info
-            else:
-                values['mail_merge'] = {'present': False}
-    except Exception:
-        pass
-
-    # ========== STRUCTURAL METADATA ==========
-    try:
-        from docx.oxml.ns import qn
-        from lxml import etree
-        import posixpath
-
-        def _iter_part_elements():
-            if dm.doc.element is not None:
-                yield dm.doc.element
-            for rel in dm.doc.part.rels.values():
-                if any(key in rel.reltype for key in ("header", "footer", "footnotes", "endnotes")):
-                    if hasattr(rel.target_part, "element"):
-                        yield rel.target_part.element
-
-        def _count_tag(tag):
-            total = 0
-            for root in _iter_part_elements():
-                total += sum(1 for _ in root.iter(tag))
-            return total
-
-        def _is_unc_path(target: str) -> bool:
-            return target.startswith("\\\\") or (target.startswith("//") and not target.startswith("http"))
-
-        def _is_user_path(target: str) -> bool:
-            for sep in ("\\", "/"):
-                if f"{sep}Users{sep}" in target or f"{sep}home{sep}" in target:
-                    return True
-            return "%USERPROFILE%" in target
-
-        def _is_file_path(target: str) -> bool:
-            if target.startswith("file:"):
-                return True
-            if re.match(r"^[A-Za-z]:[\\/]", target):
-                return True
-            return target.startswith("/") or target.startswith("./") or target.startswith("../")
-
-        def _is_internal_url(target: str) -> bool:
-            if not target.startswith(("http://", "https://")):
-                return False
-            try:
-                host = target.split("//", 1)[1].split("/", 1)[0]
-            except Exception:
-                return False
-            if host.startswith(("127.", "10.", "192.168.", "169.254.")):
-                return True
-            if host.endswith(".local") or host.endswith(".lan"):
-                return True
-            return "." not in host
-
-        # ========== REVIEW COMMENTS - FULL FORENSIC CAPTURE ==========
-        comments_list = []
-        comment_id_to_text = {}  # Map comment IDs to their text
-        try:
-            # Parse comments.xml directly
-            for part in dm.doc.part.package.parts:
-                if str(part.partname) == "/word/comments.xml":
-                    blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-                    if blob:
-                        comments_xml = etree.fromstring(blob)
-                        for comment in comments_xml.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}comment'):
-                            comment_id = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id') or comment.get('id', '')
-                            author = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}author') or comment.get('author', '')
-                            date = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}date') or comment.get('date', '')
-                            initials = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}initials') or comment.get('initials', '')
-                            # Extract full comment text
-                            comment_text_parts = []
-                            for t in comment.iter('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t'):
-                                if t.text:
-                                    comment_text_parts.append(t.text)
-                            comment_text = ''.join(comment_text_parts)
-                            comment_id_to_text[comment_id] = {
-                                'author': author,
-                                'date': date,
-                                'initials': initials,
-                                'comment_text': comment_text,
-                            }
-                    break
-
-            def _has_ancestor(elem, tag) -> bool:
-                return any(a.tag == tag for a in elem.iterancestors())
-
-            def _is_hidden_run(elem) -> bool:
-                for run in elem.iterancestors(qn('w:r')):
-                    rpr = run.find(qn('w:rPr'))
-                    if rpr is None:
+                if read_bytes:
+                    try:
+                        data = part.read()
+                    except Exception:
                         continue
-                    if rpr.find(qn('w:vanish')) is not None:
-                        return True
-                    if rpr.find(qn('w:webHidden')) is not None:
-                        return True
-                    if rpr.find(qn('w:specVanish')) is not None:
-                        return True
-                return False
-
-            comment_anchors = {}
-
-            # Single pass through parts to capture anchor ranges and context.
-            for root in _iter_part_elements():
-                active = {}
-                for elem in root.iter():
-                    tag = elem.tag
-                    if tag == qn('w:commentRangeStart'):
-                        cid = elem.get(qn('w:id')) or ''
-                        if not cid:
-                            continue
-                        info = comment_anchors.setdefault(cid, {"text_parts": [], "contexts": set(), "has_start": False, "has_end": False})
-                        info["has_start"] = True
-                        if _has_ancestor(elem, qn('w:del')) or _has_ancestor(elem, qn('w:moveFrom')):
-                            info["contexts"].add("deleted")
-                        active[cid] = True
-                        continue
-                    if tag == qn('w:commentRangeEnd'):
-                        cid = elem.get(qn('w:id')) or ''
-                        info = comment_anchors.get(cid)
-                        if info:
-                            info["has_end"] = True
-                        if cid in active:
-                            del active[cid]
-                        continue
-                    if not active:
-                        continue
-                    if tag in (qn('w:t'), qn('w:delText'), qn('w:instrText')) and elem.text:
-                        is_hidden = _is_hidden_run(elem)
-                        is_deleted = _has_ancestor(elem, qn('w:del')) or _has_ancestor(elem, qn('w:moveFrom'))
-                        for cid in active:
-                            info = comment_anchors[cid]
-                            info["text_parts"].append(elem.text)
-                            if is_hidden:
-                                info["contexts"].add("hidden")
-                            if is_deleted:
-                                info["contexts"].add("deleted")
-
-            # Build final list with explicit visibility status.
-            for cid, base in comment_id_to_text.items():
-                anchor_info = comment_anchors.get(cid) or {}
-                anchor_text = ''.join(anchor_info.get("text_parts", [])).strip()
-                contexts = anchor_info.get("contexts", set())
-                if not anchor_info or not anchor_info.get("has_start"):
-                    status = "deleted"
-                elif "deleted" in contexts:
-                    status = "deleted"
-                elif "hidden" in contexts:
-                    status = "hidden"
-                else:
-                    status = "visible"
-                comment_info = base.copy()
-                comment_info['comment_id'] = cid
-                comment_info['anchor_text'] = anchor_text
-                comment_info['status'] = status
-                comments_list.append(comment_info)
-        except Exception:
-            pass
-        values['review_comments'] = comments_list
-        values['review_comments_visible'] = [
-            c for c in comments_list if (c.get('status') or '') == 'visible'
-        ]
-        values['review_comments_hidden'] = [
-            c for c in comments_list if (c.get('status') or '') in ('hidden', 'deleted')
-        ]
-
-        # ========== TRACK CHANGES - FULL CAPTURE ==========
-        track_changes_list = []
-        track_tags = [qn('w:ins'), qn('w:del'), qn('w:moveFrom'), qn('w:moveTo')]
-        for root in _iter_part_elements():
-            for tag in track_tags:
-                tag_local = tag.split('}', 1)[-1]
-                for elem in root.iter(tag):
-                    author = elem.get(qn('w:author')) or ''
-                    date = elem.get(qn('w:date')) or ''
-                    # Extract text content
-                    text_parts = []
-                    for t in elem.iter(qn('w:t')):
-                        if t.text:
-                            text_parts.append(t.text)
-                    change_text = ''.join(text_parts)
-                    if change_text or author:  # Only capture if there's meaningful content
-                        track_changes_list.append({
-                            'type': tag_local,
-                            'author': author,
-                            'date': date,
-                            'text': change_text,
-                        })
-        values['track_changes'] = track_changes_list
-
-        # ========== RSIDS - FULL LIST ==========
-        rsid_values = set()
-        for root in _iter_part_elements():
-            # Check all attributes on all elements
-            for el in root.iter():
-                for key, val in el.attrib.items():
-                    if "rsid" in key.lower() and val:
-                        rsid_values.add(val)
-
-            # Check for w:rsids in settings.xml
-            if root.tag == qn('w:settings'):
-                for rsid_el in root.findall(".//{*}rsid"):
-                    val = rsid_el.get(qn('w:val'))
-                    if val:
-                        rsid_values.add(val)
-
-        values['rsids'] = sorted(list(rsid_values))
-
-        # ========== DOCUMENT GUIDs ==========
-        guids = []
-        if hasattr(dm.doc, 'settings') and dm.doc.settings:
-            settings_xml = dm.doc.settings.element
-            # w14:docId
-            for ns_prefix in ['w14', 'w15', 'w16']:
-                guid_elements = settings_xml.findall(f'{{{ns_prefix}}}docId')
-                for el in guid_elements:
-                    val = el.get(f'{{{ns_prefix}}}val') or el.get('val')
-                    if val:
-                        guids.append({'namespace': ns_prefix, 'value': val})
-        values['document_guid'] = guids
-
-        # ========== DATA BINDINGS - FULL ==========
-        data_bindings = []
-        for root in _iter_part_elements():
-            for el in root.iter(qn('w:dataBinding')):
-                store_item_id = el.get(qn('w:storeItemID')) or el.get('storeItemID') or ''
-                xpath = el.get(qn('w:xpath')) or el.get('xpath') or ''
-                prefix_mappings = el.get(qn('w:prefixMappings')) or el.get('prefixMappings') or ''
-                data_bindings.append({
-                    'storeItemID': store_item_id,
-                    'xpath': xpath,
-                    'prefixMappings': prefix_mappings,
-                })
-        values['data_bindings'] = data_bindings
-
-        # ========== HIDDEN TEXT - FULL CAPTURE ==========
-        hidden_text_runs = []
-        for root in _iter_part_elements():
-            for run in root.iter(qn('w:r')):
-                rpr = run.find(qn('w:rPr'))
-                if rpr is None:
-                    continue
-                is_hidden = (rpr.find(qn('w:vanish')) is not None
-                            or rpr.find(qn('w:specVanish')) is not None
-                            or rpr.find(qn('w:webHidden')) is not None)
-                if is_hidden:
-                    text_parts = []
-                    for t in run.iter(qn('w:t')):
-                        if t.text:
-                            text_parts.append(t.text)
-                    if text_parts:
-                        hidden_text_runs.append(''.join(text_parts))
-        values['hidden_text'] = hidden_text_runs
-
-        # ========== INVISIBLE OBJECTS ==========
-        invisible_objects = []
-        for root in _iter_part_elements():
-            for el in root.iter():
-                style = (el.get("style") or "").lower()
-                visibility = (el.get("visibility") or "").lower()
-                display = (el.get("display") or "").lower()
-                if ("visibility:hidden" in style
-                        or "visibility: hidden" in style
-                        or "display:none" in style
-                        or "mso-hide:all" in style
-                        or visibility == "hidden"
-                        or display == "none"):
-                    tag_name = el.tag.split('}', 1)[-1] if '}' in el.tag else el.tag
-                    invisible_objects.append({'tag': tag_name, 'style': style or visibility or display})
-        values['invisible_objects'] = invisible_objects
-
-        # ========== HEADERS & FOOTERS ==========
-        headers_footers = []
-        for rel in dm.doc.part.rels.values():
-            if "header" in rel.reltype or "footer" in rel.reltype:
-                hf_type = "header" if "header" in rel.reltype else "footer"
-                part_name = str(rel.target_part.partname) if hasattr(rel.target_part, 'partname') else ''
-                # Extract text content
-                text_content = ''
-                if hasattr(rel.target_part, 'element'):
-                    text_parts = []
-                    for t in rel.target_part.element.iter(qn('w:t')):
-                        if t.text:
-                            text_parts.append(t.text)
-                    text_content = ''.join(text_parts)
-                headers_footers.append({
-                    'type': hf_type,
-                    'part': part_name,
-                    'text': text_content,
-                })
-        values['headers_footers'] = headers_footers
-
-        # ========== WATERMARKS ==========
-        watermarks = []
-        for rel in dm.doc.part.rels.values():
-            if "header" not in rel.reltype:
-                continue
-            if not hasattr(rel.target_part, "element"):
-                continue
-            root = rel.target_part.element
-            for el in root.iter():
-                attrs = " ".join(str(v) for v in el.attrib.values()).lower()
-                if "powerpluswatermarkobject" in attrs or "watermark" in attrs:
-                    tag_name = el.tag.split('}', 1)[-1] if '}' in el.tag else el.tag
-                    watermarks.append({'tag': tag_name, 'attributes': dict(el.attrib)})
-                elif "mso-position-horizontal:center" in attrs and "mso-position-vertical:center" in attrs:
-                    tag_name = el.tag.split('}', 1)[-1] if '}' in el.tag else el.tag
-                    watermarks.append({'tag': tag_name, 'attributes': dict(el.attrib)})
-        values['watermarks'] = watermarks
-
-        # ========== INK ANNOTATIONS ==========
-        ink_parts = []
-        for part in dm.doc.part.package.parts:
-            if str(part.partname).startswith("/word/ink"):
-                ink_parts.append(str(part.partname))
-        values['ink_annotations'] = ink_parts
-
-        # ========== DOCUMENT VERSIONS ==========
-        version_parts = []
-        for part in dm.doc.part.package.parts:
-            if str(part.partname).startswith("/word/versions"):
-                version_parts.append(str(part.partname))
-        values['document_versions'] = version_parts
-
-        # ========== CUSTOM PROPERTIES - FULL ==========
-        custom_property_list = []
-        custom_xml_parts = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if name.endswith("/docProps/custom.xml") and blob:
-                try:
-                    root = etree.fromstring(blob)
-                    for prop in root.findall(".//{*}property"):
-                        prop_name = prop.get("name") or prop.get("fmtid") or ""
-                        prop_pid = prop.get("pid") or ""
-                        # Get value from child element
-                        prop_value = ""
-                        for child in prop:
-                            if child.text:
-                                prop_value = child.text
-                                break
-                        custom_property_list.append({
-                            'name': prop_name,
-                            'pid': prop_pid,
-                            'value': prop_value,
-                        })
-                except Exception:
-                    pass
-            if name.startswith("/customXml/") and name.endswith(".xml") and blob:
-                try:
-                    root = etree.fromstring(blob)
-                    root_tag = root.tag.split("}", 1)[-1] if "}" in root.tag else root.tag
-                    root_ns = root.tag.split("}", 1)[0][1:] if root.tag.startswith("{") else ""
-                    xml_content = etree.tostring(root, encoding='unicode')
-                    custom_xml_parts.append({
-                        'part': name,
-                        'root_tag': root_tag,
-                        'namespace': root_ns,
-                        'xml': _bounded_text(xml_content, name),
-                    })
-                except Exception:
-                    custom_xml_parts.append({'part': name})
-        custom_xml_rel_count = 0
-        try:
-            rel_sets = []
-            if hasattr(dm.doc.part, "rels"):
-                rel_sets.append(dm.doc.part.rels.values())
-            if hasattr(dm.doc.part.package, "rels"):
-                rel_sets.append(dm.doc.part.package.rels.values())
-            for rels in rel_sets:
-                for rel in rels:
-                    reltype = getattr(rel, "reltype", "") or ""
-                    if "customXml" in reltype or "custom-properties" in reltype:
-                        custom_xml_rel_count += 1
-        except Exception:
-            pass
-        values['custom_properties'] = custom_property_list
-        values['custom_xml_parts'] = custom_xml_parts
-        values['custom_xml_rel_count'] = custom_xml_rel_count
-
-        # ========== RELATIONSHIP INVENTORY ==========
-        unknown_relationships = []
-        referenced_parts = set()
-        try:
-            standard_rel_prefixes = (
-                "http://schemas.openxmlformats.org/",
-                "http://schemas.microsoft.com/office/",
-            )
-            for part in dm.doc.part.package.parts:
-                part_name = str(part.partname)
-                if not part_name.endswith(".rels"):
-                    continue
-                blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-                if not blob:
-                    continue
-                try:
-                    rel_root = etree.fromstring(blob)
-                except Exception:
-                    continue
-                for rel in rel_root:
-                    reltype = rel.get("Type") or ""
-                    target = rel.get("Target") or ""
-                    target_mode = rel.get("TargetMode") or ""
-                    if target_mode != "External" and target:
-                        # Resolve relative to the rels part path
-                        rels_path = part_name
-                        base_dir = ""
-                        if rels_path != "_rels/.rels" and "/_rels/" in rels_path:
-                            source_path = rels_path.replace("/_rels/", "/")
-                            if source_path.endswith(".rels"):
-                                source_path = source_path[:-5]
-                            base_dir = posixpath.dirname(source_path)
-                        resolved = posixpath.normpath(posixpath.join(base_dir, target)).lstrip("/")
-                        referenced_parts.add(resolved)
-                    if not reltype.startswith(standard_rel_prefixes):
-                        unknown_relationships.append({
-                            "source_rels": part_name,
-                            "reltype": reltype,
-                            "target": target,
-                            "target_mode": target_mode or "Internal",
-                        })
-        except Exception:
-            pass
-        try:
-            def _add_ref(partname):
-                if partname:
-                    referenced_parts.add(str(partname).lstrip("/"))
-            for rel in getattr(dm.doc.part, "rels", {}).values():
-                if getattr(rel, "is_external", False):
-                    continue
-                target_part = getattr(rel, "target_part", None)
-                if target_part is not None:
-                    _add_ref(getattr(target_part, "partname", None))
-            for rel in getattr(dm.doc.part.package, "rels", {}).values():
-                if getattr(rel, "is_external", False):
-                    continue
-                target_part = getattr(rel, "target_part", None)
-                if target_part is not None:
-                    _add_ref(getattr(target_part, "partname", None))
-            for part in dm.doc.part.package.parts:
-                rels = getattr(part, "rels", None)
-                if not rels:
-                    continue
-                for rel in rels.values():
-                    if getattr(rel, "is_external", False):
-                        continue
-                    target_part = getattr(rel, "target_part", None)
-                    if target_part is not None:
-                        _add_ref(getattr(target_part, "partname", None))
-        except Exception:
-            pass
-        values['unknown_relationships'] = unknown_relationships
-
-        # ========== ORPHANED PARTS ==========
-        orphaned_parts = []
-        try:
-            for part in dm.doc.part.package.parts:
-                part_name = str(part.partname).lstrip("/")
-                if part_name == "[Content_Types].xml" or part_name.endswith(".rels"):
-                    continue
-                if part_name not in referenced_parts:
-                    blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-                    orphaned_parts.append({
-                        "part": part_name,
-                        "size": len(blob) if blob else 0,
-                        "content_type": getattr(part, "content_type", "") or "",
-                    })
-        except Exception:
-            pass
-        values['orphaned_parts'] = orphaned_parts
-
-        # ========== HYPERLINKS - FULL URLs ==========
-        hyperlinks_list = []
-        # Build relationship ID to target mapping
-        rid_to_target = {}
-        for rel in dm.doc.part.rels.values():
-            if hasattr(rel, 'target_ref'):
-                rid_to_target[rel.rId] = str(rel.target_ref)
-        # Find all hyperlinks
-        for root in _iter_part_elements():
-            for hyperlink in root.iter(qn('w:hyperlink')):
-                rid = hyperlink.get(qn('r:id')) or ''
-                anchor = hyperlink.get(qn('w:anchor')) or ''
-                # Get display text
-                text_parts = []
-                for t in hyperlink.iter(qn('w:t')):
-                    if t.text:
-                        text_parts.append(t.text)
-                display_text = ''.join(text_parts)
-                target_url = rid_to_target.get(rid, '')
-                hyperlinks_list.append({
-                    'rid': rid,
-                    'url': target_url,
-                    'anchor': anchor,
-                    'display_text': display_text,
-                })
-        values['hyperlinks'] = hyperlinks_list
-
-        # ========== ALT TEXT - FULL ==========
-        alt_text_list = []
-        for root in _iter_part_elements():
-            for el in root.iter():
-                if el.tag == '{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr':
-                    descr = el.attrib.get("descr") or ''
-                    title = el.attrib.get("title") or ''
-                    name = el.attrib.get("name") or ''
-                    if descr or title:
-                        alt_text_list.append({
-                            'name': name,
-                            'title': title,
-                            'description': descr,
-                        })
-        values['alt_text'] = alt_text_list
-
-        # ========== OLE OBJECTS ==========
-        ole_objects = []
-        for root in _iter_part_elements():
-            for obj in root.iter(qn('w:object')):
-                obj_info = {'type': 'object'}
-                ole_obj = obj.find('.//{urn:schemas-microsoft-com:office:office}OLEObject')
-                if ole_obj is not None:
-                    obj_info['prog_id'] = ole_obj.get('ProgID') or ''
-                    obj_info['shape_id'] = ole_obj.get('ShapeID') or ''
-                    obj_info['rid'] = ole_obj.get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id') or ''
-                ole_objects.append(obj_info)
-            for ctrl in root.iter(qn('w:control')):
-                ctrl_info = {'type': 'control'}
-                ctrl_info['name'] = ctrl.get(qn('w:name')) or ''
-                ctrl_info['rid'] = ctrl.get(qn('r:id')) or ''
-                ole_objects.append(ctrl_info)
-        values['ole_objects'] = ole_objects
-
-        # ========== EMBEDDED CONTENT PRESENCE ==========
-        rel_types = [rel.reltype for rel in dm.doc.part.rels.values()]
-        values['vba_macros'] = "present" if any("vbaProject" in t for t in rel_types) else "none"
-        values['digital_signatures'] = "present" if any("signature" in t for t in rel_types) else "none"
-        values['printer_settings'] = "present" if any("printerSettings" in t for t in rel_types) else "none"
-        values['glossary'] = "present" if any("glossary" in t for t in rel_types) else "none"
-        values['thumbnail'] = "present" if any(str(part.partname).startswith("/docProps/thumbnail")
-                                              for part in dm.doc.part.package.parts) else "none"
-
-        # Digital signature details (package signatures)
-        digital_signature_details = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            if not name.startswith("/_xmlsignatures/"):
-                continue
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            sig_info = {"part": name}
-            if blob:
-                try:
-                    sig_root = etree.fromstring(blob)
-                    ds_ns = "http://www.w3.org/2000/09/xmldsig#"
-                    subject = sig_root.find(f".//{{{ds_ns}}}X509SubjectName")
-                    issuer = sig_root.find(f".//{{{ds_ns}}}X509IssuerName")
-                    serial = sig_root.find(f".//{{{ds_ns}}}X509SerialNumber")
-                    if subject is not None and subject.text:
-                        sig_info["subject"] = subject.text
-                    if issuer is not None and issuer.text:
-                        sig_info["issuer"] = issuer.text
-                    if serial is not None and serial.text:
-                        sig_info["serial"] = serial.text
-                    signing_time = None
-                    for el in sig_root.iter():
-                        tag = el.tag.split('}', 1)[-1] if isinstance(el.tag, str) else ''
-                        if tag.lower() in ("signingtime", "signaturetime"):
-                            if el.text:
-                                signing_time = el.text
-                                break
-                    if signing_time:
-                        sig_info["signing_time"] = signing_time
-                except Exception:
-                    pass
-            digital_signature_details.append(sig_info)
-        values['digital_signature_details'] = digital_signature_details
-
-        # Printer settings details
-        printer_settings_parts = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            if name.startswith("/word/printerSettings/"):
-                blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-                printer_settings_parts.append({
-                    "part": name,
-                    "size": len(blob) if blob else 0,
-                })
-        values['printer_settings_parts'] = printer_settings_parts
-
-        # ========== EMBEDDED FONTS - FULL LIST ==========
-        embedded_fonts = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            if name.startswith("/word/fonts/"):
-                embedded_fonts.append(name)
-        values['embedded_fonts'] = embedded_fonts
-
-        # ========== EMBEDDED FILES & MEDIA ==========
-        embedded_files = []
-        embedded_media = []
-        media_exts = {".mp3", ".wav", ".m4a", ".wma", ".mp4", ".mov", ".avi", ".mkv", ".webm"}
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if name.startswith("/word/embeddings/"):
-                embedded_files.append({
-                    "part": name,
-                    "content_type": getattr(part, "content_type", "") or "",
-                    "size": len(blob) if blob else 0,
-                })
-            if name.startswith("/word/media/"):
-                ext = os.path.splitext(name)[1].lower()
-                if ext in media_exts or getattr(part, "content_type", "").startswith(("audio/", "video/")):
-                    embedded_media.append({
-                        "part": name,
-                        "content_type": getattr(part, "content_type", "") or "",
-                        "size": len(blob) if blob else 0,
-                    })
-        values['embedded_files'] = embedded_files
-        values['embedded_media'] = embedded_media
-
-        # ========== BINARY PARTS FOR EXTRACTION ==========
-        # ALL binary parts (export everything with a blob)
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            data = getattr(part, "blob", None) or getattr(part, "_blob", None)
-            if data is None:
-                continue
-
-            part_type = None
-            if name.startswith("/word/media/"):
-                part_type = "image"
-            elif name.startswith("/docProps/thumbnail"):
-                part_type = "thumbnail"
-            elif name.startswith("/word/fonts/"):
-                part_type = "font"
-            elif name.endswith("vbaProject.bin"):
-                part_type = "macro"
-            elif name.startswith("/word/printerSettings/"):
-                part_type = "printer_settings"
-            elif name.startswith("/word/embeddings/"):
-                part_type = "ole_embedding"
-            elif name.startswith("/word/activeX/"):
-                part_type = "activex"
-            else:
-                part_type = "other"
-
-            entry = {
-                "name": name.strip("/"),
-                "type": part_type,
-                "size": len(data),
-                "content_type": getattr(part, "content_type", "") or "",
-                "extension": os.path.splitext(name)[1].lower(),
-            }
-            if forensic_exports_enabled:
-                if max_binary_capture_part_bytes and len(data) > max_binary_capture_part_bytes:
-                    _add_capture_warning(
-                        "METADATA_BINARY_CAPTURE_PART_LIMIT",
-                        "An embedded binary part was summarized instead of retained because it exceeded the per-part export limit.",
-                        f"{name}: {len(data)} bytes > {max_binary_capture_part_bytes} bytes",
-                    )
-                elif max_binary_capture_total_bytes and captured_binary_bytes + len(data) > max_binary_capture_total_bytes:
-                    _add_capture_warning(
-                        "METADATA_BINARY_CAPTURE_TOTAL_LIMIT",
-                        "Additional embedded binary parts were summarized instead of retained because the export byte limit was reached.",
-                        f"limit={max_binary_capture_total_bytes}",
-                    )
-                else:
                     entry["data"] = data
-                    captured_binary_bytes += len(data)
-            binary_parts.append(entry)
-
-        # ========== EXTERNAL RELATIONSHIPS ==========
-        external_targets = []
-        for rel in dm.doc.part.rels.values():
-            target = getattr(rel, "target_ref", "")
-            is_external = getattr(rel, "is_external", False)
-            if is_external:
-                external_targets.append({
-                    'reltype': rel.reltype or '',
-                    'target': str(target),
-                    'is_unc': _is_unc_path(str(target)),
-                    'is_user_path': _is_user_path(str(target)),
-                    'is_file_path': _is_file_path(str(target)),
-                    'is_internal_url': _is_internal_url(str(target)),
-                })
-        values['external_links'] = external_targets
-
-        # ========== IMAGE METADATA DETECTION ==========
-        # P3: the same parsers the scrub uses (``docx_pkg/binary``) rather
-        # than a substring sniff for ``Exif``/``eXIf`` in two formats, so the
-        # legacy report and the v2 inventory cannot disagree about which
-        # images carry metadata. Any part whose magic bytes name a format we
-        # parse is examined, wherever it lives in the package.
-        exif_images = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            data = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if not data:
-                continue
-            if len(data) > _MEDIA_INSPECT_MAX_BYTES:
-                if _binary_media.sniff(data) is not _binary_media.Format.UNKNOWN:
-                    _add_capture_warning(
-                        "MEDIA_TOO_LARGE",
-                        "An image was too large to inspect, so its metadata is not reported.",
-                        f"{name}: {len(data)} bytes > {_MEDIA_INSPECT_MAX_BYTES} bytes",
-                    )
-                continue
-            examination = _binary_media.examine(data)
-            if examination.observations or not examination.parseable:
-                if examination.format is not _binary_media.Format.UNKNOWN:
-                    exif_images.append(name)
-        values['image_exif'] = exif_images
-
-        # ========== STYLE NAMES ==========
-        custom_styles = []
-        for part in dm.doc.part.package.parts:
-            if str(part.partname) != "/word/styles.xml":
-                continue
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if blob:
-                root = etree.fromstring(blob)
-                for style in root.findall(".//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}style"):
-                    is_custom = style.get(qn("w:customStyle")) == "1"
-                    style_id = style.get(qn("w:styleId")) or ''
-                    style_type = style.get(qn("w:type")) or ''
-                    name_elem = style.find(qn("w:name"))
-                    style_name = name_elem.get(qn("w:val")) if name_elem is not None else ''
-                    if is_custom:
-                        custom_styles.append({
-                            'styleId': style_id,
-                            'type': style_type,
-                            'name': style_name,
-                        })
-        values['style_names'] = custom_styles
-
-        # ========== CHART LABELS ==========
-        chart_labels = []
-        for part in dm.doc.part.package.parts:
-            if not str(part.partname).startswith("/word/charts/"):
-                continue
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if blob:
-                try:
-                    root = etree.fromstring(blob)
-                    for el in root.iter():
-                        if el.tag.endswith("}v") or el.tag.endswith("}t"):
-                            if el.text:
-                                chart_labels.append(el.text)
-                except Exception:
-                    pass
-        values['chart_labels'] = chart_labels
-
-        # ========== FORM DEFAULTS ==========
-        form_defaults = []
-        for root in _iter_part_elements():
-            for default in root.iter(qn('w:default')):
-                val = default.get(qn('w:val')) or ''
-                form_defaults.append({'type': 'default', 'value': val})
-            for result in root.iter(qn('w:result')):
-                val = result.text or ''
-                form_defaults.append({'type': 'result', 'value': val})
-        values['form_defaults'] = form_defaults
-
-        # ========== LANGUAGE SETTINGS ==========
-        lang_list = []
-        for root in _iter_part_elements():
-            for el in root.iter():
-                lang_val = el.attrib.get(qn('w:val'))
-                bidi = el.attrib.get(qn('w:bidi'))
-                east_asia = el.attrib.get(qn('w:eastAsia'))
-                if el.tag == qn('w:lang'):
-                    lang_list.append({
-                        'val': lang_val or '',
-                        'bidi': bidi or '',
-                        'eastAsia': east_asia or '',
-                    })
-        values['language_settings'] = lang_list
-
-        # ========== ACTIVEX CONTROLS ==========
-        activex_parts = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            if name.startswith("/word/activeX/") or name.startswith("/word/controls/"):
-                activex_parts.append(name)
-        values['activex'] = activex_parts
-
-        # ========== FAST SAVE DATA ==========
-        if hasattr(dm.doc, 'settings') and dm.doc.settings:
-            settings_xml = dm.doc.settings.element
-            fast_save_entries = []
-            for tag in (qn('w:savePreviewPicture'), qn('w:saveThroughXslt')):
-                el = settings_xml.find(tag)
-                if el is None:
-                    continue
-                tag_name = tag.split('}', 1)[-1] if '}' in tag else tag
-                fast_save_entries.append({
-                    "tag": tag_name,
-                    "attributes": dict(el.attrib) if el.attrib else {},
-                    "xml": _bounded_text(etree.tostring(el, encoding='unicode'), tag_name),
-                })
-            values['fast_save'] = fast_save_entries
-
-        # ========== NON-STANDARD FIELD DISCOVERY ==========
-        # Scan all XML parts for elements we haven't explicitly captured
-        non_standard_fields = []
-        microsoft_extension_fields = []
-        known_namespaces = {
-            'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
-            'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
-            'http://schemas.openxmlformats.org/drawingml/2006/main',
-            'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',
-            'http://schemas.openxmlformats.org/package/2006/metadata/core-properties',
-            'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties',
-            'http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes',
-            'http://purl.org/dc/elements/1.1/',
-            'http://purl.org/dc/terms/',
-            'http://schemas.openxmlformats.org/markup-compatibility/2006',
-        }
-        known_namespace_prefixes = (
-            "http://schemas.microsoft.com/office/word/",
-            "http://schemas.microsoft.com/office/",
-        )
-        alternate_content = []
-        for part in dm.doc.part.package.parts:
-            name = str(part.partname)
-            if not name.endswith('.xml'):
-                continue
-            blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
-            if not blob:
-                continue
-            try:
-                root = etree.fromstring(blob)
-                for el in root.iter():
-                    if '}' in el.tag:
-                        ns = el.tag.split('}')[0][1:]
-                        local_name = el.tag.split('}')[1]
-                        entry = {
-                            'part': name,
-                            'namespace': ns,
-                            'element': local_name,
-                            'text': _bounded_text((el.text or '').strip(), f"{name}/{local_name}"),
-                            'attributes': dict(el.attrib) if el.attrib else {},
-                            'xml': _bounded_text(etree.tostring(el, encoding='unicode'), f"{name}/{local_name}"),
-                        }
-                        if ns in known_namespaces:
-                            continue
-                        if any(ns.startswith(prefix) for prefix in known_namespace_prefixes):
-                            if entry['text'] or entry['attributes']:
-                                microsoft_extension_fields.append(entry)
-                            continue
-                        if entry['text'] or entry['attributes']:
-                            non_standard_fields.append(entry)
-                    else:
-                        continue
-                # Alternate content blocks
-                for ac in root.findall(".//mc:AlternateContent", namespaces={"mc": "http://schemas.openxmlformats.org/markup-compatibility/2006"}):
-                    ac_xml = etree.tostring(ac, encoding='unicode')
-                    alternate_content.append({
-                        "part": name,
-                        "xml": _bounded_text(ac_xml, f"{name}/AlternateContent"),
-                    })
-            except Exception:
-                continue
-        values['non_standard_fields'] = non_standard_fields
-        values['microsoft_extension_fields'] = microsoft_extension_fields
-        values['alternate_content'] = alternate_content
-
+                    entry["size"] = len(data)
+                total += entry["size"]
+                collected.append(entry)
     except Exception:
-        pass
-
-    if binary_parts:
-        values["_binary_parts"] = binary_parts
-    if capture_warnings:
-        values["_metadata_capture_warnings"] = capture_warnings
-    return values
+        return []
+    return collected
 
 
 
 def _build_scrub_report(
-    before: dict,
-    after: dict,
     settings,
     *,
+    input_path: str,
+    output_path: Optional[str] = None,
+    mode: str = "scrub",
     file_path: Optional[str] = None,
-    input_path: Optional[str] = None,
     input_file_info: Optional[Dict[str, Any]] = None,
     output_file_info: Optional[Dict[str, Any]] = None,
     report_dir: Optional[str] = None,
     warnings: Optional[List[Dict[str, Any]]] = None,
     content_path: Optional[str] = None,
-) -> dict:
-    """
-    Build comprehensive forensic report with before/after values grouped like UI.
+    actions: Optional[List[Any]] = None,
+    output_display_path: Optional[str] = None,
+    integrity: Optional[Dict[str, Any]] = None,
+) -> Tuple[dict, Optional[Any]]:
+    """Build the scrub report, and the v2 inventory it is derived from.
 
-    Handles list and dict values from enhanced _read_metadata_values,
-    exports binary parts to structured binaries/ subdirectory.
+    P8: there is one inventory now. This runs the probe registry once (via
+    ``build_inventory``) and derives the legacy ``groups`` table and
+    ``summary`` totals from its observations
+    (``legacy_report.legacy_groups_from_inventory``), instead of running a
+    second, hand-maintained capture (``_read_metadata_values``) over the
+    same surfaces and matching it to a hardcoded eighty-eight-row table.
+    The report's own shape is unchanged, so ``report_html`` and every
+    consumer of the on-disk JSON keep working.
+
+    Returns ``(report, inventory)``. The caller passes the inventory to
+    ``_attach_inventory``, which stamps ``inventory_version`` and emits the
+    payload when ``MARCUT_INVENTORY_V2`` is set. The inventory is built
+    either way, because the report's groups come from it; it is ``None``
+    only when building it failed, which is warned on the report and never
+    fails the run.
 
     ``file_path`` names the delivered output for display purposes (e.g. the
     final, not-yet-renamed destination on a transactional write) while
     ``content_path`` -- defaulting to ``file_path`` -- is the path actually
     read from disk for post-scrub content inspection (deep explorer,
-    encryption detection). Callers on a staged/rename write path should pass
-    the staged temp path as ``content_path`` so inspection reads the bytes
-    that will actually be delivered, not whatever (possibly stale or
+    binary exports). Callers on a staged/rename write path should pass the
+    staged temp path as ``content_path`` so inspection reads the bytes that
+    will actually be delivered, not whatever (possibly stale or
     nonexistent) file currently sits at the final path.
     """
     content_path = content_path if content_path is not None else file_path
 
-    def _perform_forensic_analysis(before_values: dict, after_values: dict) -> List[Dict[str, Any]]:
+    def _perform_forensic_analysis(before_values: dict) -> List[Dict[str, Any]]:
         """Run heuristic checks to flag suspicious metadata inconsistencies."""
         findings: List[Dict[str, Any]] = []
         now_local = datetime.datetime.now().astimezone()
@@ -4367,25 +3261,6 @@ def _build_scrub_report(
 
         return findings
 
-    def _detect_encryption(path: Optional[str]) -> Dict[str, Any]:
-        if not path or not os.path.exists(path):
-            return {"status": "unknown"}
-        import zipfile
-        try:
-            with zipfile.ZipFile(path) as zf:
-                names = set(zf.namelist())
-            parts = []
-            for candidate in ("EncryptionInfo", "EncryptedPackage"):
-                if candidate in names:
-                    parts.append(candidate)
-            if parts:
-                return {"status": "present", "parts": parts}
-            return {"status": "none"}
-        except zipfile.BadZipFile:
-            return {"status": "present (non-zip container)"}
-        except Exception:
-            return {"status": "unknown"}
-
     max_report_string_chars = _metadata_env_int("MARCUT_METADATA_REPORT_MAX_STRING_CHARS", 20_000)
     max_report_list_items = _metadata_env_int("MARCUT_METADATA_REPORT_MAX_LIST_ITEMS", 200)
     max_report_dict_items = _metadata_env_int("MARCUT_METADATA_REPORT_MAX_DICT_ITEMS", 200)
@@ -4447,132 +3322,6 @@ def _build_scrub_report(
             return {k: _serialize_value(v, f"{path}.{k}") for k, v in visible_items}
         return str(val)
 
-    def _summarize_parts(parts, label):
-        if isinstance(parts, list):
-            return f"{len(parts)} {label}"
-        if parts is None:
-            return f"0 {label}"
-        return str(parts)
-
-    def _custom_properties_payload(values):
-        custom_props = values.get("custom_properties") or []
-        names = []
-        for prop in custom_props:
-            if isinstance(prop, dict):
-                name = prop.get("name") or prop.get("fmtid") or ""
-                if name:
-                    names.append(name)
-            else:
-                names.append(str(prop))
-        return {
-            "custom_property_names": names,
-            "custom_xml_parts": values.get("custom_xml_parts") or [],
-            "custom_xml_rel_count": int(values.get("custom_xml_rel_count") or 0),
-        }
-
-    groups = {
-        "App Properties": [
-            {"field": "Company", "setting": "clean_company", "before_key": "company"},
-            {"field": "Manager", "setting": "clean_manager", "before_key": "manager"},
-            {"field": "Total Editing Time", "setting": "clean_total_editing_time", "before_key": "totaltime"},
-            {"field": "Application", "setting": "clean_application", "before_key": "application"},
-            {"field": "App Version", "setting": "clean_app_version", "before_key": "appversion"},
-            {"field": "Template", "setting": "clean_template", "before_key": "template"},
-            {"field": "Hyperlink Base", "setting": "clean_hyperlink_base", "before_key": "hyperlink_base"},
-            {"field": "Hyperlink List (HLinks)", "setting": "clean_hyperlink_urls", "before_key": "hlinks"},
-            {"field": "Document Statistics", "setting": "clean_statistics", "before_key": "document_statistics"},
-            {"field": "Document Security", "setting": "clean_doc_security", "before_key": "docsecurity"},
-            {"field": "Thumbnail Settings", "setting": "clean_scale_crop", "before_key": "scalecrop"},
-            {"field": "Shared Document Flag", "setting": "clean_shared_doc", "before_key": "shareddoc"},
-            {"field": "Links Up-to-Date Flag", "setting": "clean_links_up_to_date", "before_key": "linksuptodate"},
-            {"field": "Hyperlinks Changed Flag", "setting": "clean_hyperlinks_changed", "before_key": "hyperlinkschanged"},
-            {"field": "Heading Pairs", "setting": "clean_statistics", "before_key": "heading_pairs"},
-            {"field": "Titles of Parts", "setting": "clean_statistics", "before_key": "titles_of_parts"},
-        ],
-        "Core Properties": [
-            {"field": "Author", "setting": "clean_author", "before_key": "author"},
-            {"field": "Last Modified By", "setting": "clean_last_modified_by", "before_key": "last_modified_by"},
-            {"field": "Title", "setting": "clean_title", "before_key": "title"},
-            {"field": "Subject", "setting": "clean_subject", "before_key": "subject"},
-            {"field": "Keywords", "setting": "clean_keywords", "before_key": "keywords"},
-            {"field": "Comments", "setting": "clean_comments", "before_key": "comments"},
-            {"field": "Category", "setting": "clean_category", "before_key": "category"},
-            {"field": "Content Status", "setting": "clean_content_status", "before_key": "content_status"},
-            {"field": "Content Type", "setting": "clean_title", "before_key": "core_content_type"},
-            {"field": "Created Date", "setting": "clean_created_date", "before_key": "created"},
-            {"field": "Modified Date", "setting": "clean_modified_date", "before_key": "modified"},
-            {"field": "Last Printed", "setting": "clean_last_printed", "before_key": "last_printed"},
-            {"field": "Revision Number", "setting": "clean_revision_number", "before_key": "revision"},
-            {"field": "Identifier", "setting": "clean_identifier", "before_key": "identifier"},
-            {"field": "Language", "setting": "clean_language", "before_key": "language"},
-            {"field": "Version", "setting": "clean_version", "before_key": "version"},
-            {"field": "Rights (Copyright)", "setting": "clean_title", "before_key": "dc_rights"},
-            {"field": "Publisher", "setting": "clean_title", "before_key": "dc_publisher"},
-            {"field": "Type (DC)", "setting": "clean_title", "before_key": "dc_type"},
-            {"field": "Format (DC)", "setting": "clean_title", "before_key": "dc_format"},
-            {"field": "Source (DC)", "setting": "clean_title", "before_key": "dc_source"},
-            {"field": "Relation (DC)", "setting": "clean_title", "before_key": "dc_relation"},
-            {"field": "Coverage (DC)", "setting": "clean_title", "before_key": "dc_coverage"},
-            {"field": "Issued Date", "setting": "clean_modified_date", "before_key": "dcterms_issued"},
-            {"field": "Available Date", "setting": "clean_modified_date", "before_key": "dcterms_available"},
-            {"field": "Valid Date", "setting": "clean_modified_date", "before_key": "dcterms_valid"},
-        ],
-        "Custom Properties": [
-            {"field": "Custom Properties & Custom XML", "setting": "clean_custom_properties", "before_key": "custom_properties_xml"},
-        ],
-        "Document Structure": [
-            {"field": "Visible Review Comments", "setting": "clean_review_comments_visible", "before_key": "review_comments_visible"},
-            {"field": "Hidden/Resolved Review Comments", "setting": "clean_review_comments_hidden", "before_key": "review_comments_hidden"},
-            {"field": "Track Changes", "setting": "clean_track_changes", "before_key": "track_changes"},
-            {"field": "RSIDs", "setting": "clean_rsids", "before_key": "rsids"},
-            {"field": "Document GUID", "setting": "clean_document_guid", "before_key": "document_guid"},
-            {"field": "Spell/Grammar State", "setting": "clean_spell_grammar_state", "before_key": "proof_state"},
-            {"field": "Document Variables", "setting": "clean_document_variables", "before_key": "doc_vars"},
-            {"field": "Attached Template Path", "setting": "clean_template", "before_key": "attached_template"},
-            {"field": "Document Protection", "setting": "clean_doc_security", "before_key": "document_protection"},
-            {"field": "Mail Merge Data", "setting": "clean_mail_merge", "before_key": "mail_merge"},
-            {"field": "Data Bindings", "setting": "clean_data_bindings", "before_key": "data_bindings"},
-            {"field": "Document Versions", "setting": "clean_document_versions", "before_key": "document_versions"},
-            {"field": "Ink Annotations", "setting": "clean_ink_annotations", "before_key": "ink_annotations"},
-            {"field": "Hidden Text", "setting": "clean_hidden_text", "before_key": "hidden_text"},
-            {"field": "Invisible Objects", "setting": "clean_invisible_objects", "before_key": "invisible_objects"},
-            {"field": "Headers & Footers", "setting": "clean_headers_footers", "before_key": "headers_footers"},
-            {"field": "Watermarks", "setting": "clean_watermarks", "before_key": "watermarks"},
-        ],
-        "Embedded Content": [
-            {"field": "Thumbnail Image", "setting": "clean_thumbnail", "before_key": "thumbnail"},
-            {"field": "Hyperlink URLs", "setting": "clean_hyperlink_urls", "before_key": "hyperlinks"},
-            {"field": "Alt Text on Images", "setting": "clean_alt_text", "before_key": "alt_text"},
-            {"field": "OLE Objects", "setting": "clean_ole_objects", "before_key": "ole_objects"},
-            {"field": "Embedded Files", "setting": "clean_ole_objects", "before_key": "embedded_files"},
-            {"field": "Audio/Video Media", "setting": "clean_ole_objects", "before_key": "embedded_media"},
-            {"field": "VBA Macros", "setting": "clean_vba_macros", "before_key": "vba_macros"},
-            {"field": "Digital Signatures", "setting": "clean_digital_signatures", "before_key": "digital_signatures"},
-            {"field": "Digital Signature Details", "setting": "clean_digital_signatures", "before_key": "digital_signature_details"},
-            {"field": "Printer Settings", "setting": "clean_printer_settings", "before_key": "printer_settings"},
-            {"field": "Printer Settings Details", "setting": "clean_printer_settings", "before_key": "printer_settings_parts"},
-            {"field": "Embedded Fonts", "setting": "clean_embedded_fonts", "before_key": "embedded_fonts"},
-            {"field": "Glossary/AutoText", "setting": "clean_glossary", "before_key": "glossary"},
-            {"field": "Fast Save Data", "setting": "clean_fast_save_data", "before_key": "fast_save"},
-            {"field": "Package Encryption", "setting": "clean_doc_security", "before_key": "encryption"},
-        ],
-        "Advanced Hardening": [
-            {"field": "External Link Paths", "setting": "clean_external_links", "before_key": "external_links"},
-            {"field": "Image EXIF Data", "setting": "clean_image_exif", "before_key": "image_exif"},
-            {"field": "Custom Style Names", "setting": "clean_style_names", "before_key": "style_names"},
-            {"field": "Chart Labels", "setting": "clean_chart_labels", "before_key": "chart_labels"},
-            {"field": "Form Field Defaults", "setting": "clean_form_defaults", "before_key": "form_defaults"},
-            {"field": "Language Settings", "setting": "clean_language_settings", "before_key": "language_settings"},
-            {"field": "ActiveX Controls", "setting": "clean_activex", "before_key": "activex"},
-            {"field": "Nuclear Option: Custom XML Parts", "setting": "clean_custom_xml_parts", "before_key": "custom_xml_parts"},
-            {"field": "Nuclear Option: Non-Standard XML Namespaces", "setting": "clean_nonstandard_xml", "before_key": "non_standard_fields"},
-            {"field": "Nuclear Option: Microsoft Extension Namespaces", "setting": "clean_microsoft_extension_xml", "before_key": "microsoft_extension_fields"},
-            {"field": "Nuclear Option: Unknown Relationships", "setting": "clean_unknown_relationships", "before_key": "unknown_relationships"},
-            {"field": "Nuclear Option: Orphaned Package Parts", "setting": "clean_orphaned_parts", "before_key": "orphaned_parts"},
-            {"field": "Nuclear Option: Alternate Content Blocks", "setting": "clean_alternate_content", "before_key": "alternate_content"},
-        ],
-    }
-
     report_warnings = list(warnings or [])
     report = {
         "summary": {"total_cleaned": 0, "total_preserved": 0, "total_unchanged": 0},
@@ -4594,18 +3343,20 @@ def _build_scrub_report(
             warning["details"] = details
         report_warnings.append(warning)
 
-    for source_values in (before, after):
-        for warning in source_values.get("_metadata_capture_warnings") or []:
-            if isinstance(warning, dict):
-                report_warnings.append(warning)
-
     # ========== STRUCTURED BINARY EXPORT ==========
     binary_exports = []
     large_exports = []
-    binary_parts = before.get("_binary_parts") or []
     forensic_exports_enabled = (
         _env_enabled("MARCUT_ENABLE_FORENSIC_EXPORTS")
         or _env_enabled("MARCUT_ENABLE_BINARY_EXPORTS")
+    )
+    # P8: read off the package on demand rather than out of a capture dict
+    # that held every embedded binary's bytes for the whole run. Without
+    # forensic exports the parts are only counted, never read -- the
+    # report still has to say the document carries binaries that were not
+    # written out.
+    binary_parts = _collect_binary_parts(
+        input_path, read_bytes=forensic_exports_enabled
     )
     max_export_count = _env_int("MARCUT_REPORT_EXPORT_MAX_COUNT", 50)
     max_export_total_bytes = _env_int("MARCUT_REPORT_EXPORT_MAX_BYTES", 10 * 1024 * 1024)
@@ -5061,76 +3812,82 @@ def _build_scrub_report(
     if deep_explorer:
         report["deep_explorer"] = deep_explorer
 
-    # ========== FORENSIC ANALYSIS ==========
+    # ========== THE INVENTORY ==========
+    # One probe pass, whose observations the groups below are derived from
+    # (P8). Built after the deep explorer so its export index can name the
+    # files the explorer actually wrote, and before the forensic
+    # heuristics, which read it.
+    inventory = None
     try:
-        forensic_findings = _perform_forensic_analysis(before, after)
-        forensic_error = None
-    except Exception as e:
-        forensic_findings = []
-        forensic_error = str(e)
+        from .docx_pkg.inventory import build_inventory, merge_forensic_findings
+
+        inventory = build_inventory(
+            input_path,
+            output_path,
+            settings,
+            mode=mode,
+            warnings=list(warnings or []),
+            actions=list(actions or []),
+            preset=_resolve_metadata_preset(settings),
+            marcut_version=__version__,
+            output_display_path=output_display_path or output_path,
+            integrity=integrity,
+            export_index=_export_index(report),
+        )
+    except Exception as exc:
+        _add_report_warning(
+            "INVENTORY_BUILD_FAILED",
+            "The detailed metadata inventory could not be built for this document.",
+            str(exc),
+        )
+    if inventory is not None:
+        # P8: the inventory's own warnings (INVENTORY_PART_TOO_LARGE,
+        # MEDIA_TOO_LARGE, every truncation) are report warnings whether or
+        # not the inventory payload itself is emitted -- the capture they
+        # replaced always put its equivalents on the report.
+        seen = {
+            (w.get("code"), w.get("message"), w.get("details"))
+            for w in report_warnings
+        }
+        for warning in inventory.warnings:
+            key = (warning.get("code"), warning.get("message"), warning.get("details"))
+            if key not in seen:
+                report_warnings.append(dict(warning))
+                seen.add(key)
+
+    # ========== FORENSIC ANALYSIS ==========
+    forensic_findings: List[Dict[str, Any]] = []
+    forensic_error = None
+    if inventory is not None:
+        try:
+            forensic_findings = _perform_forensic_analysis(
+                forensic_inputs_from_inventory(inventory)
+            )
+        except Exception as e:
+            forensic_error = str(e)
     report["forensic_findings"] = {
         "count": len(forensic_findings),
         "findings": forensic_findings,
     }
     if forensic_error:
         report["forensic_findings"]["error"] = forensic_error
+    if inventory is not None and forensic_findings:
+        # The heuristics read the inventory, so they cannot run until it
+        # exists; this puts their findings back into it, ahead of the
+        # package-level probe heuristics, exactly where they used to sit.
+        merge_forensic_findings(inventory, forensic_findings)
 
-    if "encryption" not in before:
-        before["encryption"] = _detect_encryption(input_path)
-    if "encryption" not in after:
-        after["encryption"] = _detect_encryption(content_path or input_path)
-
-    # ========== PROCESS GROUPS ==========
-    for group_name, group_fields in groups.items():
-        group_data = []
-        for field_info in group_fields:
-            field_name = field_info["field"]
-            setting_attr = field_info["setting"]
-            before_key = field_info.get("before_key")
-
-            was_enabled = getattr(settings, setting_attr, False)
-            before_val = before.get(before_key, "") if before_key else "(complex data)"
-            after_val = after.get(before_key, "") if before_key else ("" if was_enabled else "(preserved)")
-
-            if before_key == "custom_properties_xml":
-                before_val = _custom_properties_payload(before)
-                after_val = _custom_properties_payload(after)
-            elif before_key == "document_versions":
-                before_val = _summarize_parts(before_val, "parts")
-                after_val = _summarize_parts(after_val, "parts")
-            elif before_key == "ink_annotations":
-                before_val = _summarize_parts(before_val, "ink parts")
-                after_val = _summarize_parts(after_val, "ink parts")
-
-            # Serialize for JSON output
-            before_serialized = _serialize_value(before_val, f"{group_name}.{field_name}.before")
-            after_serialized = _serialize_value(after_val, f"{group_name}.{field_name}.after")
-
-            # Determine actual status based on whether values changed
-            if was_enabled:
-                if before_serialized != after_serialized:
-                    report["summary"]["total_cleaned"] += 1
-                    status = "cleaned"
-                else:
-                    report["summary"]["total_unchanged"] += 1
-                    status = "unchanged"
-            else:
-                report["summary"]["total_preserved"] += 1
-                status = "preserved" if before_serialized == after_serialized else "observed"
-
-            group_data.append({
-                "field": field_name,
-                "before": before_serialized,
-                "after": after_serialized,
-                "status": status
-            })
-
-        report["groups"][group_name] = group_data
+    # ========== GROUPS ==========
+    if inventory is not None:
+        report["groups"] = legacy_groups_from_inventory(
+            inventory, serialize=_serialize_value
+        )
+        report["summary"].update(legacy_summary_totals(report["groups"]))
 
     if report_warnings:
         report["warnings"] = report_warnings
 
-    return report
+    return report, inventory
 
 
 
@@ -5154,11 +3911,11 @@ def scrub_metadata_only(
             print(f"[MARCUT_PIPELINE] Args: {metadata_args_str[:100]}...")
             print(f"[MARCUT_PIPELINE] is_none_preset: {is_none_preset}")
 
-        # 2. Get Before Values (Read-Only)
-        # Load just for reading - if this fails, document is likely already corrupt
+        # 2. Open the input (read-only). The scrub path below needs this
+        # view anyway; if it fails the document is already corrupt, and
+        # that is worth saying here rather than deeper in.
         try:
             dm_original = DocxMap.load(input_path)
-            before_values = _read_metadata_values(dm_original)
         except Exception as e:
             return (False, f"Failed to read input document (it may be corrupt): {e}", {})
         input_file_info = _safe_report_file_info(input_path)
@@ -5236,35 +3993,21 @@ def scrub_metadata_only(
                 {},
             )
 
-        # Read After Values from saved document (captures zip-level cleanups)
-        try:
-            dm_after = DocxMap.load(output_path)
-            after_values = _read_metadata_values(dm_after)
-        except Exception:
-            after_values = _read_metadata_values(dm)
-
         # Build Report
-        report = _build_scrub_report(
-            before_values,
-            after_values,
+        report, inventory = _build_scrub_report(
             metadata_settings,
-            file_path=output_path,
             input_path=input_path,
+            output_path=output_path,
+            mode="scrub",
+            file_path=output_path,
             input_file_info=input_file_info,
             report_dir=output_dir,
             warnings=getattr(dm, "warnings", []) or None,
-        )
-        report["summary"]["report_type"] = "scrub"
-        _attach_inventory(
-            report,
-            input_path=input_path,
-            output_path=output_path,
-            settings=metadata_settings,
-            mode="scrub",
-            warnings=getattr(dm, "warnings", []),
             actions=getattr(dm, "scrub_actions", None),
             integrity=output_integrity,
         )
+        report["summary"]["report_type"] = "scrub"
+        _attach_inventory(report, inventory)
 
         # Validate the tuple payload before it crosses the PythonKit bridge --
         # see report_schema.MetadataScrubPayload and step 3 of
@@ -5298,26 +4041,33 @@ def metadata_report_only(
     try:
         metadata_settings, metadata_args, metadata_args_str = _metadata_settings_from_env()
 
-        # N7: skip the legacy (unbounded python-docx) capture for a
-        # document whose story parts are too large to parse safely, and
-        # still produce the v2 inventory below -- see
-        # ``_legacy_capture_oversized``.
-        legacy_warnings: List[Dict[str, Any]] = []
-        if _legacy_capture_oversized(input_path):
-            legacy_warnings.append({
-                "code": "LEGACY_CAPTURE_SKIPPED_OVERSIZED",
-                "message": (
-                    "A story part exceeds the XML parse size limit; the legacy "
-                    "metadata capture was skipped for this document. The v2 "
-                    "inventory (if enabled) is unaffected."
-                ),
-            })
-            before_values: dict = {}
-        else:
-            # Load original document for read-only metadata extraction
-            dm = DocxMap.load(input_path)
-            before_values = _read_metadata_values(dm)
-            legacy_warnings = list(getattr(dm, "warnings", []) or [])
+        # P8: no python-docx load at all on this path any more. The
+        # inventory's own bounded reader (MARCUT_OPC_XML_PARSE_MAX_BYTES)
+        # is the only thing that opens the package, which is what N7's
+        # ``_legacy_capture_oversized`` guard existed to work around.
+        #
+        # That load was also what failed a missing or non-package input, so
+        # the check is explicit now: everything below tolerates an
+        # unreadable package and would otherwise return a report about
+        # nothing with a zero exit code.
+        if not os.path.exists(input_path):
+            return (
+                False,
+                f"Failed to read input document (it does not exist): {input_path}",
+                {}, "", "",
+            )
+        try:
+            from .docx_pkg.opc.package import OpcPackage
+
+            with OpcPackage.open(input_path) as probe_pkg:
+                if not probe_pkg.parts:
+                    raise ValueError("the package has no parts")
+        except Exception as exc:
+            return (
+                False,
+                f"Failed to read input document (it may be corrupt): {exc}",
+                {}, "", "",
+            )
         input_file_info = _safe_report_file_info(input_path)
         # Inspect mode writes nothing, so there is no "new error" to fail on:
         # every issue here belongs to the document as received, and is
@@ -5333,14 +4083,15 @@ def metadata_report_only(
         report_dir = os.path.dirname(report_path)
         if report_dir:
             os.makedirs(report_dir, exist_ok=True)
-        report = _build_scrub_report(
-            before_values,
-            before_values,
+        report, inventory = _build_scrub_report(
             metadata_settings,
-            file_path=input_path,
             input_path=input_path,
+            output_path=None,
+            mode="inspect",
+            file_path=input_path,
             input_file_info=input_file_info,
             report_dir=report_dir,
+            integrity=input_integrity,
         )
         total_observed = sum(len(grp or []) for grp in report.get("groups", {}).values())
         report["summary"]["total_cleaned"] = 0
@@ -5348,25 +4099,7 @@ def metadata_report_only(
         report["summary"]["total_unchanged"] = 0
         report["summary"]["total_observed"] = total_observed
         report["summary"]["report_type"] = "metadata_only"
-        _attach_inventory(
-            report,
-            input_path=input_path,
-            output_path=None,
-            settings=metadata_settings,
-            mode="inspect",
-            warnings=legacy_warnings,
-            integrity=input_integrity,
-        )
-        # Guaranteed regardless of MARCUT_INVENTORY_V2: LEGACY_CAPTURE_SKIPPED_OVERSIZED
-        # (N7) must reach report["warnings"] even when the v2 inventory build
-        # above is disabled and never runs its own warning merge.
-        report_level_warnings = report.setdefault("warnings", [])
-        existing_keys = {(w.get("code"), w.get("message")) for w in report_level_warnings}
-        for w in legacy_warnings:
-            key = (w.get("code"), w.get("message"))
-            if key not in existing_keys and w.get("code") == "LEGACY_CAPTURE_SKIPPED_OVERSIZED":
-                report_level_warnings.append(w)
-                existing_keys.add(key)
+        _attach_inventory(report, inventory)
 
         for grp in report.get("groups", {}).values():
             for field in grp:

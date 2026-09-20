@@ -36,6 +36,7 @@ from ..inventory_schema import (
     DocumentInfo,
     FileRef,
     FingerprintConfidence,
+    ForensicFinding,
     Identity,
     IdentityConfidence,
     IdentityKind,
@@ -1117,6 +1118,32 @@ def build_inventory(
     )
     _apply_byte_budget(inventory, budgets)
     return inventory
+
+
+def merge_forensic_findings(
+    inventory: MetadataInventory,
+    findings: Optional[List[Dict[str, Any]]],
+) -> None:
+    """Prepend the pipeline's own heuristics to an already-built inventory.
+
+    P8 inverted the order the two used to run in. The pipeline's forensic
+    heuristics used to read ``_read_metadata_values``'s flat dict, so they
+    ran before the inventory was built and were handed to
+    ``build_inventory`` as ``forensic_findings``. They read the inventory
+    now, so they cannot run until it exists -- and this is how their
+    findings get back into it, normalized the same way and in the same
+    position (ahead of the package-level probe heuristics) as before.
+
+    The byte budget has already been applied at this point; a handful of
+    short findings is well inside its slack, and shrinking again over them
+    would drop observations for no benefit.
+    """
+    carried = _forensic_findings_for_inventory(findings)
+    if not carried:
+        return
+    inventory.forensic_findings = [
+        ForensicFinding(**finding) for finding in carried
+    ] + list(inventory.forensic_findings)
 
 
 def _session_has_coverage(session) -> bool:

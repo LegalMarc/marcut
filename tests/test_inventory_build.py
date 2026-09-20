@@ -502,13 +502,16 @@ class TestGating:
         assert json.loads(report_path.read_text())["inventory"]["inventory_version"] == 2
 
     def test_legacy_capture_skipped_for_oversized_story_part(self, tmp_path, monkeypatch):
-        """N7: ``metadata_report_only`` used to run ``DocxMap.load()`` (a
-        full, unbounded python-docx parse) plus ``_read_metadata_values``
-        before ``build_inventory`` ever applied its own bound -- so the
-        "bounded by MARCUT_OPC_XML_PARSE_MAX_BYTES" story only ever covered
-        half the ``marcut inspect`` path. With a document.xml over the
-        parse cap, the legacy capture must be skipped (warned about) while
-        the v2 inventory is still produced.
+        """N7/P8: ``metadata_report_only`` used to run ``DocxMap.load()``
+        (a full, unbounded python-docx parse) plus
+        ``_read_metadata_values`` before ``build_inventory`` ever applied
+        its own bound -- so the "bounded by
+        MARCUT_OPC_XML_PARSE_MAX_BYTES" story only ever covered half the
+        ``marcut inspect`` path. N7 answered that with a skip-and-warn
+        guard; P8 deleted the legacy capture outright, so the bounded
+        reader is the *only* thing that opens the package and the part
+        over the cap is reported by the inventory's own
+        ``INVENTORY_PART_TOO_LARGE`` instead.
         """
         from marcut import pipeline
         from marcut.docx_pkg.inventory import INVENTORY_ENV_FLAG
@@ -552,7 +555,8 @@ class TestGating:
         )
         assert ok, error
         codes = {w.get("code") for w in report.get("warnings", [])}
-        assert "LEGACY_CAPTURE_SKIPPED_OVERSIZED" in codes
+        assert "INVENTORY_PART_TOO_LARGE" in codes
+        assert "LEGACY_CAPTURE_SKIPPED_OVERSIZED" not in codes
         # The v2 inventory is unaffected -- still produced from the OPC layer.
         assert "inventory" in report
         assert report["inventory"]["mode"] == "inspect"
@@ -606,19 +610,32 @@ class TestGating:
         assert inventory["package"]["post"] is not None
 
     def test_inventory_failure_is_a_warning_not_a_crash(self, tmp_path, monkeypatch):
+        """P8: the inventory is built inside ``_build_scrub_report`` now,
+        because the report's own groups come from it. A build that fails
+        must still leave a writable report -- warned, with no groups --
+        rather than raising out of a redaction."""
         from marcut import pipeline
 
         monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
-        report: dict = {"summary": {}, "groups": {}}
-        pipeline._attach_inventory(
-            report,
+        report, inventory = pipeline._build_scrub_report(
+            MetadataCleaningSettings(),
             input_path=str(tmp_path / "missing.docx"),
             output_path=None,
-            settings=MetadataCleaningSettings(),
             mode="inspect",
         )
+        assert inventory is None
         assert "inventory" not in report
-        assert report["warnings"][0]["code"] == "INVENTORY_BUILD_FAILED"
+        codes = [w["code"] for w in report.get("warnings", [])]
+        assert "INVENTORY_BUILD_FAILED" in codes
+        assert report["groups"] == {}
+
+    def test_attach_inventory_is_a_no_op_without_an_inventory(self):
+        from marcut import pipeline
+
+        report: dict = {"summary": {}, "groups": {}}
+        pipeline._attach_inventory(report, None)
+        assert report["inventory_version"] == 2
+        assert "inventory" not in report
 
 
 class TestActionDerivationBeyondTheSampleCap:

@@ -96,9 +96,9 @@ _CHILD = textwrap.dedent(
     os.makedirs(report_dir, exist_ok=True)
 
     before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    report = _build_scrub_report(
-        {{}}, {{}}, MetadataCleaningSettings(),
-        input_path=path, report_dir=report_dir,
+    report, _inventory = _build_scrub_report(
+        MetadataCleaningSettings(),
+        input_path=path, mode="inspect", report_dir=report_dir,
     )
     after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
