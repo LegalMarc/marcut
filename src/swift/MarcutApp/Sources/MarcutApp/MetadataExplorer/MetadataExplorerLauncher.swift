@@ -114,6 +114,9 @@ extension DocumentRedactionViewModel {
                     kind: .postScrubInspect,
                     runner: runner
                 )
+            },
+            isAppBusy: { [weak self] in
+                self?.isBusyForPythonWork ?? true
             }
         )
     }

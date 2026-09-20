@@ -51,6 +51,12 @@ struct ExplorerActions {
     /// `.postScrubInspect` ("Verification") record. `nil` when this explorer has no
     /// scrubbed output to verify.
     var reinspectScrubbedOutput: (() async -> Bool)?
+    /// Whether the app is already busy with Python work. F3: every Python call goes
+    /// through one FIFO worker thread, so a re-inspection queued behind a batch sits
+    /// there until the 120 s bridge watchdog fires and reports a failure that was
+    /// really just a queue. `DocumentRedactionViewModel.isBusyForPythonWork` -- the
+    /// same predicate `ContentView`'s Extract Metadata button is disabled by.
+    var isAppBusy: () -> Bool = { false }
 }
 
 /// One category tile on the Overview.
@@ -702,6 +708,7 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     var canReinspectScrubbedOutput: Bool {
         actions.reinspectScrubbedOutput != nil && canOpenScrubbedOutput && !isReinspecting
+            && !actions.isAppBusy()
     }
 
     /// Shows the scrubbed output in Finder. Named "open" in the plan; implemented as
@@ -720,6 +727,13 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// Verification record.
     func reinspectScrubbedOutput() async {
         guard let reinspect = actions.reinspectScrubbedOutput, !isReinspecting else { return }
+        // Re-checked here, not only in the button's `disabled`: a batch can start
+        // between the menu opening and the click landing (F3).
+        guard !actions.isAppBusy() else {
+            packageActionMessage = "Marcut is busy with another document. Wait for the current run to "
+                + "finish, then re-inspect the scrubbed output."
+            return
+        }
         isReinspecting = true
         let ok = await reinspect()
         isReinspecting = false

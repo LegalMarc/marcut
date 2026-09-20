@@ -6744,6 +6744,67 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNil(withOutput.packageActionMessage)
     }
 
+    /// F3: `canReinspectScrubbedOutput` ignored the app's busy state, so clicking
+    /// it during a batch queued another call onto the one FIFO Python worker
+    /// thread, where it sat until the 120 s bridge watchdog fired and reported a
+    /// failure that was really just a queue. It is gated by the same predicate
+    /// `ContentView`'s Extract Metadata button uses, and re-checked at the click in
+    /// case a batch started between the menu opening and the click landing.
+    func testReinspectIsDisabledWhileTheAppIsBusy() async throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+        var busy = true
+        var ran = 0
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(
+            scrubbedOutputURL: { URL(fileURLWithPath: "/tmp/scrubbed.docx") },
+            reinspectScrubbedOutput: {
+                ran += 1
+                return true
+            },
+            isAppBusy: { busy }
+        ))
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.canOpenScrubbedOutput, "revealing the output in Finder is not Python work")
+        XCTAssertFalse(viewModel.canReinspectScrubbedOutput, "a queued re-inspection would only time out")
+
+        await viewModel.reinspectScrubbedOutput()
+        XCTAssertEqual(ran, 0, "a click that slipped past the disabled state must not queue the call")
+        XCTAssertNotNil(viewModel.packageActionMessage, "it says why, rather than doing nothing")
+
+        viewModel.packageActionMessage = nil
+        busy = false
+        XCTAssertTrue(viewModel.canReinspectScrubbedOutput)
+        await viewModel.reinspectScrubbedOutput()
+        XCTAssertEqual(ran, 1)
+        XCTAssertNil(viewModel.packageActionMessage)
+    }
+
+    /// The gate the explorer reads is the view model's own, which is what
+    /// `ContentView`'s Extract Metadata button is disabled by -- one definition,
+    /// not two that can drift.
+    func testIsBusyForPythonWorkCoversInitializationAndInFlightRuns() throws {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+
+        viewModel.isPythonInitializing = false
+        viewModel.pythonInitializationError = nil
+        viewModel.hasProcessingDocuments = false
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+
+        viewModel.hasProcessingDocuments = true
+        XCTAssertTrue(viewModel.isBusyForPythonWork)
+        viewModel.hasProcessingDocuments = false
+
+        viewModel.isPythonInitializing = true
+        XCTAssertTrue(viewModel.isBusyForPythonWork, "there is no runtime to queue onto yet")
+        viewModel.isPythonInitializing = false
+
+        viewModel.pythonInitializationError = "boom"
+        XCTAssertTrue(viewModel.isBusyForPythonWork, "a dead runtime is not a runtime to queue onto")
+        viewModel.pythonInitializationError = nil
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+    }
+
     func testReinspectReportsFailureRatherThanSilentlyDoingNothing() async throws {
         let inventory = try makeInventoryJSON(mode: "scrub")
         let viewModel = makeExplorerViewModel(actions: ExplorerActions(

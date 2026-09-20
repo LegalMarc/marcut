@@ -124,6 +124,18 @@ final class BatchCoordinator {
         processingTasks[itemId] = task
     }
 
+    /// Whether any per-document run is still registered.
+    ///
+    /// F3: the Metadata Explorer's "Re-inspect Scrubbed Output" queues another call
+    /// onto the shared FIFO Python worker thread, where it waits behind whatever is
+    /// running until the 120 s bridge watchdog fires and reports a failure that was
+    /// really just a queue. `DocumentRedactionViewModel.isBusyForPythonWork` reads
+    /// this so the action is disabled while a batch is in flight, rather than
+    /// accepted and then timed out.
+    var hasInFlightProcessingTasks: Bool {
+        !processingTasks.isEmpty
+    }
+
     /// Whether the processing task for `itemId` has been cancelled. Used by `ProcessRunner`'s
     /// `cancellationChecker` closure.
     func isProcessingCancelled(_ itemId: UUID) -> Bool {

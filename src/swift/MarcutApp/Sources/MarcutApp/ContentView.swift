@@ -607,10 +607,11 @@ struct ContentView: View {
                 !hasMetadataReportWork ||
                     isPreparing ||
                     isStopping ||
-                    viewModel.hasProcessingDocuments ||
                     currentProcessingTask != nil ||
-                    viewModel.isPythonInitializing ||
-                    viewModel.pythonInitializationError != nil
+                    // F3: the shared half of this predicate lives on the view model
+                    // so the Metadata Explorer's Re-inspect action is gated by the
+                    // same rule rather than a hand-copied one that can drift.
+                    viewModel.isBusyForPythonWork
             )
             .buttonStyle(.plain)
             .scaleEffect(hasMetadataReportWork ? 1.0 : 0.98)

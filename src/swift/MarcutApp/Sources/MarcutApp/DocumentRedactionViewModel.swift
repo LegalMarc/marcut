@@ -74,6 +74,25 @@ final class DocumentRedactionViewModel: ObservableObject {
     @Published var shouldShowFirstRunSetup: Bool = false
     @Published var isPythonInitializing: Bool = (AppDelegate.pythonRunner == nil)
     @Published var pythonInitializationError: String?
+
+    /// True when another Python call is in flight or the runtime is not usable, so
+    /// starting one more would only queue behind it.
+    ///
+    /// F3: every Python call goes through one FIFO worker thread. The Metadata
+    /// Explorer's "Re-inspect Scrubbed Output" used to be gated only on *having* a
+    /// scrubbed output, so clicking it during a batch queued a call that sat there
+    /// until the 120 s bridge watchdog fired and reported a failure that was really
+    /// just a queue. This is the same predicate `ContentView`'s Extract Metadata
+    /// button is disabled by, defined once here and read by both, so the explorer
+    /// and the main window cannot drift apart on what "busy" means. `ContentView`
+    /// adds its own view-local `currentProcessingTask`/`isPreparing`/`isStopping` on
+    /// top -- state the explorer has no window onto.
+    var isBusyForPythonWork: Bool {
+        hasProcessingDocuments
+            || batchCoordinator.hasInFlightProcessingTasks
+            || isPythonInitializing
+            || pythonInitializationError != nil
+    }
     // XPC removed - CLI subprocess only
     // @Published var executionStrategy: OllamaExecutionStrategy = .direct
 
