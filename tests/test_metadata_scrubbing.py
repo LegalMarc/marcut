@@ -438,6 +438,52 @@ class TestScrubReportPrePostValues(unittest.TestCase):
         self.assertEqual(binary_parts[0]["size"], 128)
 
     @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
+    def test_metadata_reader_warns_when_an_image_exceeds_the_media_budget(self):
+        """An image too large to inspect is named, not silently dropped.
+
+        The scrub path says so (``MEDIA_TOO_LARGE`` from ``probes/media.py``);
+        the report path has to say the same thing, or the report claims an
+        image carries no metadata when nobody ever looked.
+        """
+        from tests import binary_fixtures as bfx
+
+        class DummyPart:
+            partname = "/word/media/huge.jpeg"
+            blob = bfx.build_jpeg()
+            content_type = "image/jpeg"
+
+        class DummyPackage:
+            parts = [DummyPart()]
+            rels = {}
+
+        class DummyDocumentPart:
+            package = DummyPackage()
+            rels = {}
+
+        class DummyDoc:
+            core_properties = object()
+            element = None
+            settings = None
+            part = DummyDocumentPart()
+
+        class DummyManager:
+            doc = DummyDoc()
+
+        original = pipeline._MEDIA_INSPECT_MAX_BYTES
+        pipeline._MEDIA_INSPECT_MAX_BYTES = 4  # smaller than any real image
+        try:
+            values = pipeline._read_metadata_values(DummyManager())
+        finally:
+            pipeline._MEDIA_INSPECT_MAX_BYTES = original
+
+        warning_codes = [
+            warning["code"]
+            for warning in values.get("_metadata_capture_warnings") or []
+        ]
+        self.assertIn("MEDIA_TOO_LARGE", warning_codes)
+        self.assertEqual(values.get("image_exif"), [])
+
+    @unittest.skipUnless(IMPORTS_SUCCESS, "marcut.pipeline not available")
     def test_forensic_exports_are_bounded_and_private_when_enabled(self):
         settings = MetadataCleaningSettings.from_preset("none")
         previous = {key: os.environ.get(key) for key in (

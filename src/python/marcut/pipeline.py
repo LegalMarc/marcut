@@ -3934,6 +3934,12 @@ def _read_metadata_values(dm) -> dict:
             if not data:
                 continue
             if len(data) > _MEDIA_INSPECT_MAX_BYTES:
+                if _binary_media.sniff(data) is not _binary_media.Format.UNKNOWN:
+                    _add_capture_warning(
+                        "MEDIA_TOO_LARGE",
+                        "An image was too large to inspect, so its metadata is not reported.",
+                        f"{name}: {len(data)} bytes > {_MEDIA_INSPECT_MAX_BYTES} bytes",
+                    )
                 continue
             examination = _binary_media.examine(data)
             if examination.observations or not examination.parseable:

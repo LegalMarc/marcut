@@ -18,7 +18,8 @@ from marcut.docx_pkg import binary
 from marcut.docx_pkg.opc.package import OpcPackage
 from marcut.docx_pkg.opc.validate import validate_package
 from marcut.docx_pkg.probes.base import InspectContext, ScrubContext
-from marcut.docx_pkg.probes.media import MediaProbe
+from marcut.docx_pkg.probes.base import PartEditor, RemovalPlan
+from marcut.docx_pkg.probes.media import MAX_MEDIA_BYTES, MediaProbe
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
 from tests import binary_fixtures as bfx
@@ -263,6 +264,44 @@ class TestQuarantine:
     def test_setting_off_keeps_the_unparseable_part(self, media_docx):
         rewrite_docx_zip(media_docx, _scrub_settings())
         assert BROKEN_PART in _entry_names(media_docx)
+
+
+class TestOversizedMedia:
+    """A part over the budget is skipped -- but never silently (ADR 0003)."""
+
+    @staticmethod
+    def _oversized(base: bytes) -> bytes:
+        return base + b"\x00" * (MAX_MEDIA_BYTES + 1 - len(base))
+
+    def _apply(self, name: str, data: bytes):
+        settings = _scrub_settings()
+        warnings: list = []
+        ctx = ScrubContext(settings=settings, warnings=warnings)
+        editor = PartEditor(name, data)
+        changed = MediaProbe().apply(editor, settings, RemovalPlan(), ctx)
+        return changed, editor, warnings, ctx
+
+    def test_an_oversized_image_warns_and_records_unsupported(self):
+        data = self._oversized(bfx.build_jpeg())
+        changed, editor, warnings, ctx = self._apply("word/media/huge.jpeg", data)
+
+        assert changed is False
+        assert editor.data == data, "the bytes must come back exactly as they went in"
+        assert [w["code"] for w in warnings] == ["MEDIA_TOO_LARGE"]
+        unsupported = [
+            a for a in ctx.actions
+            if a.probe_id == MediaProbe.spec.id and a.action.value == "unsupported"
+        ]
+        assert [(a.part, a.detail) for a in unsupported] == [
+            ("word/media/huge.jpeg", "exceeds media budget")
+        ]
+
+    def test_an_oversized_non_media_part_stays_silent(self):
+        """The budget guard is about images, not about every large blob."""
+        data = self._oversized(b"NOTANIMAGE")
+        changed, _editor, warnings, ctx = self._apply("word/embeddings/big.bin", data)
+
+        assert changed is False and warnings == [] and ctx.actions == []
 
 
 def _run_with_warnings(path: str, settings, warnings: list) -> None:

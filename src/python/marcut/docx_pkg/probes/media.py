@@ -323,11 +323,13 @@ class MediaProbe:
 
     def _scrub_media(self, editor, ctx) -> bool:
         name = editor.name
-        if name.endswith((".xml", ".rels")) or len(editor.data) > MAX_MEDIA_BYTES:
+        if name.endswith((".xml", ".rels")):
             return False
         fmt = binary.sniff(editor.data)
         if fmt is binary.Format.UNKNOWN:
             return False
+        if len(editor.data) > MAX_MEDIA_BYTES:
+            return self._report_oversized(editor, ctx, fmt)
         result = binary.strip_media(editor.data, fmt)
         if result.unsupported is not None:
             ctx.warnings.append({
@@ -349,6 +351,26 @@ class MediaProbe:
             locator_value=f"{name}#metadata",
         )
         return True
+
+    def _report_oversized(self, editor, ctx, fmt) -> bool:
+        """Say out loud that a media part was too big to scrub.
+
+        Skipping it silently is the one outcome ADR 0003 does not allow: the
+        bytes ship with their metadata intact, so the run has to admit it.
+        """
+        ctx.warnings.append({
+            "code": "MEDIA_TOO_LARGE",
+            "message": "An image was too large to scrub, so its metadata was left in place.",
+            "details": (
+                f"{editor.name}: {len(editor.data)} bytes > {MAX_MEDIA_BYTES} bytes "
+                f"(format={fmt.value})"
+            ),
+        })
+        ctx.record(
+            self.spec.id, Action.UNSUPPORTED, part=editor.name,
+            detail="exceeds media budget", locator_value=f"{editor.name}#metadata",
+        )
+        return False
 
     # -- quarantine -------------------------------------------------------
 
