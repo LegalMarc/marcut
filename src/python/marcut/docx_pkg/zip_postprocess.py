@@ -166,7 +166,7 @@ def _update_style_references(root: etree._Element, style_map: Dict[str, str]) ->
     tags = [qn("w:pStyle"), qn("w:rStyle"), qn("w:tblStyle"), qn("w:basedOn"), qn("w:link"), qn("w:next")]
     for tag in tags:
         for el in root.iter(tag):
-            val = el.get(qn("w:val") if ":" in qn("w:val") else "val")
+            val = el.get(qn("w:val"))
             if val in style_map:
                 el.set(qn("w:val"), style_map[val])
                 changed = True
@@ -174,22 +174,45 @@ def _update_style_references(root: etree._Element, style_map: Dict[str, str]) ->
 
 
 def _rename_custom_styles(root: etree._Element, style_id_map: Dict[str, str], style_name_map: Dict[str, str]) -> bool:
+    """Rename custom styles, and update every reference to them.
+
+    Element lookups go through :func:`qn` (Clark notation) rather than an
+    ElementPath resolved against ``root.nsmap``. A part is under no
+    obligation to bind the WordprocessingML namespace to the prefix ``w``
+    -- python-docx and Word do, but a part re-serialized by a tool that
+    does not (``ns0:styles``, say) has no ``w`` in its ``nsmap``, and
+    ``findall(".//w:style", namespaces=root.nsmap)`` then raises
+    ``SyntaxError: prefix 'w' not found in prefix map`` out of the middle
+    of the scrub. Clark notation names the namespace itself, so the prefix
+    a document happens to use stops mattering.
+    """
     changed = False
     idx = 1
-    for style in root.findall(".//w:style", namespaces=root.nsmap):
+    for style in root.iter(qn("w:style")):
         if style.get(qn("w:customStyle")) != "1":
             continue
-        new_name = f"CustomStyle{idx}"
-        new_id = f"Style{idx}"
+        old_style_id = style.get(qn("w:styleId"))
+        # The plan phase already assigned this style its new id, by walking
+        # the *input*'s styles.xml; every other part's references were
+        # rewritten from that map. Re-deriving the number from a running
+        # index here silently disagrees with it as soon as anything removes
+        # a style from this part first -- which ``clean_style_fingerprint``
+        # does -- leaving ``w:pStyle w:val="Style168"`` in the body with no
+        # ``Style168`` defined (``STYLE_REF_DANGLING``). One map, populated
+        # once, read here.
+        planned = style_id_map.get(old_style_id) if old_style_id else None
+        number = planned[len("Style"):] if planned and planned.startswith("Style") else str(idx)
+        new_name = f"CustomStyle{number}"
+        new_id = planned or f"Style{idx}"
 
-        name_el = style.find("w:name", namespaces=root.nsmap)
+        name_el = style.find(qn("w:name"))
         old_name = None
         if name_el is not None:
             old_name = name_el.get(qn("w:val"))
             name_el.set(qn("w:val"), new_name)
             changed = True
 
-        old_id = style.get(qn("w:styleId"))
+        old_id = old_style_id
         style.set(qn("w:styleId"), new_id)
         changed = True
 
@@ -198,7 +221,7 @@ def _rename_custom_styles(root: etree._Element, style_id_map: Dict[str, str], st
         if old_name:
             style_name_map[old_name] = new_name
 
-        aliases = style.find("w:aliases", namespaces=root.nsmap)
+        aliases = style.find(qn("w:aliases"))
         if aliases is not None:
             style.remove(aliases)
             changed = True
@@ -206,7 +229,7 @@ def _rename_custom_styles(root: etree._Element, style_id_map: Dict[str, str], st
     if style_id_map:
         changed = _update_style_references(root, style_id_map) or changed
     if style_name_map:
-        for lsd in root.findall(".//w:lsdException", namespaces=root.nsmap):
+        for lsd in root.iter(qn("w:lsdException")):
             val = lsd.get(qn("w:name"))
             if val in style_name_map:
                 lsd.set(qn("w:name"), style_name_map[val])
@@ -215,13 +238,20 @@ def _rename_custom_styles(root: etree._Element, style_id_map: Dict[str, str], st
 
 
 def _clean_chart_labels(root: etree._Element) -> bool:
-    changed = False
-    for el in root.iter():
-        if el.tag.endswith("}v") or el.tag.endswith("}t"):
-            if el.text:
-                el.text = "[REDACTED]"
-                changed = True
-    return changed
+    """Blank the cached *label* text of one chart part (F14).
+
+    This used to rewrite the text of every element whose local name was
+    ``v`` or ``t``, anywhere in a chart part. In a chart part ``c:v`` is
+    also the element holding each cached *number* inside ``c:numCache``,
+    so the blanket rule replaced the chart's own data with
+    ``[REDACTED]`` -- a scrub that turned every charted document into an
+    empty axis, under the shipped default. The decision now lives in
+    ``probes/charts_diagrams.is_label_text``, which distinguishes a string
+    cache from a numeric one.
+    """
+    from .probes.charts_diagrams import clean_chart_labels as _clean
+
+    return _clean(root)
 
 
 def _scrub_rels(
@@ -457,7 +487,9 @@ def _plan_removals(
                     data = zin.read(item.filename)
                     root = _safe_fromstring(data)
                     idx = 1
-                    for style in root.findall(".//w:style", namespaces=root.nsmap):
+                    # Clark notation, not an ElementPath against
+                    # ``root.nsmap`` -- see ``_rename_custom_styles``.
+                    for style in root.iter(qn("w:style")):
                         if style.get(qn("w:customStyle")) == "1":
                             old_id = style.get(qn("w:styleId"))
                             if old_id:
@@ -614,7 +646,11 @@ def _transform_entry(
         root = _safe_fromstring(data)
         changed = False
         for tag in ("embedRegular", "embedBold", "embedItalic", "embedBoldItalic"):
-            for el in list(root.findall(f".//w:{tag}", namespaces=root.nsmap)):
+            # Clark notation, not an ElementPath against ``root.nsmap``: see
+            # the note on ``_rename_custom_styles``. A fontTable.xml that
+            # does not bind the ``w`` prefix used to raise a SyntaxError
+            # out of the middle of the scrub.
+            for el in list(root.iter(qn(f"w:{tag}"))):
                 parent = el.getparent()
                 if parent is not None:
                     parent.remove(el)
@@ -950,6 +986,7 @@ def rewrite_docx_zip(
                 plan = produced
             else:
                 plan.removed_parts.update(produced.removed_parts)
+                plan.retained_parts.update(produced.retained_parts)
                 plan.orphaned_parts.update(produced.orphaned_parts)
                 plan.style_id_map.update(produced.style_id_map)
                 plan.style_name_map.update(produced.style_name_map)
@@ -957,6 +994,11 @@ def rewrite_docx_zip(
                 plan.referenced_bookmarks.update(produced.referenced_bookmarks)
                 plan.bookmark_scan_complete = (
                     plan.bookmark_scan_complete and produced.bookmark_scan_complete
+                )
+                plan.referenced_style_ids.update(produced.referenced_style_ids)
+                plan.referenced_font_names.update(produced.referenced_font_names)
+                plan.reference_scan_complete = (
+                    plan.reference_scan_complete and produced.reference_scan_complete
                 )
                 for part_name, rel_ids in produced.quarantine_refs.items():
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
@@ -970,6 +1012,13 @@ def rewrite_docx_zip(
             from .probes.base import RemovalPlan
 
             plan = RemovalPlan()
+
+        # A probe that insists on keeping a part wins over the rule that
+        # would remove it, whatever order the two plans were produced in
+        # (``RemovalPlan.retained_parts``).
+        if plan.retained_parts:
+            plan.removed_parts -= plan.retained_parts
+            plan.orphaned_parts -= plan.retained_parts
 
         if plan.removed_parts:
             any_change = True

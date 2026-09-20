@@ -52,6 +52,17 @@ PENDING_SWIFT_MIRROR = {
     "clean_original_filenames": "S6",
     "clean_hidden_paste_provenance": "S6",
     "clean_alt_chunks": "S6",
+    # P6 package-part settings.
+    "clean_dublin_core_extended": "S6",
+    "clean_editor_state": "S6",
+    "clean_style_fingerprint": "S6",
+    "clean_font_fingerprint": "S6",
+    "clean_theme_identity": "S6",
+    "clean_numbering_ids": "S6",
+    "clean_people_identities": "S6",
+    "clean_chart_caches": "S6",
+    "clean_web_extensions": "S6",
+    "clean_sensitivity_labels": "S6",
 }
 
 #: Swift-only coding keys with no Python field, and why they exist.

@@ -190,12 +190,19 @@ Three buckets, and every namespace falls in exactly one:
 | Bucket | What is in it | Removed by |
 |---|---|---|
 | ECMA-376 | Part 1 markup (WordprocessingML, DrawingML including `pic:`/`c:`/`cdr:`/`dgm:`/`lc:`/`xdr:`, OMML `m:`, the package and `officeDocument` vocabularies, `mc:`), Part 4 transitional VML and the `urn:schemas-microsoft-com:office:*` urns, plus the foundation vocabularies a package embeds (XML, XML Schema, XLink, SVG, Dublin Core, XML-DSig) | Neither. This is document content. |
-| Microsoft extension | Any `http://schemas.microsoft.com/office/...` namespace (`w14`, `w15`, `a14`, `wp14`, ...) | `clean_microsoft_extension_xml` |
+| Microsoft extension | Any `http://schemas.microsoft.com/office/...` namespace (`w14`, `w15`, `a14`, `wp14`, ...) and the `urn:schemas-microsoft-com:mac:*` urns, which are the Mac build's equivalents | `clean_microsoft_extension_xml` |
 | Foreign | Everything else -- a third-party or bespoke vocabulary, which is the actual fingerprint | `clean_nonstandard_xml` |
 
 This is a deny policy: content is dropped only when its namespace is
 positively identified as a fingerprint, never merely because it was
-missing from a list. Before 2026-09-20 it was the reverse -- an allow-list
+missing from a list. One class of namespace served from a Microsoft host
+is nonetheless *content*, and is listed in `MS_CONTENT_PREFIXES` as
+ECMA-376 above: chartex (`cx:`, the whole body of a modern waterfall,
+funnel, treemap, histogram or sunburst chart) and the chart-style
+vocabularies. Classifying those as extensions reduced
+`word/charts/chartEx*.xml` to an empty `cx:chartSpace` whenever
+`clean_microsoft_extension_xml` was on -- the dataclass default and the
+`maximum` preset. Fixed in P6. Before 2026-09-20 it was the reverse -- an allow-list
 of ten namespaces, with everything else removed -- which destroyed every
 picture, chart, SmartArt diagram, equation, VML textbox and watermark in a
 document scrubbed with `clean_nonstandard_xml` on (the dataclass default,
@@ -265,6 +272,48 @@ Each is inspected and scrubbed by one probe in
 | `clean_original_filenames` | ON | ON | OFF | Renames `pic:cNvPr/@name` and `wp:docPr/@name` to "Picture N", removes `v:imagedata/@o:title`, and removes `a:blip/@r:link`. A picture otherwise carries the file it came from ("Screenshot 2025-01-02 at 3.42 PM.png" dates a screenshot to the minute), and an `@r:link` image is not embedded at all: the document fetches it from that address every time it opens. | `--no-clean-original-filenames` / `--clean-original-filenames` |
 | `clean_hidden_paste_provenance` | ON | ON | OFF | Removes what a paste left behind: `webSettings.xml`'s `w:divs` HTML tree, inline `w:smartTag` and `w:customXml` wrappers (unwrapped, so the runs stay), a content control's `w:alias`/`w:tag`/`w:id` when it is not data-bound, and a web video's embedded `<iframe>` HTML. A data-bound control is left to `clean_data_bindings`. | `--no-clean-hidden-paste-provenance` / `--clean-hidden-paste-provenance` |
 | `clean_alt_chunks` | ON | **OFF** | OFF | Removes `w:altChunk` imported content -- the element, the `word/afchunk*` part, its relationship and its content-type `Override` -- and announces the removal with `CONTENT_REMOVED_ALTCHUNK`, because this deletes text a reader can see. An altChunk is an HTML/MHT/RTF file Word splices into the body on open, and Marcut's redaction never scanned a word of it. With the setting off the chunk is reported as content leakage with `ALTCHUNK_NOT_SCANNED` rather than passing silently. | `--no-clean-alt-chunks` / `--clean-alt-chunks` |
+
+### Package Parts (phase P6)
+
+Ten settings own surfaces that live outside the story parts -- the
+property parts, `settings.xml`, the style/font/theme tables, numbering,
+the comments family, charts and the add-in parts. Each is inspected and
+scrubbed by one probe under `src/python/marcut/docx_pkg/probes/`.
+
+| Setting | Maximum | Balanced | None | Effect | CLI |
+|---|---|---|---|---|---|
+| `clean_dublin_core_extended` | ON | ON | OFF | Removes the `docProps/core.xml` properties Word itself almost never writes: `dc:rights`, `dc:publisher`, `dc:type`, `dc:format`, `dc:source`, `dc:relation`, `dc:coverage`, `dcterms:issued`/`available`/`valid` and `cp:contentType`. A value in one is the fingerprint of the document-management system that wrote it, and those systems put the owning firm, the record class and the retention dates there; `dc:source` and `dc:relation` routinely carry a full matter path. | `--no-clean-dublin-core-extended` / `--clean-dublin-core-extended` |
+| `clean_editor_state` | ON | **OFF** | OFF | Removes the editing state `word/settings.xml` and `word/webSettings.xml` carry about the machine the document was last open on -- `w:view`, `w:zoom`, `w:revisionView`, `w:activeWritingStyle`, `w:decimalSymbol`, `w:listSeparator`, `w:themeFontLang`, `w:shapeDefaults`/`w:hdrShapeDefaults` (the `o:idmap` shape-id allocation), `w:schemaLibrary`, `w:attachedSchema`, `w:smartTagType`, `w:stylePaneFormatFilter`, `w:trackRevisions`, `w:documentType`, `w:linkStyles`, `w15:chartTrackingRefBased`, `w:captions`, the webSettings encoding/target-screen/frameset, and every `w:lastRenderedPageBreak` (where the authoring machine's printer and fonts broke each page) -- and **sets** `w:removePersonalInformation` and `w:removeDateAndTime` to true, so Word itself stops recording identity on the next save. Off in balanced: the view and zoom are how the document opens for the reader. | `--no-clean-editor-state` / `--clean-editor-state` |
+| `clean_style_fingerprint` | ON | **OFF** | OFF | Removes `w:latentStyles` (the per-Word-build latent-style table, which pins the version that saved the file), the `w:rsid` on each style definition, the `w:personal`/`personalCompose`/`personalReply` mail-style flags, `word/stylesWithEffects.xml`, and custom styles no surviving part references. A referenced or default style is never removed, and when a part is too large to scan for references nothing is pruned at all (`STYLE_PRUNE_INCOMPLETE`). Distinct from `clean_style_names`, which renames what a style is *called*. | `--no-clean-style-fingerprint` / `--clean-style-fingerprint` |
+| `clean_font_fingerprint` | ON | **OFF** | OFF | Removes `w:sig` (the Unicode/codepage signature Word copied out of the installed font file) and `w:panose1` from every `w:font`, and drops font-table entries nothing references -- the list of fonts installed on the authoring machine. An entry carrying an `w:embed*` child is left to `clean_embedded_fonts`, which owns the part it points at. | `--no-clean-font-fingerprint` / `--clean-font-fingerprint` |
+| `clean_theme_identity` | ON | ON | OFF | Resets `a:theme/@name` to "Office Theme" and each `a:clrScheme`/`a:fontScheme`/`a:fmtScheme` `@name` to "Office", and removes `thm15:themeFamily` (a GUID plus a family name shared by every document built from the same template), the theme's `a:extLst` and custom colour names. Reset rather than removed: a theme with no name is not a theme Word will load. | `--no-clean-theme-identity` / `--clean-theme-identity` |
+| `clean_numbering_ids` | ON | ON | OFF | Renumbers `w:nsid` and `w:tmpl` in `word/numbering.xml` to deterministic sequential values and removes `w:numIdMacAtCleanup`. Word generates an nsid once when a list is created and copies it wherever the list is pasted, so two documents sharing one share a list definition and usually an ancestor. Renumbered rather than removed, because Word joins a list to its restarts through the nsid. A list's own `w:name` is reported, never changed. | `--no-clean-numbering-ids` / `--clean-numbering-ids` |
+| `clean_people_identities` | ON | ON | OFF | Handles `word/people.xml`, the comment/revision author roster, whose `w15:presenceInfo` carries an Azure AD `w15:userId` -- a directory identity, identical in every document that person touched. The part is removed outright when no comment and no tracked change survives the scrub; otherwise every `presenceInfo` goes and the author names are anonymized in step with `anonymize_revision_authors`, so Word's review pane still resolves each comment to an author. | `--no-clean-people-identities` / `--clean-people-identities` |
+| `clean_chart_caches` | ON | **OFF** | OFF | Removes a chart's *source*: the `c:f` formulas naming the worksheet and range each series came from, `c:externalData` together with the cached workbook part and its relationship, and `c:userShapes` external references -- plus the `cx:f`/`cx:externalData` of a modern chartEx part. `c:numCache` is deliberately kept: it holds the plotted values, and a chart without it renders empty. Distinct from `clean_chart_labels`, which is about the cached label *text*. | `--no-clean-chart-caches` / `--clean-chart-caches` |
+| `clean_web_extensions` | ON | ON | OFF | Removes `word/webextensions/*` (each add-in's `we:reference` store id and version and the arbitrary `we:property` payload it wrote into the document -- in practice a CRM record id, a matter number or a signed token), `word/webextensions/taskpanes.xml`, and the `word/documentTasks*.xml` (tasks and their assignees) and `word/intelligence*.xml` (Editor's cached suggestions, including the text they were made against) parts, with their relationships and `Override` entries. | `--no-clean-web-extensions` / `--clean-web-extensions` |
+| `clean_sensitivity_labels` | **OFF** | **OFF** | OFF | Removes `docMetadata/LabelInfo.xml` and the `MSIP_Label_<guid>_*` custom properties of a Microsoft Information Protection label: the `SiteId` is the Azure AD tenant, `SetDate` the moment it was applied, `ActionId` the labelling action. **Off in every preset, including maximum**, and opt-in through `--clean-sensitivity-labels` (R4): removing a label strips the document's own classification, which downstream DLP and mail gateways may be enforcing, so it is a policy decision rather than a privacy default. While it is off the run reports the label as preserved and warns `SENSITIVITY_LABEL_RETAINED`, and `clean_custom_properties` writes a reduced `docProps/custom.xml` keeping the label properties instead of deleting the part. | `--clean-sensitivity-labels` / `--no-clean-sensitivity-labels` |
+
+Six pre-existing settings were deepened in the same phase.
+`clean_doc_security` now also removes `w:documentProtection` and
+`w:writeProtection` from `word/settings.xml` -- the password hash, salt,
+algorithm and spin count that lock a document's editing restrictions --
+and warns `DOCUMENT_PROTECTION_REMOVED`, because the output is then fully
+editable (R3). `clean_document_guid` now also removes `w15:docId` (the
+same identifier in the 2012 namespace, which Word writes alongside
+`w14:docId`) and the `ds:itemID` GUID on a retained `customXml/itemProps*.xml`.
+`clean_headers_footers` now removes the `w:headerReference`/`w:footerReference`
+that named a removed part, from every `w:sectPr` location including a
+paragraph-level one and the glossary document's own sections -- without
+which the output carried a dangling `r:id`. `clean_custom_properties` now
+preserves the `MSIP_Label_*` properties when `clean_sensitivity_labels` is
+off, writing a reduced part instead of deleting it (R4).
+`clean_review_comments_hidden` now also removes `w16cex:dateUtc`, the UTC
+comment timestamp in `word/commentsExtensible.xml`. And `clean_chart_labels`
+is narrowed to *text* labels (`c:tx`, `c:title`, and the `c:pt/c:v` values
+inside a string cache): it used to rewrite every element whose local name
+was `v` or `t` anywhere in a chart part, which in a chart part includes
+each cached *number* in `c:numCache` -- so the shipped default replaced a
+chart's own data with `[REDACTED]` and left an empty axis.
 
 Two pre-existing settings were deepened in the same phase.
 `clean_hyperlink_urls` now also drops `w:hyperlink/@w:tooltip` and
@@ -409,7 +458,7 @@ Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-ext-links`, `--no-clean-unc-paths`
 - `--no-clean-style-names`, `--no-clean-chart-labels`
 - `--no-normalize-container`, `--no-anonymize-revision-authors` (the two settings that do not clean a field; note the flag name is `--no-<verb>-...`, not `--no-clean-...`)
-- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 75 settings)
+- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 93 settings)
 
 The enabling counterpart of any disabling flag is that flag with `no-`
 removed, derived once by `docx_pkg/settings.py::positive_flag_for` so a flag
@@ -464,13 +513,20 @@ Related, less commonly needed knobs also gated by the same forensic-export flags
 
 | File | Changes |
 |------|---------|
-| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 75 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
+| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 93 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
 | `MetadataCleaningSettings.swift` | Swift settings mirror, CLI mappings, presets |
 
 ## Future Considerations
 
 ### Not Yet Implemented
 - BMP (carries no metadata block of its own) and any raster format not listed in the table above: reported, never rewritten
+- `w:commentReference` removal is still performed on the object graph rather than in the stream pass, so a raw `rewrite_docx_zip()` that removes the comments parts leaves the references behind. The full pipeline runs the object-graph pass first, so shipped output is unaffected; moving it is the same change `clean_headers_footers` received in P6.
+
+Retired in P6 (these entries described work that has since shipped): the
+chart-label scrub is no longer pattern-based across every `}v`/`}t`, ink
+cleanup is no longer a namespace-prefix match, and the settings/style/font/
+theme/numbering fingerprint surfaces listed as future work now have
+settings of their own in the table above.
 
 ### Recommended Testing
 1. Run on various real-world documents

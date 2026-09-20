@@ -545,6 +545,7 @@ def build_kitchen_sink_v2_docx(path: str) -> None:
     _inject_smartart(path)
     _inject_sub_doc(path)
     _inject_proof_err_and_last_rendered_page_break(path)
+    inject_p6_surfaces(path)
 
 
 def _body_of(path: str):
@@ -868,3 +869,519 @@ def _inject_proof_err_and_last_rendered_page_break(path: str) -> None:
     break_run = ET.SubElement(para, _qn(W_NS, "r"))
     ET.SubElement(break_run, _qn(W_NS, "lastRenderedPageBreak"))
     _write_document_xml(path, root)
+
+
+# =========================================================================
+# P6: package-part surfaces
+# =========================================================================
+
+W15_NS = "http://schemas.microsoft.com/office/word/2012/wordml"
+W16CEX_NS = "http://schemas.microsoft.com/office/word/2018/wordml/cex"
+THM15_NS = "http://schemas.microsoft.com/office/thememl/2012/main"
+C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+CX_NS = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+WE_NS = "http://schemas.microsoft.com/office/webextensions/webextension/2010/11"
+CUSTOM_PROPS_NS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
+VT_NS = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
+DCTERMS_NS = "http://purl.org/dc/terms/"
+DC_NS = "http://purl.org/dc/elements/1.1/"
+CP_NS = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+
+#: Every identity, path and correlation id the P6 injectors hide, one
+#: distinct greppable literal each so a test can assert on exactly one.
+V2_P6_VALUES = {
+    "label_site_id": "9f1c2a44-0b7e-4d33-8a1e-5c6d7e8f9a0b",
+    "label_name": "Highly Confidential \\ Legal",
+    "label_set_date": "2025-04-02T09:15:00Z",
+    "sharepoint_doc_id": "ACME-2025-000441",
+    "content_type_id": "0x0101004F2A9C1B55E3",
+    "dc_rights": "Copyright Acme LLP - privileged and confidential",
+    "dc_publisher": "Acme LLP Records Management",
+    "dc_source": "\\\\dms01\\matters\\acme\\2025\\draft.docx",
+    "person_author": "Dana Reviewer",
+    "person_user_id": "S-1-5-21-9988-7766-5544-3322",
+    "comment_date_utc": "2025-04-03T14:22:31Z",
+    "doc_part_guid": "{4A1F2E3D-55C6-4B7A-9E10-2233445566AA}",
+    "chart_formula": "'Acme pipeline Q3'!$B$2:$B$4",
+    "chartex_formula": "'Acme headcount'!$C$1:$C$9",
+    "theme_name": "Acme House Theme 2024",
+    "theme_family_id": "{62F939B6-93AF-4DB8-9C6B-D6C7DFDC589F}",
+    "theme_family_name": "Acme Office Theme",
+    "numbering_nsid": "0A1B2C3D",
+    "numbering_tmpl": "FFEEDDCC",
+    "unreferenced_style": "AcmeMatterHeading",
+    "unreferenced_font": "Acme Sans Pro",
+    "web_extension_store_id": "wa200004567",
+    "web_extension_property": "matterId=ACME-2025-000441",
+    "attached_template": "\\\\dms01\\templates\\AcmeLetter.dotx",
+    "protection_hash": "8Fq2yZq5v0Y9r1U3sX7w==",
+    "w15_doc_id": "{1122AABB-3344-CCDD-5566-EEFF77889900}",
+    "ds_item_id": "{AABBCCDD-1122-3344-5566-778899AABBCC}",
+}
+
+
+def inject_p6_surfaces(path: str) -> None:
+    """Every P6 package-part surface, in one call."""
+    _inject_extended_core_properties(path)
+    _inject_typed_custom_properties(path)
+    _inject_label_info(path)
+    _inject_editor_state_and_protection(path)
+    _inject_style_and_font_fingerprints(path)
+    _inject_theme_identity(path)
+    _inject_numbering_ids(path)
+    _inject_people_and_comments_extensible(path)
+    _inject_glossary_doc_part(path)
+    _inject_charts(path)
+    _inject_web_extension(path)
+
+
+def _inject_extended_core_properties(path: str) -> None:
+    core = ET.fromstring(_read_zip_entry(path, "docProps/core.xml"))
+    for tag, ns, value in (
+        ("rights", DC_NS, V2_P6_VALUES["dc_rights"]),
+        ("publisher", DC_NS, V2_P6_VALUES["dc_publisher"]),
+        ("source", DC_NS, V2_P6_VALUES["dc_source"]),
+        ("type", DC_NS, "Correspondence"),
+        ("issued", DCTERMS_NS, "2025-04-01T00:00:00Z"),
+        ("contentType", CP_NS, "Acme Legal Memo"),
+    ):
+        ET.SubElement(core, _qn(ns, tag)).text = value
+    _patch_zip(path, {"docProps/core.xml": ET.tostring(core, encoding="utf-8",
+                                                       xml_declaration=True)})
+
+
+def _custom_property(root, pid: int, name: str, value: str) -> None:
+    prop = ET.SubElement(root, _qn(CUSTOM_PROPS_NS, "property"), {
+        "fmtid": "{D5CDD505-2E9C-101B-9397-08002B2CF9AE}",
+        "pid": str(pid),
+        "name": name,
+    })
+    ET.SubElement(prop, _qn(VT_NS, "lpwstr")).text = value
+
+
+def _inject_typed_custom_properties(path: str) -> None:
+    """MSIP label properties, a SharePoint document id and a content type."""
+    guid = V2_P6_VALUES["label_site_id"].upper()
+    root = ET.Element(_qn(CUSTOM_PROPS_NS, "Properties"))
+    entries = [
+        (f"MSIP_Label_{guid}_Name", V2_P6_VALUES["label_name"]),
+        (f"MSIP_Label_{guid}_SiteId", V2_P6_VALUES["label_site_id"]),
+        (f"MSIP_Label_{guid}_SetDate", V2_P6_VALUES["label_set_date"]),
+        (f"MSIP_Label_{guid}_Enabled", "true"),
+        ("_dlc_DocId", V2_P6_VALUES["sharepoint_doc_id"]),
+        ("ContentTypeId", V2_P6_VALUES["content_type_id"]),
+        ("Matter Partner", "Priya Raman"),
+    ]
+    for index, (name, value) in enumerate(entries, start=2):
+        _custom_property(root, index, name, value)
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/docProps/custom.xml",
+        "application/vnd.openxmlformats-officedocument.custom-properties+xml",
+    )
+    root_rels = _add_relationship(
+        _read_zip_entry(path, "_rels/.rels"),
+        "rIdCustomProps",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties",
+        "docProps/custom.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "_rels/.rels": root_rels},
+        {"docProps/custom.xml": ET.tostring(root, encoding="utf-8", xml_declaration=True)},
+    )
+
+
+def _inject_label_info(path: str) -> None:
+    """The MIP label part itself, under docMetadata/."""
+    label_info = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<clbl:labelList xmlns:clbl="http://schemas.microsoft.com/office/2020/mipLabelMetadata">'
+        b'<clbl:label id="' + V2_P6_VALUES["label_site_id"].encode() + b'" '
+        b'enabled="1" method="Standard" '
+        b'siteId="' + V2_P6_VALUES["label_site_id"].encode() + b'" '
+        b'setDate="' + V2_P6_VALUES["label_set_date"].encode() + b'" '
+        b'contentBits="2"/></clbl:labelList>'
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/docMetadata/LabelInfo.xml",
+        "application/vnd.ms-office.classificationlabels+xml",
+    )
+    root_rels = _add_relationship(
+        _read_zip_entry(path, "_rels/.rels"),
+        "rIdLabelInfo",
+        "http://schemas.microsoft.com/office/2020/02/relationships/classificationlabels",
+        "docMetadata/LabelInfo.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "_rels/.rels": root_rels},
+        {"docMetadata/LabelInfo.xml": label_info},
+    )
+
+
+def _inject_editor_state_and_protection(path: str) -> None:
+    settings = ET.fromstring(_read_zip_entry(path, "word/settings.xml"))
+    ET.SubElement(settings, _qn(W_NS, "view"), {_qn(W_NS, "val"): "print"})
+    ET.SubElement(settings, _qn(W_NS, "zoom"), {_qn(W_NS, "percent"): "140"})
+    ET.SubElement(settings, _qn(W_NS, "revisionView"), {_qn(W_NS, "markup"): "1"})
+    ET.SubElement(settings, _qn(W_NS, "activeWritingStyle"), {
+        _qn(W_NS, "lang"): "en-GB", _qn(W_NS, "vendorID"): "64",
+        _qn(W_NS, "dllVersion"): "6", _qn(W_NS, "nlCheck"): "1",
+    })
+    ET.SubElement(settings, _qn(W_NS, "decimalSymbol"), {_qn(W_NS, "val"): "."})
+    ET.SubElement(settings, _qn(W_NS, "listSeparator"), {_qn(W_NS, "val"): ","})
+    ET.SubElement(settings, _qn(W_NS, "trackRevisions"))
+    ET.SubElement(settings, _qn(W_NS, "documentType"), {_qn(W_NS, "val"): "notSpecified"})
+    shape_defaults = ET.SubElement(settings, _qn(W_NS, "shapeDefaults"))
+    ET.SubElement(shape_defaults, _qn(O_NS, "idmap"), {"data": "1"})
+    ET.SubElement(settings, _qn(W_NS, "attachedTemplate"), {
+        _qn(R_NS, "id"): "rIdAttachedTemplate",
+    })
+    ET.SubElement(settings, _qn(W_NS, "documentProtection"), {
+        _qn(W_NS, "edit"): "readOnly", _qn(W_NS, "enforcement"): "1",
+        _qn(W_NS, "cryptProviderType"): "rsaAES",
+        _qn(W_NS, "hash"): V2_P6_VALUES["protection_hash"],
+        _qn(W_NS, "salt"): "cX9k1mB2n3V4b5N6m7Q8==",
+    })
+    ET.SubElement(settings, _qn(W15_NS, "docId"), {
+        _qn(W15_NS, "val"): V2_P6_VALUES["w15_doc_id"],
+    })
+    settings_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="' + REL_NS.encode() + b'">'
+        b'<Relationship Id="rIdAttachedTemplate" '
+        b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate" '
+        b'Target="' + V2_P6_VALUES["attached_template"].encode() + b'" '
+        b'TargetMode="External"/></Relationships>'
+    )
+    _patch_zip(
+        path,
+        {"word/settings.xml": ET.tostring(settings, encoding="utf-8", xml_declaration=True)},
+        {"word/_rels/settings.xml.rels": settings_rels},
+    )
+
+
+def _inject_style_and_font_fingerprints(path: str) -> None:
+    styles = ET.fromstring(_read_zip_entry(path, "word/styles.xml"))
+    latent = ET.SubElement(styles, _qn(W_NS, "latentStyles"), {
+        _qn(W_NS, "count"): "376", _qn(W_NS, "defLockedState"): "0",
+    })
+    for name in ("Normal", "heading 1", "Body Text"):
+        ET.SubElement(latent, _qn(W_NS, "lsdException"), {_qn(W_NS, "name"): name})
+    orphan = ET.SubElement(styles, _qn(W_NS, "style"), {
+        _qn(W_NS, "type"): "paragraph",
+        _qn(W_NS, "customStyle"): "1",
+        _qn(W_NS, "styleId"): V2_P6_VALUES["unreferenced_style"],
+        _qn(W_NS, "rsid"): "00A1B2C3",
+    })
+    ET.SubElement(orphan, _qn(W_NS, "name"), {_qn(W_NS, "val"): "Acme Matter Heading"})
+    ET.SubElement(orphan, _qn(W_NS, "personalCompose"))
+
+    fonts = ET.fromstring(_read_zip_entry(path, "word/fontTable.xml"))
+    for font in fonts.findall(_qn(W_NS, "font")):
+        ET.SubElement(font, _qn(W_NS, "panose1"), {_qn(W_NS, "val"): "020B0604020202020204"})
+        ET.SubElement(font, _qn(W_NS, "sig"), {
+            _qn(W_NS, "usb0"): "E0002AFF", _qn(W_NS, "csb0"): "000001FF",
+        })
+        break
+    orphan_font = ET.SubElement(fonts, _qn(W_NS, "font"), {
+        _qn(W_NS, "name"): V2_P6_VALUES["unreferenced_font"],
+    })
+    ET.SubElement(orphan_font, _qn(W_NS, "panose1"), {_qn(W_NS, "val"): "02000503000000020004"})
+    ET.SubElement(orphan_font, _qn(W_NS, "sig"), {_qn(W_NS, "usb0"): "A00002EF"})
+
+    _patch_zip(path, {
+        "word/styles.xml": ET.tostring(styles, encoding="utf-8", xml_declaration=True),
+        "word/fontTable.xml": ET.tostring(fonts, encoding="utf-8", xml_declaration=True),
+    })
+
+
+def _inject_theme_identity(path: str) -> None:
+    theme = ET.fromstring(_read_zip_entry(path, "word/theme/theme1.xml"))
+    theme.set("name", V2_P6_VALUES["theme_name"])
+    for local in ("clrScheme", "fontScheme", "fmtScheme"):
+        for element in theme.iter(_qn(A_NS, local)):
+            element.set("name", "Acme")
+    ext_list = ET.SubElement(theme, _qn(A_NS, "extLst"))
+    ext = ET.SubElement(ext_list, _qn(A_NS, "ext"), {"uri": "{05A4C25C-085E-4340-85A3-A5531E510DB2}"})
+    ET.SubElement(ext, _qn(THM15_NS, "themeFamily"), {
+        "name": V2_P6_VALUES["theme_family_name"],
+        "id": V2_P6_VALUES["theme_family_id"],
+        "vid": "{4A3C46E8-61CC-4603-A589-7422A47A8E4A}",
+    })
+    _patch_zip(path, {"word/theme/theme1.xml": ET.tostring(theme, encoding="utf-8",
+                                                           xml_declaration=True)})
+
+
+def _inject_numbering_ids(path: str) -> None:
+    numbering = ET.fromstring(_read_zip_entry(path, "word/numbering.xml"))
+    abstract = ET.SubElement(numbering, _qn(W_NS, "abstractNum"), {
+        _qn(W_NS, "abstractNumId"): "901",
+    })
+    ET.SubElement(abstract, _qn(W_NS, "nsid"), {_qn(W_NS, "val"): V2_P6_VALUES["numbering_nsid"]})
+    ET.SubElement(abstract, _qn(W_NS, "tmpl"), {_qn(W_NS, "val"): V2_P6_VALUES["numbering_tmpl"]})
+    ET.SubElement(abstract, _qn(W_NS, "name"), {_qn(W_NS, "val"): "Acme schedule list"})
+    ET.SubElement(numbering, _qn(W_NS, "numIdMacAtCleanup"), {_qn(W_NS, "val"): "9"})
+    _patch_zip(path, {"word/numbering.xml": ET.tostring(numbering, encoding="utf-8",
+                                                        xml_declaration=True)})
+
+
+def _inject_people_and_comments_extensible(path: str) -> None:
+    people = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w15:people xmlns:w15="' + W15_NS.encode() + b'">'
+        b'<w15:person w15:author="' + V2_P6_VALUES["person_author"].encode() + b'">'
+        b'<w15:presenceInfo w15:providerId="AD" '
+        b'w15:userId="' + V2_P6_VALUES["person_user_id"].encode() + b'"/>'
+        b'</w15:person></w15:people>'
+    )
+    extensible = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w16cex:commentsExtensible xmlns:w16cex="' + W16CEX_NS.encode() + b'">'
+        b'<w16cex:commentExtensible w16cex:durableId="7F3C91AA" '
+        b'w16cex:dateUtc="' + V2_P6_VALUES["comment_date_utc"].encode() + b'"/>'
+        b'</w16cex:commentsExtensible>'
+    )
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    content_types = _add_override_content_type(
+        content_types, "/word/people.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml",
+    )
+    content_types = _add_override_content_type(
+        content_types, "/word/commentsExtensible.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml",
+    )
+    doc_rels = _read_zip_entry(path, "word/_rels/document.xml.rels")
+    doc_rels = _add_relationship(
+        doc_rels, "rIdPeople",
+        "http://schemas.microsoft.com/office/2011/relationships/people", "people.xml",
+    )
+    doc_rels = _add_relationship(
+        doc_rels, "rIdCommentsExtensible",
+        "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible",
+        "commentsExtensible.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {"word/people.xml": people, "word/commentsExtensible.xml": extensible},
+    )
+
+
+def _inject_glossary_doc_part(path: str) -> None:
+    """A glossary document whose building block carries a GUID and a
+    description, plus its own settings part."""
+    glossary = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:glossaryDocument xmlns:w="' + W_NS.encode() + b'"><w:docParts><w:docPart>'
+        b'<w:docPartPr><w:name w:val="Acme signature block"/>'
+        b'<w:description w:val="Drafted by Priya Raman, Acme LLP"/>'
+        b'<w:guid w:val="' + V2_P6_VALUES["doc_part_guid"].encode() + b'"/>'
+        b'</w:docPartPr><w:docPartBody><w:p><w:r><w:t>Acme LLP</w:t></w:r></w:p>'
+        b'</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>'
+    )
+    glossary_settings = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:settings xmlns:w="' + W_NS.encode() + b'">'
+        b'<w:view w:val="web"/><w:zoom w:percent="90"/></w:settings>'
+    )
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    content_types = _add_override_content_type(
+        content_types, "/word/glossary/document.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml",
+    )
+    content_types = _add_override_content_type(
+        content_types, "/word/glossary/settings.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdGlossary",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/glossaryDocument",
+        "glossary/document.xml",
+    )
+    glossary_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="' + REL_NS.encode() + b'">'
+        b'<Relationship Id="rIdGlossarySettings" '
+        b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" '
+        b'Target="settings.xml"/></Relationships>'
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {
+            "word/glossary/document.xml": glossary,
+            "word/glossary/settings.xml": glossary_settings,
+            "word/glossary/_rels/document.xml.rels": glossary_rels,
+        },
+    )
+
+
+def _inject_charts(path: str) -> None:
+    """A classic chart with a string cache, a numeric cache, a source
+    formula and an external workbook link -- plus a chartEx part, which is
+    content and must survive the Microsoft-extension strip."""
+    chart = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<c:chartSpace xmlns:c="' + C_NS.encode() + b'" xmlns:r="' + R_NS.encode() + b'">'
+        b'<c:chart><c:title><c:tx><c:rich><a:p xmlns:a="' + A_NS.encode() + b'">'
+        b'<a:r><a:t>Acme pipeline by partner</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+        b'<c:plotArea><c:barChart><c:ser>'
+        b'<c:tx><c:strRef><c:f>' + V2_P6_VALUES["chart_formula"].encode() + b'</c:f>'
+        b'<c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>Priya Raman</c:v></c:pt>'
+        b'</c:strCache></c:strRef></c:tx>'
+        b'<c:cat><c:strRef><c:f>\'Acme pipeline Q3\'!$A$2:$A$4</c:f>'
+        b'<c:strCache><c:ptCount val="2"/>'
+        b'<c:pt idx="0"><c:v>Acme Holdings</c:v></c:pt>'
+        b'<c:pt idx="1"><c:v>Beta Corp</c:v></c:pt></c:strCache></c:strRef></c:cat>'
+        b'<c:val><c:numRef><c:f>\'Acme pipeline Q3\'!$B$2:$B$4</c:f>'
+        b'<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/>'
+        b'<c:pt idx="0"><c:v>1250000</c:v></c:pt>'
+        b'<c:pt idx="1"><c:v>870000</c:v></c:pt></c:numCache></c:numRef></c:val>'
+        b'</c:ser></c:barChart></c:plotArea></c:chart>'
+        b'<c:externalData r:id="rIdChartData"><c:autoUpdate val="0"/></c:externalData>'
+        b'</c:chartSpace>'
+    )
+    chart_ex = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<cx:chartSpace xmlns:cx="' + CX_NS.encode() + b'"><cx:chartData>'
+        b'<cx:data cx:id="0"><cx:strDim cx:type="cat"><cx:f>'
+        + V2_P6_VALUES["chartex_formula"].encode() +
+        b'</cx:f><cx:lvl cx:ptCount="2">'
+        b'<cx:pt cx:idx="0">London</cx:pt><cx:pt cx:idx="1">New York</cx:pt>'
+        b'</cx:lvl></cx:strDim></cx:data></cx:chartData>'
+        b'<cx:chart><cx:plotArea><cx:plotAreaRegion/></cx:plotArea></cx:chart>'
+        b'</cx:chartSpace>'
+    )
+    chart_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="' + REL_NS.encode() + b'">'
+        b'<Relationship Id="rIdChartData" '
+        b'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" '
+        b'Target="../embeddings/chartWorkbook.xlsx"/></Relationships>'
+    )
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    content_types = _add_override_content_type(
+        content_types, "/word/charts/chart1.xml",
+        "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+    )
+    content_types = _add_override_content_type(
+        content_types, "/word/charts/chartEx1.xml",
+        "application/vnd.ms-office.chartex+xml",
+    )
+    content_types = _add_default_content_type(
+        content_types, "xlsx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    doc_rels = _read_zip_entry(path, "word/_rels/document.xml.rels")
+    doc_rels = _add_relationship(
+        doc_rels, "rIdChart",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart",
+        "charts/chart1.xml",
+    )
+    doc_rels = _add_relationship(
+        doc_rels, "rIdChartEx",
+        "http://schemas.microsoft.com/office/2014/relationships/chartEx",
+        "charts/chartEx1.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {
+            "word/charts/chart1.xml": chart,
+            "word/charts/chartEx1.xml": chart_ex,
+            "word/charts/_rels/chart1.xml.rels": chart_rels,
+            "word/embeddings/chartWorkbook.xlsx": _minimal_xlsx_bytes(),
+        },
+    )
+
+
+def _minimal_xlsx_bytes() -> bytes:
+    """A valid, minimal OPC package standing in for a chart's cached workbook.
+
+    Valid rather than a stub so the package validator's nested-package
+    recursion has nothing to complain about: the point of the fixture is
+    the chart's link to it, not the workbook's own contents.
+    """
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name, data in (
+            ("[Content_Types].xml",
+             b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+             b'<Default Extension="rels" '
+             b'ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+             b'<Default Extension="xml" ContentType="application/xml"/>'
+             b'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxml'
+             b'formats-officedocument.spreadsheetml.sheet.main+xml"/></Types>'),
+            ("_rels/.rels",
+             b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+             b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument'
+             b'/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+            ("xl/workbook.xml",
+             b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+             b'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+             b'<sheets><sheet name="Acme pipeline Q3" sheetId="1"/></sheets></workbook>'),
+        ):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zout.writestr(info, data)
+    return buffer.getvalue()
+
+
+def _inject_web_extension(path: str) -> None:
+    web_extension = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<we:webextension xmlns:we="' + WE_NS.encode() + b'" id="{7B1A}">'
+        b'<we:reference id="' + V2_P6_VALUES["web_extension_store_id"].encode() + b'" '
+        b'version="1.4.0.0" store="en-GB" storeType="OMEX"/>'
+        b'<we:properties><we:property name="matterId" '
+        b'value="' + V2_P6_VALUES["sharepoint_doc_id"].encode() + b'"/></we:properties>'
+        b'<we:bindings/><we:snapshot xmlns:r="' + R_NS.encode() + b'"/>'
+        b'</we:webextension>'
+    )
+    taskpanes = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<wetp:taskpanes xmlns:wetp="http://schemas.microsoft.com/office/webextensions/taskpanes/2010/11">'
+        b'<wetp:taskpane dockstate="right" visibility="1" width="350" row="4">'
+        b'<wetp:webextensionref xmlns:r="' + R_NS.encode() + b'" r:id="rIdWebExt"/>'
+        b'</wetp:taskpane></wetp:taskpanes>'
+    )
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    content_types = _add_override_content_type(
+        content_types, "/word/webextensions/webextension1.xml",
+        "application/vnd.ms-office.webextension+xml",
+    )
+    content_types = _add_override_content_type(
+        content_types, "/word/webextensions/taskpanes.xml",
+        "application/vnd.ms-office.webextensiontaskpanes+xml",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdTaskpanes",
+        "http://schemas.microsoft.com/office/2011/relationships/webextensiontaskpanes",
+        "webextensions/taskpanes.xml",
+    )
+    taskpane_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="' + REL_NS.encode() + b'">'
+        b'<Relationship Id="rIdWebExt" '
+        b'Type="http://schemas.microsoft.com/office/2011/relationships/webextension" '
+        b'Target="webextension1.xml"/></Relationships>'
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {
+            "word/webextensions/webextension1.xml": web_extension,
+            "word/webextensions/taskpanes.xml": taskpanes,
+            "word/webextensions/_rels/taskpanes.xml.rels": taskpane_rels,
+        },
+    )

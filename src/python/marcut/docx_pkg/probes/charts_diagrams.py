@@ -1,0 +1,339 @@
+"""Chart source data, and the narrowing of the chart-label scrub (P6).
+
+Two concerns on the same parts:
+
+``clean_chart_caches`` (new) is about where a chart's numbers *came from*.
+``c:f`` holds the formula for each series -- ``'Q3 pipeline'!$B$2:$B$14``
+names a worksheet, which is routinely a client or a matter.
+``c:externalData`` is the relationship to the cached workbook part, whose
+own ``docProps`` the chart never shows anyone. ``c:numCache`` is
+deliberately left alone: it holds the plotted values, and a chart without
+it renders empty.
+
+``clean_chart_labels`` (deepened) used to blank the text of *every*
+element whose local name was ``v`` or ``t`` anywhere in a chart part
+(F14). In a chart part ``c:v`` is also the element holding each cached
+*number* in ``c:numCache``, so the blanket rule emptied the data the chart
+plots -- a scrub that turned every charted document into an empty axis.
+It now touches text labels only: ``c:tx`` (series and axis titles),
+``c:title``, and the ``c:pt/c:v`` values inside a *string* cache.
+"""
+
+from __future__ import annotations
+
+from typing import Any, List, Set
+
+from ..opc.package import PartKind
+from ._util import NS, local_name, xml_parts
+from .base import (
+    Action,
+    Category,
+    InspectContext,
+    LocatorKind,
+    ProbeFinding,
+    ProbeSpec,
+    Scope,
+    Severity,
+)
+
+_C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_CX = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+_R = NS["r"]
+
+#: The caches that hold *numbers*. Their ``c:v`` children are the chart's
+#: data, not a label, and neither setting touches them (F14).
+NUMERIC_CACHE_TAGS = frozenset({"numCache", "numLit", "numRef"})
+#: The caches that hold *text*.
+STRING_CACHE_TAGS = frozenset({"strCache", "strLit", "strRef", "multiLvlStrCache", "multiLvlStrRef"})
+
+CHART_PART_PREFIX = "word/charts/"
+
+#: What a redacted chart label reads as. Blank rather than a placeholder:
+#: a chart axis is not a place a reader expects prose.
+BLANK_LABEL = ""
+
+
+def is_chart_part(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.startswith(CHART_PART_PREFIX) and lowered.endswith(".xml")
+
+
+def _ancestor_local_names(element) -> Set[str]:
+    names: Set[str] = set()
+    node = element.getparent()
+    while node is not None:
+        if isinstance(node.tag, str):
+            names.add(local_name(node.tag))
+        node = node.getparent()
+    return names
+
+
+def is_label_text(element) -> bool:
+    """Is this element cached *label* text rather than cached data?
+
+    ``a:t`` is always label text (a title's rich-text run). ``c:v`` is
+    label text only inside a string cache; inside ``c:numCache`` it is one
+    of the plotted numbers.
+    """
+    if not isinstance(element.tag, str):
+        return False
+    name = local_name(element.tag)
+    if name == "t":
+        return True
+    if name != "v":
+        return False
+    ancestors = _ancestor_local_names(element)
+    if ancestors & NUMERIC_CACHE_TAGS:
+        return False
+    return bool(ancestors & STRING_CACHE_TAGS) or "tx" in ancestors
+
+
+def clean_chart_labels(root) -> bool:
+    """Blank the cached *label* text in one chart part. Returns changed."""
+    changed = False
+    for element in root.iter():
+        if not is_label_text(element):
+            continue
+        if (element.text or "").strip():
+            element.text = BLANK_LABEL
+            changed = True
+    return changed
+
+
+# -- chart caches ----------------------------------------------------------
+
+
+def _chart_caches_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in xml_parts(pkg, PartKind.CHART):
+        formulas = [
+            (element.text or "").strip()
+            for element in root.iter()
+            if isinstance(element.tag, str)
+            and local_name(element.tag) == "f"
+            and (element.text or "").strip()
+        ]
+        external = [
+            element.get(f"{{{_R}}}id") or ""
+            for element in root.iter()
+            if isinstance(element.tag, str) and local_name(element.tag) == "externalData"
+        ]
+        if not formulas and not external:
+            continue
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="c:f | c:externalData",
+            before={"formulas": sorted(set(formulas)), "externalData": external},
+            count=len(formulas) + len(external),
+            samples=ctx.sample(sorted(set(formulas))),
+            category=Category.CONTENT_LEAKAGE,
+            evidence=[f"{len(external)} cached workbook link(s)"],
+            location_values=sorted(set(formulas)),
+        ))
+    return findings
+
+
+class ChartCachesProbe:
+    """``clean_chart_caches``: a chart's source, not its labels."""
+
+    id = "charts.caches"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="word/charts/*.xml c:f formulas, c:externalData and c:userShapes links",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_chart_caches",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Chart Source Data",
+        parts=(CHART_PART_PREFIX,),
+        scanned_by_redaction=False,
+        explanation=(
+            "A chart's c:f names the worksheet and range each series came from, and "
+            "c:externalData points at a whole cached workbook."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _chart_caches_inspect(pkg, ctx)
+
+    def plan(self, zin, items, settings):
+        """Resolve the relationship ids of the cached workbooks to drop.
+
+        ``c:externalData`` is the only thing that references the embedded
+        workbook part, so removing the element without the relationship
+        leaves an orphan, and removing the relationship without the element
+        leaves a dangling ``r:id`` -- which is what ``validate_package``
+        fails an output on. Both, in one plan.
+        """
+        from ..opc.names import rels_source_part
+        from ..xml_utils import _safe_fromstring
+        from .base import RemovalPlan
+
+        plan = RemovalPlan()
+        if not settings.clean_chart_caches:
+            return plan
+        for item in items:
+            name = item.filename
+            if not name.endswith(".rels"):
+                continue
+            source = rels_source_part(name)
+            if not source or not is_chart_part(source):
+                continue
+            try:
+                root = _safe_fromstring(zin.read(name))
+            except Exception:
+                continue
+            for rel in root:
+                if not (rel.get("Type") or "").endswith("/package"):
+                    continue
+                rel_id = rel.get("Id") or ""
+                target = rel.get("Target") or ""
+                if not rel_id:
+                    continue
+                plan.removed_relationship_ids.setdefault(name, set()).add(rel_id)
+                if (rel.get("TargetMode") or "") != "External" and target:
+                    from ..opc.names import resolve_target
+
+                    plan.removed_parts.add(resolve_target(name, target).lstrip("/"))
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_chart_caches or not is_chart_part(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        formulas = 0
+        removed = 0
+        for element in list(root.iter()):
+            if not isinstance(element.tag, str):
+                continue
+            name = local_name(element.tag)
+            if name == "f" and (element.text or "").strip():
+                # The formula is removed, the cache it labels is kept: the
+                # chart keeps rendering from the cache and stops naming the
+                # workbook it was built from.
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    formulas += 1
+            elif name in ("externalData", "userShapes"):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        if not formulas and not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{formulas} source formula(s), {removed} external-data reference(s)",
+            locator_value="c:f | c:externalData",
+        )
+        return True
+
+
+class ChartExMetadataProbe:
+    """Report-only: a chartEx part's own source metadata.
+
+    ``word/charts/chartEx*.xml`` is a modern chart (waterfall, funnel,
+    treemap, histogram, sunburst) in the ``cx:`` namespace. It is document
+    *content*, not a Microsoft extension decoration -- classifying it as
+    the latter is what reduced such a part to an empty ``cx:chartSpace``
+    under the shipped defaults until P6 (see ``opc/namespaces.py``). Its
+    ``cx:externalData`` and ``cx:f`` are the same surface as the ``c:``
+    ones above and are scrubbed by the same setting; this probe exists so
+    the part is reported rather than silently covered.
+    """
+
+    id = "charts.chartex"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="word/charts/chartEx*.xml source metadata",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.LOW,
+        settings=("clean_chart_caches",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Chart Source Data",
+        parts=(CHART_PART_PREFIX,),
+        scanned_by_redaction=False,
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        findings: List[ProbeFinding] = []
+        for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+            if "chartex" not in part.name.lower():
+                continue
+            root = pkg.xml_of(part.name)
+            if root is None or not str(root.tag).startswith(f"{{{_CX}}}"):
+                continue
+            formulas = [
+                (element.text or "").strip()
+                for element in root.iter(f"{{{_CX}}}f")
+                if (element.text or "").strip()
+            ]
+            external = len(list(root.iter(f"{{{_CX}}}externalData")))
+            if not formulas and not external:
+                continue
+            findings.append(ProbeFinding(
+                part=part.name,
+                locator_kind=LocatorKind.XPATH,
+                locator_value="cx:f | cx:externalData",
+                before={"formulas": sorted(set(formulas)), "externalData": external},
+                count=len(formulas) + external,
+                samples=ctx.sample(sorted(set(formulas))),
+                location_values=sorted(set(formulas)),
+            ))
+        return findings
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_chart_caches or not is_chart_part(editor.name):
+            return False
+        if "chartex" not in editor.name.lower():
+            return False
+        root = editor.parse()
+        if root is None or not str(root.tag).startswith(f"{{{_CX}}}"):
+            return False
+        removed = 0
+        for tag in ("f", "externalData"):
+            for element in list(root.iter(f"{{{_CX}}}{tag}")):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} chartEx source reference(s)",
+            locator_value="cx:f | cx:externalData",
+        )
+        return True
+
+
+def build_probes() -> List[Any]:
+    return [ChartCachesProbe(), ChartExMetadataProbe()]
+
+
+__all__ = [
+    "BLANK_LABEL",
+    "CHART_PART_PREFIX",
+    "ChartCachesProbe",
+    "ChartExMetadataProbe",
+    "NUMERIC_CACHE_TAGS",
+    "STRING_CACHE_TAGS",
+    "build_probes",
+    "clean_chart_labels",
+    "is_chart_part",
+    "is_label_text",
+]

@@ -354,6 +354,7 @@ def build_probes() -> List[FunctionProbe]:
             _external_targets_inspect(predicate),
         ))
     probes.append(HeadersFootersProbe())
+    probes.extend(build_p6_probes())
     probes.extend([
         FunctionProbe(
             ProbeSpec(
@@ -562,3 +563,236 @@ class HeadersFootersProbe:
             locator_value="w:sectPr/w:headerReference | w:footerReference",
         )
         return True
+
+
+# -- sensitivity labels ---------------------------------------------------
+
+LABEL_INFO_PART = "docmetadata/labelinfo.xml"
+LABEL_INFO_PREFIX = "docmetadata/"
+CUSTOM_PROPS_PART = "docProps/custom.xml"
+
+
+def _is_label_info_part(name: str) -> bool:
+    return name.lower().startswith(LABEL_INFO_PREFIX)
+
+
+def _label_info_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    from .docprops import is_sensitivity_label_property
+
+    findings: List[ProbeFinding] = []
+    parts = sorted(p.name for p in pkg.parts.values() if _is_label_info_part(p.name))
+    if parts:
+        tenants: List[str] = []
+        for name in parts:
+            root = pkg.xml_of(name)
+            if root is None:
+                continue
+            for element in root.iter():
+                for key, value in getattr(element, "attrib", {}).items():
+                    if "siteid" in str(key).lower() and value:
+                        tenants.append(str(value))
+        findings.append(ProbeFinding(
+            locator_kind=LocatorKind.ZIP_ENTRY,
+            locator_value=LABEL_INFO_PREFIX,
+            before=parts,
+            count=len(parts),
+            samples=ctx.sample(parts),
+            identity_values=[("tenant", value) for value in sorted(set(tenants))],
+            evidence=["Microsoft Information Protection label part"],
+        ))
+    root = part_xml(pkg, CUSTOM_PROPS_PART)
+    if root is not None:
+        labelled = [
+            element.get("name") or ""
+            for element in root
+            if is_sensitivity_label_property(element.get("name") or "")
+        ]
+        if labelled:
+            findings.append(ProbeFinding(
+                part=CUSTOM_PROPS_PART,
+                locator_kind=LocatorKind.XPATH,
+                locator_value="op:property[@name='MSIP_Label_*']",
+                before=sorted(labelled),
+                count=len(labelled),
+                samples=ctx.sample(sorted(labelled)),
+                evidence=[f"{len(labelled)} MSIP label property/properties"],
+            ))
+    return findings
+
+
+class SensitivityLabelsProbe:
+    """``clean_sensitivity_labels`` (opt-in, R4).
+
+    A Microsoft Information Protection label is the one metadata surface
+    Marcut leaves alone by default. It names the Azure AD tenant
+    (``SiteId``), the moment the label was applied (``SetDate``) and the
+    labelling action (``ActionId``), so it is unambiguously identifying --
+    but it is also the document's own classification, and downstream DLP,
+    mail gateways and rights management may be enforcing it. Stripping it
+    silently would turn a "Confidential" document into an unlabelled one,
+    which is a policy decision an operator has to make rather than a
+    privacy default. Off in every preset, including ``maximum``; enabled
+    with ``--clean-sensitivity-labels``.
+
+    While it is off, this probe reports the label as *preserved* and warns
+    ``SENSITIVITY_LABEL_RETAINED``, and ``clean_custom_properties`` writes
+    a reduced ``docProps/custom.xml`` keeping the ``MSIP_Label_*``
+    properties instead of deleting the part (``CustomPropertiesProbe``
+    below).
+    """
+
+    id = "container.sensitivity_labels"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="docMetadata/LabelInfo.xml and MSIP_Label_* custom properties",
+        category=Category.IDENTITY,
+        default_severity=Severity.HIGH,
+        settings=("clean_sensitivity_labels",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Sensitivity Labels",
+        parts=(LABEL_INFO_PREFIX, CUSTOM_PROPS_PART),
+        explanation=(
+            "A sensitivity label names the tenant it was applied in, the account that "
+            "applied it and the moment it happened."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        findings = _label_info_inspect(pkg, ctx)
+        if findings and not ctx.settings.clean_sensitivity_labels:
+            ctx.warn(
+                "SENSITIVITY_LABEL_RETAINED",
+                "This document carries a Microsoft Information Protection label, "
+                "which names the tenant and the account that applied it. It is kept "
+                "so the document's own classification survives; enable "
+                "--clean-sensitivity-labels to remove it.",
+                ", ".join(str(f.locator_value) for f in findings),
+            )
+        return findings
+
+    def plan(self, zin, items, settings):
+        from .base import RemovalPlan
+
+        plan = RemovalPlan()
+        if not settings.clean_sensitivity_labels:
+            return plan
+        for item in items:
+            if _is_label_info_part(item.filename):
+                plan.removed_parts.add(item.filename)
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_sensitivity_labels:
+            return False
+        if editor.name != CUSTOM_PROPS_PART:
+            return False
+        from .docprops import is_sensitivity_label_property
+
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in list(root):
+            if is_sensitivity_label_property(element.get("name") or ""):
+                root.remove(element)
+                removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} MSIP label property/properties",
+            locator_value="op:property[@name='MSIP_Label_*']",
+        )
+        return True
+
+
+class CustomPropertiesRetentionProbe:
+    """``clean_custom_properties`` deepening (R4): keep the label behind.
+
+    ``clean_custom_properties`` removes ``docProps/custom.xml`` outright,
+    which took the ``MSIP_Label_*`` properties with it -- stripping the
+    document's classification as a side effect of a *privacy* setting,
+    with no way to ask for one without the other. When the labels setting
+    is off and the part carries label properties, this probe keeps the
+    part and writes a reduced copy holding only those properties; the plan
+    phase's removal is withdrawn for it.
+
+    It claims no setting of its own: it is the retention half of
+    ``clean_custom_properties``, which ``LegacyZipProbe`` still owns.
+    """
+
+    id = "docprops.custom.label_retention"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="docProps/custom.xml MSIP label properties kept through a custom-property scrub",
+        category=Category.CONTAINER,
+        default_severity=Severity.INFO,
+        settings=(),
+        scope=Scope.ZIP_STREAM,
+        parts=(CUSTOM_PROPS_PART,),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        del pkg, ctx
+        return []
+
+    def plan(self, zin, items, settings):
+        """Withdraw the part removal when a label would go down with it."""
+        from ..xml_utils import _safe_fromstring
+        from .base import RemovalPlan
+        from .docprops import is_sensitivity_label_property
+
+        plan = RemovalPlan()
+        if settings.clean_sensitivity_labels or not settings.clean_custom_properties:
+            return plan
+        for item in items:
+            if item.filename != CUSTOM_PROPS_PART:
+                continue
+            try:
+                root = _safe_fromstring(zin.read(item.filename))
+            except Exception:
+                continue
+            if any(
+                is_sensitivity_label_property(element.get("name") or "")
+                for element in root
+            ):
+                plan.retained_parts.add(CUSTOM_PROPS_PART)
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        if settings.clean_sensitivity_labels or not settings.clean_custom_properties:
+            return False
+        if editor.name != CUSTOM_PROPS_PART or CUSTOM_PROPS_PART not in plan.retained_parts:
+            return False
+        from .docprops import is_sensitivity_label_property
+
+        root = editor.parse()
+        if root is None:
+            return False
+        dropped = 0
+        for element in list(root):
+            if not is_sensitivity_label_property(element.get("name") or ""):
+                root.remove(element)
+                dropped += 1
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.PRESERVED,
+            part=editor.name,
+            detail=(
+                f"{dropped} custom property/properties removed; the "
+                "MSIP_Label_* properties were kept with the part"
+            ),
+            locator_value=CUSTOM_PROPS_PART,
+        )
+        return True
+
+
+def build_p6_probes() -> List[Any]:
+    return [SensitivityLabelsProbe(), CustomPropertiesRetentionProbe()]

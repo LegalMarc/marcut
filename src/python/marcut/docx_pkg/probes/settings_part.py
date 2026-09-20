@@ -7,10 +7,14 @@ configuration and fast-save leftovers.
 
 from __future__ import annotations
 
-from typing import Callable, List, Tuple
+from typing import Any, Callable, List, Tuple
 
-from ._util import NS, SETTINGS_PART, local_name, part_xml
+from lxml import etree
+
+from ._util import NS, SETTINGS_PART, local_name, part_xml, story_roots
+from .story import is_story_entry
 from .base import (
+    Action,
     Category,
     FunctionProbe,
     InspectContext,
@@ -194,4 +198,414 @@ def build_probes() -> List[FunctionProbe]:
             inspect,
         )
         for probe_id, setting, surface, glossary, category, severity, inspect in _SETTINGS_PROBES
-    ]
+    ] + build_p6_probes()
+
+
+# =========================================================================
+# P6: settings.xml / webSettings.xml surfaces with a real stream-phase scrub
+# =========================================================================
+
+WEB_SETTINGS_PART = "word/webSettings.xml"
+GLOSSARY_SETTINGS_PART = "word/glossary/settings.xml"
+GLOSSARY_WEB_SETTINGS_PART = "word/glossary/webSettings.xml"
+
+_O = "urn:schemas-microsoft-com:office:office"
+
+#: ``word/settings.xml`` children that describe the *machine and session*
+#: the document was last open on rather than the document itself. Word
+#: recreates every one of them on the next save; none of them changes how
+#: the document reads.
+EDITOR_STATE_TAGS: Tuple[str, ...] = (
+    "view", "zoom", "revisionView", "activeWritingStyle",
+    "decimalSymbol", "listSeparator", "themeFontLang",
+    "shapeDefaults", "hdrShapeDefaults",
+    "schemaLibrary", "attachedSchema", "smartTagType", "doNotEmbedSmartTags",
+    "stylePaneFormatFilter", "stylePaneSortMethod",
+    "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting",
+    "documentType", "linkStyles", "captions",
+)
+
+#: ``word/webSettings.xml`` children in the same class.
+WEB_EDITOR_STATE_TAGS: Tuple[str, ...] = ("encoding", "targetScreenSz", "frameset")
+
+#: ``w15:chartTrackingRefBased`` lives in the 2012 namespace.
+_W15_EDITOR_STATE_TAGS: Tuple[str, ...] = ("chartTrackingRefBased",)
+
+#: Set to ``true`` rather than removed: these two tell Word *itself* to
+#: stop recording identity and timestamps on the next save, so leaving them
+#: out would hand the next editor's name straight back into the file.
+PRIVACY_FLAG_TAGS: Tuple[str, ...] = ("removePersonalInformation", "removeDateAndTime")
+
+_LAST_RENDERED_PAGE_BREAK = f"{{{_W}}}lastRenderedPageBreak"
+
+
+def _is_settings_part(name: str) -> bool:
+    return name.lower() in (SETTINGS_PART.lower(), GLOSSARY_SETTINGS_PART)
+
+
+def _is_web_settings_part(name: str) -> bool:
+    return name.lower() in (WEB_SETTINGS_PART.lower(), GLOSSARY_WEB_SETTINGS_PART)
+
+
+def _editor_state_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part_name, tags, namespace in (
+        (SETTINGS_PART, EDITOR_STATE_TAGS, _W),
+        (GLOSSARY_SETTINGS_PART, EDITOR_STATE_TAGS, _W),
+        (WEB_SETTINGS_PART, WEB_EDITOR_STATE_TAGS, _W),
+        (GLOSSARY_WEB_SETTINGS_PART, WEB_EDITOR_STATE_TAGS, _W),
+    ):
+        root = part_xml(pkg, part_name)
+        if root is None:
+            continue
+        present = {}
+        for tag in tags:
+            for element in root.iter(f"{{{namespace}}}{tag}"):
+                present[tag] = element.get(f"{{{_W}}}val") or "present"
+        for tag in _W15_EDITOR_STATE_TAGS:
+            for element in root.iter(f"{{{_W15}}}{tag}"):
+                present[tag] = element.get(f"{{{_W15}}}val") or element.get(f"{{{_W}}}val") or "present"
+        idmaps = [
+            element.get("data") or ""
+            for element in root.iter(f"{{{_O}}}idmap")
+            if element.get("data")
+        ]
+        privacy = {
+            tag: (element.get(f"{{{_W}}}val") or "true")
+            for tag in PRIVACY_FLAG_TAGS
+            for element in root.iter(f"{{{_W}}}{tag}")
+        }
+        if not present and not idmaps:
+            continue
+        findings.append(ProbeFinding(
+            part=part_name,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="w:settings editor state",
+            before={"state": present, "o:idmap": idmaps, "privacy_flags": privacy},
+            count=len(present) + len(idmaps),
+            samples=ctx.sample(sorted(present)),
+            category=Category.SOFTWARE_DEVICE,
+            evidence=[f"{len(present)} editor-state element(s)"],
+        ))
+    breaks = 0
+    for _part, root in story_roots(pkg):
+        breaks += len(list(root.iter(_LAST_RENDERED_PAGE_BREAK)))
+    if breaks:
+        findings.append(ProbeFinding(
+            part=None,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="w:lastRenderedPageBreak",
+            before=breaks,
+            count=breaks,
+            severity=Severity.LOW,
+            category=Category.SOFTWARE_DEVICE,
+            evidence=["where the authoring machine's printer and fonts broke each page"],
+        ))
+    return findings
+
+
+class EditorStateProbe:
+    """``clean_editor_state``: the machine the document was last open on."""
+
+    id = "settings.editor_state"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="word/settings.xml and webSettings.xml editing/view state",
+        category=Category.SOFTWARE_DEVICE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_editor_state",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Editor State",
+        parts=(SETTINGS_PART, WEB_SETTINGS_PART),
+        explanation=(
+            "View, zoom, proofing locale, shape-id allocation and page-break "
+            "positions describe the machine that last had the file open."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _editor_state_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_editor_state:
+            return False
+        if _is_settings_part(editor.name):
+            return self._apply_settings(editor, ctx)
+        if _is_web_settings_part(editor.name):
+            return self._apply_tags(editor, ctx, WEB_EDITOR_STATE_TAGS, _W, "webSettings state")
+        if is_story_entry(editor.name):
+            return self._apply_page_breaks(editor, ctx)
+        return False
+
+    def _apply_tags(self, editor, ctx, tags, namespace, label) -> bool:
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for tag in tags:
+            for element in list(root.iter(f"{{{namespace}}}{tag}")):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id, Action.REMOVED, part=editor.name,
+            detail=f"{removed} {label} element(s)", locator_value=label,
+        )
+        return True
+
+    def _apply_settings(self, editor, ctx) -> bool:
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for tag in EDITOR_STATE_TAGS:
+            for element in list(root.iter(f"{{{_W}}}{tag}")):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        for tag in _W15_EDITOR_STATE_TAGS:
+            for element in list(root.iter(f"{{{_W15}}}{tag}")):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        # The two privacy flags are *set*, not removed: they are the
+        # instruction to Word itself not to record identity on the next
+        # save, and a document without them is one edit away from carrying
+        # the next author's name again.
+        set_flags = 0
+        for tag in PRIVACY_FLAG_TAGS:
+            existing = root.find(f"{{{_W}}}{tag}")
+            if existing is None:
+                element = etree.SubElement(root, f"{{{_W}}}{tag}")
+                element.set(f"{{{_W}}}val", "true")
+                set_flags += 1
+            elif existing.get(f"{{{_W}}}val") not in (None, "true", "1", "on"):
+                existing.set(f"{{{_W}}}val", "true")
+                set_flags += 1
+        if not removed and not set_flags:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id, Action.REMOVED, part=editor.name,
+            detail=f"{removed} editor-state element(s); {set_flags} privacy flag(s) set",
+            locator_value="w:settings editor state",
+        )
+        return True
+
+    def _apply_page_breaks(self, editor, ctx) -> bool:
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in list(root.iter(_LAST_RENDERED_PAGE_BREAK)):
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
+                removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id, Action.REMOVED, part=editor.name,
+            detail=f"{removed} rendered page-break marker(s)",
+            locator_value="w:lastRenderedPageBreak",
+        )
+        return True
+
+
+#: ``w:documentProtection`` carries ``w:hash``/``w:salt``, the verifier for
+#: the password that locks a document's editing restrictions.
+_PROTECTION_TAGS: Tuple[str, ...] = ("documentProtection", "writeProtection")
+
+
+def _document_protection_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part_name in (SETTINGS_PART, GLOSSARY_SETTINGS_PART):
+        root = part_xml(pkg, part_name)
+        if root is None:
+            continue
+        for tag in _PROTECTION_TAGS:
+            for element in root.iter(f"{{{_W}}}{tag}"):
+                attrs = {local_name(k): v for k, v in element.attrib.items()}
+                findings.append(ProbeFinding(
+                    part=part_name,
+                    locator_kind=LocatorKind.XPATH,
+                    locator_value=f"w:settings/w:{tag}",
+                    before={k: v for k, v in attrs.items() if k not in ("hash", "salt")},
+                    count=1,
+                    severity=Severity.MEDIUM,
+                    category=Category.SOFTWARE_DEVICE,
+                    evidence=[
+                        f"{k} present" for k in ("hash", "salt", "algorithmName", "spinCount")
+                        if k in attrs
+                    ],
+                ))
+    return findings
+
+
+class DocumentProtectionProbe:
+    """``clean_doc_security`` deepening (R3): the protection verifier.
+
+    ``DocSecurity`` in ``docProps/app.xml`` is only the *flag* saying the
+    document is protected; the protection itself lives in
+    ``word/settings.xml`` as ``w:documentProtection`` with a ``w:hash``,
+    ``w:salt``, ``w:algorithmName`` and ``w:spinCount``. That is a password
+    verifier -- an offline-crackable artifact, and a fingerprint of the
+    Office version that produced it.
+
+    Removing it unlocks the document's editing restrictions, which is a
+    real behavioural change and is why the run warns
+    ``DOCUMENT_PROTECTION_REMOVED`` (R3): a form whose fields were the only
+    editable regions becomes fully editable.
+    """
+
+    id = "settings.document_protection"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="word/settings.xml w:documentProtection and w:writeProtection",
+        category=Category.SOFTWARE_DEVICE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_doc_security",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Document Security",
+        parts=(SETTINGS_PART,),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _document_protection_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_doc_security or not _is_settings_part(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = []
+        for tag in _PROTECTION_TAGS:
+            for element in list(root.iter(f"{{{_W}}}{tag}")):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed.append(tag)
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id, Action.REMOVED, part=editor.name,
+            detail=", ".join(f"w:{tag}" for tag in removed),
+            locator_value="w:settings/w:documentProtection",
+        )
+        ctx.warnings.append({
+            "code": "DOCUMENT_PROTECTION_REMOVED",
+            "message": (
+                "Editing restrictions were removed with their password verifier, so "
+                "the output document is fully editable."
+            ),
+            "details": f"{editor.name}: {', '.join(sorted(set(removed)))}",
+        })
+        return True
+
+
+_DS = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
+_DS_ITEM_ID = f"{{{_DS}}}itemID"
+
+
+def _is_custom_xml_props_part(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.startswith("customxml/itemprops") and lowered.endswith(".xml")
+
+
+class DocumentGuidDeepProbe:
+    """``clean_document_guid`` deepening: ``w15:docId`` and ``ds:itemID``.
+
+    The object-graph pass removes ``w14:docId`` only. ``w15:docId`` is the
+    same identifier in the 2012 namespace (Word writes both), and
+    ``ds:itemID`` on a ``customXml/itemProps*.xml`` is a GUID that is
+    stable across every copy of the document the data store survives in --
+    which, when ``clean_custom_xml_parts`` is off, is every copy.
+    """
+
+    id = "settings.doc_id_deep"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="w15:docId and customXml/itemProps*.xml ds:itemID",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.HIGH,
+        settings=("clean_document_guid",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Document GUID",
+        parts=(SETTINGS_PART, "customXml/itemProps"),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        findings: List[ProbeFinding] = []
+        for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+            if not _is_custom_xml_props_part(part.name):
+                continue
+            root = pkg.xml_of(part.name)
+            if root is None:
+                continue
+            value = root.get(_DS_ITEM_ID)
+            if not value:
+                continue
+            findings.append(ProbeFinding(
+                part=part.name,
+                locator_kind=LocatorKind.ATTRIBUTE,
+                locator_value="ds:datastoreItem/@ds:itemID",
+                before=value,
+                count=1,
+            ))
+        return findings
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_document_guid:
+            return False
+        if _is_settings_part(editor.name):
+            root = editor.parse()
+            if root is None:
+                return False
+            removed = 0
+            for namespace in (_W14, _W15):
+                for element in list(root.iter(f"{{{namespace}}}docId")):
+                    parent = element.getparent()
+                    if parent is not None:
+                        parent.remove(element)
+                        removed += 1
+            if not removed:
+                return False
+            editor.write(root)
+            ctx.record(
+                self.id, Action.REMOVED, part=editor.name,
+                detail=f"{removed} document GUID element(s)",
+                locator_value="w14:docId | w15:docId",
+            )
+            return True
+        if _is_custom_xml_props_part(editor.name):
+            root = editor.parse()
+            if root is None or not root.get(_DS_ITEM_ID):
+                return False
+            del root.attrib[_DS_ITEM_ID]
+            editor.write(root)
+            ctx.record(
+                self.id, Action.REMOVED, part=editor.name,
+                detail="custom XML data-store item GUID",
+                locator_value="ds:datastoreItem/@ds:itemID",
+            )
+            return True
+        return False
+
+
+def build_p6_probes() -> List[Any]:
+    return [EditorStateProbe(), DocumentProtectionProbe(), DocumentGuidDeepProbe()]

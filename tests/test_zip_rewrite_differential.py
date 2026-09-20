@@ -79,6 +79,20 @@ POST_P1_SETTINGS = frozenset({
     "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
     "clean_editor_permissions", "clean_para_ids",
     "clean_original_filenames", "clean_hidden_paste_provenance", "clean_alt_chunks",
+    # P6 package-part settings (``tests/test_package_part_probes.py`` owns
+    # them). Same reasoning as the P5 block above: the frozen copy predates
+    # them and will never implement them, so there is nothing to compare.
+    # The P6 *deepenings* of pre-existing settings are deliberately not
+    # pinned, for the same reason ``clean_hyperlink_urls`` is not: they have
+    # pre-P1 behavior the frozen copy does implement, and this gate should
+    # keep exercising it. ``clean_headers_footers`` is the one whose
+    # deepening the gate cannot absorb silently, and it has its own narrow,
+    # composable exception (``_is_expected_p6_difference``)
+    # rather than a pin.
+    "clean_dublin_core_extended", "clean_editor_state", "clean_style_fingerprint",
+    "clean_font_fingerprint", "clean_theme_identity", "clean_numbering_ids",
+    "clean_people_identities", "clean_chart_caches", "clean_web_extensions",
+    "clean_sensitivity_labels",
 })
 
 FIELDS: Tuple[str, ...] = tuple(
@@ -421,95 +435,129 @@ def _is_expected_f1_difference(
 
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+_W15_NS = "http://schemas.microsoft.com/office/word/2012/wordml"
+_DS_NS = "http://schemas.openxmlformats.org/officeDocument/2006/customXml"
 _SECTPR_REF_TAGS = (f"{{{_W_NS}}}headerReference", f"{{{_W_NS}}}footerReference")
+_DOC_ID_TAGS = (f"{{{_W14_NS}}}docId", f"{{{_W15_NS}}}docId")
+_PROTECTION_TAGS = (f"{{{_W_NS}}}documentProtection", f"{{{_W_NS}}}writeProtection")
+_DS_ITEM_ID = f"{{{_DS_NS}}}itemID"
+
+#: Byte markers that say a part *might* carry a P6-deepened surface, so the
+#: normalization below can never be applied to a part that carries none of
+#: them (which would let an unrelated difference through on a no-op).
+_P6_MARKERS = (
+    b"headerReference", b"footerReference", b"docId",
+    b"documentProtection", b"writeProtection", b"itemID",
+)
 
 
-def _compose_p6(
-    kw: Dict[str, bool], old_bytes: bytes, new_bytes: bytes, rel_ids: set,
-) -> Tuple[bytes, bytes]:
-    """Apply the P6 normalization to both sides when it can apply at all.
+def _p6_normalized(data: bytes, kw: Dict[str, bool], rel_ids: set):
+    """One part with every P6-deepened surface removed.
 
-    ``clean_headers_footers`` is independent of the allow-list fix and of
-    F1, so all three can land in the same part -- a charted, multi-section
-    document with an OLE embedding. Each exception composes the others'
-    normalizations rather than failing the one that happened to run
-    second. A no-op when the setting is off or nothing references a
-    removed relationship, so composing it can never *widen* another
-    exception.
+    A no-op on the new side (the deepening already did it); on the old
+    side it is exactly the deepening. Each removal is gated on the setting
+    that performs it, so a part is never normalized for a setting that was
+    off.
     """
-    if not kw.get("clean_headers_footers") or not rel_ids:
-        return old_bytes, new_bytes
-    if b"headerReference" not in old_bytes and b"footerReference" not in old_bytes:
-        return old_bytes, new_bytes
-    try:
-        return (
-            _without_dead_section_refs(old_bytes, rel_ids),
-            _without_dead_section_refs(new_bytes, rel_ids),
-        )
-    except Exception:
-        return old_bytes, new_bytes
-
-
-def _without_dead_section_refs(data: bytes, rel_ids: set):
-    """A part with every section header/footer reference to a *removed*
-    relationship dropped. A no-op on the new side; exactly the P6 fix on
-    the old one."""
     from marcut.docx_pkg.xml_utils import _safe_fromstring
 
     root = _safe_fromstring(data)
-    for tag in _SECTPR_REF_TAGS:
-        for element in list(root.iter(tag)):
-            if element.get(f"{{{_R_NS}}}id") in rel_ids:
+    if kw.get("clean_headers_footers") and rel_ids:
+        for tag in _SECTPR_REF_TAGS:
+            for element in list(root.iter(tag)):
+                if element.get(f"{{{_R_NS}}}id") in rel_ids:
+                    parent = element.getparent()
+                    if parent is not None:
+                        parent.remove(element)
+    if kw.get("clean_document_guid"):
+        for tag in _DOC_ID_TAGS:
+            for element in list(root.iter(tag)):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+        if _DS_ITEM_ID in root.attrib:
+            del root.attrib[_DS_ITEM_ID]
+    if kw.get("clean_doc_security"):
+        for tag in _PROTECTION_TAGS:
+            for element in list(root.iter(tag)):
                 parent = element.getparent()
                 if parent is not None:
                     parent.remove(element)
     return _canonical(root)
 
 
-def _is_expected_p6_header_ref_difference(
+def _compose_p6(
+    kw: Dict[str, bool], old_bytes: bytes, new_bytes: bytes, rel_ids: set,
+) -> Tuple[bytes, bytes]:
+    """Apply the P6 normalizations to both sides when they can apply at all.
+
+    The P6 deepenings are independent of the allow-list fix and of F1, so
+    all of them can land in the same part -- a charted, multi-section,
+    protected document with an OLE embedding. Each exception composes the
+    others' normalizations rather than failing the one that happened to
+    run second. A no-op when none of the settings is on and when the part
+    carries none of the surfaces, so composing it can never *widen*
+    another exception.
+    """
+    if not any(kw.get(name) for name in (
+        "clean_headers_footers", "clean_document_guid", "clean_doc_security",
+    )):
+        return old_bytes, new_bytes
+    if not any(marker in old_bytes for marker in _P6_MARKERS):
+        return old_bytes, new_bytes
+    try:
+        return (
+            _p6_normalized(old_bytes, kw, rel_ids),
+            _p6_normalized(new_bytes, kw, rel_ids),
+        )
+    except Exception:
+        return old_bytes, new_bytes
+
+
+def _is_expected_p6_difference(
     kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str],
     source_path: Path,
 ) -> bool:
-    """The fourth documented exception, P6 (plan item 10).
+    """The fourth documented exception, P6 (plan items 3 and 10).
 
-    ``clean_headers_footers`` deletes ``word/header*``/``word/footer*`` and
-    their relationships. The frozen copy stopped there, so every
-    ``w:headerReference``/``w:footerReference`` that named one stayed
-    behind with an ``r:id`` pointing at nothing -- the same dangling-
-    reference failure as F1, reported by ``opc/validate.py`` as
-    ``SECTPR_HEADER_REF_DANGLING``, and reachable under the default
-    settings and the ``maximum`` preset. The new code removes those
-    references in the stream pass, in every ``w:sectPr`` that carries one:
-    the body's trailing section properties, a paragraph-level
-    ``w:pPr/w:sectPr`` in a multi-section document, and the glossary
-    document's own sections.
+    Three deepenings of settings the frozen copy *does* implement, each
+    closing a surface that stayed behind:
 
-    Narrow on the same axes as F1: allowed only with
-    ``clean_headers_footers`` on; only in a part the fix rewrites; only
-    for relationship ids the rewrite genuinely removed, read off the input
-    and output ``.rels``; only when the old side actually carried such a
-    reference, so an unrelated difference cannot ride along on a no-op;
-    and only when both sides agree once both are normalized the same way,
-    so any difference *outside* those references is still a regression.
+    * ``clean_headers_footers`` deleted ``word/header*``/``word/footer*``
+      and their relationships and left every
+      ``w:headerReference``/``w:footerReference`` that named one pointing
+      at nothing -- the same dangling-reference failure as F1, reported by
+      ``opc/validate.py`` as ``SECTPR_HEADER_REF_DANGLING`` and reachable
+      under the default settings.
+    * ``clean_document_guid`` removed ``w14:docId`` only, leaving
+      ``w15:docId`` (the same identifier in the 2012 namespace, which Word
+      writes alongside it) and the ``ds:itemID`` GUID on a custom-XML data
+      store.
+    * ``clean_doc_security`` cleaned the ``DocSecurity`` *flag* in
+      ``docProps/app.xml`` and left ``w:documentProtection``'s password
+      hash and salt in ``word/settings.xml`` (R3).
+
+    Narrow on the same axes as F1: only with the governing setting on,
+    only in a part that actually carries the surface, only for
+    relationship ids the rewrite genuinely removed, and only when both
+    sides agree once both are normalized the same way -- so any difference
+    *outside* those surfaces is still a regression. The old side is also
+    required to actually change under the normalization, so an unrelated
+    difference cannot slip through on a no-op.
     """
-    if not kw.get("clean_headers_footers"):
-        return False
     with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
         for name in differing:
             if not name.endswith(".xml") or name.endswith(".rels"):
                 return False
             old_bytes = zold.read(name)
-            if b"headerReference" not in old_bytes and b"footerReference" not in old_bytes:
+            if not any(marker in old_bytes for marker in _P6_MARKERS):
                 return False
             rel_ids = _removed_rel_ids(source_path, new_path, name)
-            if not rel_ids:
-                return False
-            try:
-                if _without_dead_section_refs(old_bytes, rel_ids) != (
-                    _without_dead_section_refs(znew.read(name), rel_ids)
-                ):
-                    return False
-            except Exception:
+            normalized_old, normalized_new = _compose_p6(
+                kw, old_bytes, znew.read(name), rel_ids
+            )
+            if normalized_old == old_bytes or normalized_old != normalized_new:
                 return False
     return True
 
@@ -988,7 +1036,7 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
         if rest:
             explained = [
                 n for n in rest
-                if _is_expected_p6_header_ref_difference(kw, a, b, [n], src)
+                if _is_expected_p6_difference(kw, a, b, [n], src)
             ]
             rest = [n for n in rest if n not in explained]
         if _media_differences_explained(kw, media, a, b) and (

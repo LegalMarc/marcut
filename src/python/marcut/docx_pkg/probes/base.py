@@ -191,6 +191,13 @@ class RemovalPlan:
     """
 
     removed_parts: set = field(default_factory=set)
+    #: Parts a probe insists on keeping even though another rule would
+    #: remove them. Subtracted from ``removed_parts`` once every probe's
+    #: plan has been merged, so the decision does not depend on probe
+    #: order. Used by ``clean_custom_properties``' sensitivity-label
+    #: retention (R4): the setting deletes ``docProps/custom.xml``, which
+    #: would take the document's own classification with it.
+    retained_parts: set = field(default_factory=set)
     orphaned_parts: set = field(default_factory=set)
     #: Media parts a recognized-format parser refused, which
     #: ``replace_unparseable_media`` drops rather than ship unscrubbed.
@@ -234,6 +241,20 @@ class RemovalPlan:
     #: which makes the bookmark pass conservative (``_Toc*`` is kept) rather
     #: than deleting a bookmark something may still reference.
     bookmark_scan_complete: bool = True
+    #: Style ids any surviving story part still references
+    #: (``w:pStyle``/``w:rStyle``/``w:tblStyle``), resolved once in the plan
+    #: phase because the stream phase sees one entry at a time and a style
+    #: defined in ``word/styles.xml`` is routinely used only from a header
+    #: (P6, ``clean_style_fingerprint``).
+    referenced_style_ids: set = field(default_factory=set)
+    #: Font names any surviving part still references (``w:rFonts`` and the
+    #: theme's ``a:latin``/``a:ea``/``a:cs``), same reasoning
+    #: (``clean_font_fingerprint``).
+    referenced_font_names: set = field(default_factory=set)
+    #: False when a part was too large to scan for those references, which
+    #: makes both pruning passes conservative: nothing is removed rather
+    #: than something still in use.
+    reference_scan_complete: bool = True
     style_id_map: Dict[str, str] = field(default_factory=dict)
     style_name_map: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)

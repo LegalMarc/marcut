@@ -1,6 +1,6 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3, P4 and P5 implemented; the P4 review
+Status: **Phases P1, S1, P2, P3, P4, P5 and P6 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1) and the P5 review closure
 (F1-F15) are closed**. The P5 fix pass
 found one bug that predates this whole branch and shipped:
@@ -827,6 +827,128 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
 - **`tests/scripts/run_metadata_matrix.py::validate_docx` now delegates**
   to `validate_package` rather than being replaced by it, so the harness's
   CSV column keeps its string-per-issue shape.
+
+## Deviations from the plan (P6)
+
+P6 landed the ten package-part settings
+(`clean_dublin_core_extended`, `clean_sensitivity_labels`,
+`clean_editor_state`, `clean_style_fingerprint`,
+`clean_font_fingerprint`, `clean_theme_identity`, `clean_numbering_ids`,
+`clean_people_identities`, `clean_chart_caches`, `clean_web_extensions`),
+six deepenings of pre-existing settings, and three package defects that
+were reachable under the shipped defaults. The probes live in
+`probes/styles_fonts_theme.py`, `probes/numbering.py`,
+`probes/comments.py`, `probes/charts_diagrams.py`,
+`probes/webextensions.py` and in additions to `probes/docprops.py`,
+`probes/settings_part.py` and `probes/container.py`.
+
+**Three defects fixed, each reachable with a default preset.**
+
+1. `clean_headers_footers` removed `word/header*`/`word/footer*` and their
+   relationships and left every `w:headerReference`/`w:footerReference`
+   that named one pointing at nothing. The object-graph hardener removed
+   them from the main document only, so a path that skips it -- a bare
+   `rewrite_docx_zip()` -- and the glossary document's own sections kept
+   theirs. That is a dangling `r:id`, which `validate_package` fails an
+   output on (`SECTPR_HEADER_REF_DANGLING`), so the scrub could produce a
+   package its own gate rejects. `container.HeadersFootersProbe` now owns
+   the surface in both directions, resolving the relationship ids in the
+   plan phase from the `.rels` parts alone.
+2. `clean_microsoft_extension_xml` -- on by default and in `maximum` --
+   classified the chartex namespace as a Microsoft *extension* and reduced
+   `word/charts/chartEx*.xml`, the whole body of a modern chart, to an
+   empty `cx:chartSpace`. `MS_CONTENT_PREFIXES` in `opc/namespaces.py`
+   now classifies chartex and the chart-style vocabularies as content.
+   `urn:schemas-microsoft-com:mac:vml` moved the other way, alongside the
+   other Mac namespaces as an extension, so the two scrubbing settings
+   stop disagreeing about one machine's markup.
+3. `clean_chart_labels` rewrote the text of every element whose local name
+   was `v` or `t` anywhere in a chart part (the plan's F14). In a chart
+   part `c:v` is also each cached *number* in `c:numCache`, so the shipped
+   default replaced a chart's own data with `[REDACTED]`. The decision now
+   lives in `probes/charts_diagrams.is_label_text`, which distinguishes a
+   string cache from a numeric one.
+
+**Deviations.**
+
+- *`STYLE_REF_DANGLING` was a validator false positive, not a scrub bug.*
+  The plan asked which setting drops the `FootnoteReference` style on
+  `sample-files/MSA Proposal 2MB.docx` under `balanced`. None does: the
+  input references a built-in style its `styles.xml` never defines, which
+  Word resolves from its own table and opens without complaint, and
+  `validate_package` reported it on the *input* before any scrub ran. The
+  fix is in the validator -- `_style_ids` now also counts the latent
+  styles `w:lsdException` declares by name, and `_check_style_refs` skips
+  the ECMA-376 built-in ids (`BUILT_IN_STYLE_IDS`).
+- *`word/people.xml` has two writers, deliberately.* The plan asked for
+  one owner. `comments.PeopleIdentitiesProbe` owns the observation and the
+  part-level decision (remove outright, or keep with the presence
+  information stripped); `revisions.anonymize_revision_authors` also
+  rewrites a `w15:person` it finds, which is the P2 F2 fix and must keep
+  working when `clean_people_identities` is off. The two are idempotent
+  with respect to each other and `comments` is registered first, so
+  whichever runs makes the change and records it once. No surface is
+  reported twice: `revisions`' inspect only reports `w:`-namespace
+  authorship attributes, which `people.xml` does not carry.
+- *`clean_sensitivity_labels` stays off at `maximum`.* The plan's preset
+  table says F/F; `maximum` is not an exception to it. Removing a
+  Microsoft Information Protection label strips the document's own
+  classification, which downstream DLP may be enforcing, so it is a
+  policy decision an operator makes rather than a privacy default (R4).
+  `tests/test_package_part_probes.py::TestPresets::test_maximum_keeps_the_sensitivity_label`
+  pins that.
+- *`RemovalPlan.retained_parts`.* The R4 retention needed to withdraw a
+  part removal another rule had already planned, which the plan did not
+  anticipate. A probe adds to `retained_parts`, and `rewrite_docx_zip`
+  subtracts that from `removed_parts` once every plan has merged -- so
+  the decision does not depend on probe registration order.
+- *Style renaming reads the planned id map.* `_rename_custom_styles`
+  derived each new id from a running index over the styles it found.
+  `clean_style_fingerprint` removes unreferenced custom styles from the
+  same part first, so the index no longer agreed with the map the plan
+  phase had already used to rewrite every *other* part's references --
+  which produced a real `STYLE_REF_DANGLING` on two sample documents
+  under `maximum`. It now reads `plan.style_id_map`, the map that was
+  populated once.
+- *Prefix-independent element lookups.* Four places resolved an
+  ElementPath against `root.nsmap` (`".//w:style"`), which raises
+  `SyntaxError: prefix 'w' not found in prefix map` on a part that binds
+  WordprocessingML to any other prefix. They use Clark notation now.
+- *Glossary coverage is by part-name matching, not a separate pass.* The
+  plan proposed making the probes "iterate the glossary parts as story
+  parts". In practice each probe that has a glossary counterpart
+  (`settings`, `numbering`, `webSettings`) matches
+  `word/glossary/<name>.xml` alongside `word/<name>.xml`, which is
+  smaller and keeps each probe's part predicate readable.
+- *Not done in P6:* the glossary's own `w:docPartPr` guid/description
+  scrub. The fixture carries the surface
+  (`fixtures.V2_P6_VALUES["doc_part_guid"]`) and `container.glossary`
+  removes the whole glossary when `clean_glossary` is on, which is the
+  default and `maximum`; scrubbing a *retained* glossary's building-block
+  metadata is the remaining slice. Likewise `clean_glossary` /
+  `clean_vba_macros` / `clean_digital_signatures` still remove their
+  *relationship* through the object graph and their *part* through
+  `clean_orphaned_parts` rather than directly (the plan's F4); the
+  plan-phase removal they need is the same shape as
+  `webextensions.WebExtensionsProbe.plan`.
+
+**Open question.** `w:commentReference` is removed on the object graph,
+not in the stream pass, so a raw `rewrite_docx_zip()` that removes the
+comments parts leaves the references behind
+(`COMMENT_REF_DANGLING`). The shipped pipeline runs the object-graph pass
+first, so no released output is affected and the sample corpus produces no
+new issue of that code -- but it is the same gap
+`clean_headers_footers` had, and it should move for the same reason.
+
+**Differential gate.** The ten new settings are pinned off in
+`POST_P1_SETTINGS`, like the P5 ones: the frozen pre-P1 copy predates them
+and will never implement them. The three deepenings of settings the frozen
+copy *does* implement (`clean_headers_footers`, `clean_document_guid`,
+`clean_doc_security`) are not pinned -- they keep their pre-P1 coverage --
+and are handled by one narrowly-scoped, composable exception,
+`_is_expected_p6_difference`, which requires the governing setting to be
+on, the part to actually carry the surface, the old side to actually
+change under the normalization, and both sides to agree once normalized.
 
 ## Deviations from the plan (P5)
 

@@ -165,6 +165,26 @@ the HTML report is still the shareable artifact), export the raw inventory JSON,
 and burn the report. Burning permanently erases the report files and removes the
 document's entry from the explorer.
 
+#### Sensitivity labels are kept unless you ask
+
+If a document carries a Microsoft Information Protection label
+("Confidential", "Highly Confidential \\ Legal"), Marcut **keeps it** --
+under every preset, including Maximum. The label names the Microsoft 365
+tenant it was applied in, the moment it was applied and the labelling
+action, so the explorer reports it as an identity that survived the
+scrub and the run warns `SENSITIVITY_LABEL_RETAINED`. It is kept anyway
+because removing it strips the document's own classification, and your
+mail gateway, DLP rules and rights management may be enforcing that
+classification: an unlabelled copy can travel where the labelled
+original could not.
+
+To remove it, turn on **Clean sensitivity labels** in the metadata
+settings (or pass `--clean-sensitivity-labels` on the command line).
+That removes the `docMetadata/LabelInfo.xml` part and the `MSIP_Label_*`
+properties. While the option is off, a scrub that removes custom
+properties keeps the label properties behind rather than taking the
+classification with them.
+
 #### Insight views
 
 Six sections read the same inventory from a particular angle, and an Overview

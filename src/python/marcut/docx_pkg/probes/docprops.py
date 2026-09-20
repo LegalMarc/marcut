@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any, Callable, List, Optional, Tuple
 
 from .base import (
+    Action,
     Category,
     FunctionProbe,
     InspectContext,
@@ -253,4 +254,217 @@ def build_probes() -> List[FunctionProbe]:
         ),
         _custom_properties_inspect,
     ))
+    probes.extend(build_p6_probes())
     return probes
+
+
+# =========================================================================
+# P6: extended Dublin Core, and typed custom-property recognition
+# =========================================================================
+
+#: The ``docProps/core.xml`` elements beyond the fifteen the object-graph
+#: pass already handles. Word writes almost none of them, so a value in one
+#: is the fingerprint of the document-management system that did -- and
+#: those systems put the owning firm, the record class and the retention
+#: dates here. ``(ElementPath, category)``.
+EXTENDED_CORE_PROPERTIES: Tuple[Tuple[str, Category], ...] = (
+    ("dc:rights", Category.ORGANIZATION),
+    ("dc:publisher", Category.ORGANIZATION),
+    ("dc:type", Category.CONTENT_LEAKAGE),
+    ("dc:format", Category.SOFTWARE_DEVICE),
+    ("dc:source", Category.LOCATIONS_PATHS),
+    ("dc:relation", Category.LOCATIONS_PATHS),
+    ("dc:coverage", Category.CONTENT_LEAKAGE),
+    ("dcterms:issued", Category.TIMESTAMPS),
+    ("dcterms:available", Category.TIMESTAMPS),
+    ("dcterms:valid", Category.TIMESTAMPS),
+    ("cp:contentType", Category.CONTENT_LEAKAGE),
+)
+
+#: Custom-property name prefixes that identify a *typed* property family
+#: rather than something the author typed: ``(prefix, kind, category)``.
+#: Matched case-insensitively on the property name.
+TYPED_CUSTOM_PROPERTY_PREFIXES: Tuple[Tuple[str, str, Category], ...] = (
+    ("msip_label_", "sensitivity_label", Category.IDENTITY),
+    ("_dlc_docid", "sharepoint_document_id", Category.CORRELATION_IDS),
+    ("contenttypeid", "sharepoint_content_type", Category.CORRELATION_IDS),
+    ("linktarget", "linked_location", Category.LOCATIONS_PATHS),
+    ("_activity", "sharepoint_activity", Category.CORRELATION_IDS),
+)
+
+#: ``MSIP_Label_<guid>_SiteId`` is the Azure AD tenant; ``SetDate`` is when
+#: the label was applied. Suffix -> what it means, for the observation.
+MSIP_SUFFIX_MEANING = {
+    "siteid": ("tenant", Category.IDENTITY),
+    "setdate": ("labelled", Category.TIMESTAMPS),
+    "name": ("label", Category.CONTENT_LEAKAGE),
+    "actionid": ("labelling action", Category.CORRELATION_IDS),
+    "enabled": ("label enabled", Category.CONTAINER),
+    "method": ("label method", Category.CONTAINER),
+    "contentbits": ("label markings", Category.CONTAINER),
+}
+
+
+def is_sensitivity_label_property(name: str) -> bool:
+    """Is this custom property part of a Microsoft Information Protection label?"""
+    return (name or "").lower().startswith("msip_label_")
+
+
+def classify_custom_property(name: str) -> Optional[Tuple[str, Category]]:
+    """``(kind, category)`` for a recognized typed custom property, else ``None``."""
+    lowered = (name or "").lower()
+    for prefix, kind, category in TYPED_CUSTOM_PROPERTY_PREFIXES:
+        if lowered.startswith(prefix):
+            if kind == "sensitivity_label":
+                suffix = lowered.rpartition("_")[2]
+                meaning, msip_category = MSIP_SUFFIX_MEANING.get(
+                    suffix, ("label", Category.CONTENT_LEAKAGE)
+                )
+                return f"sensitivity_label ({meaning})", msip_category
+            return kind, category
+    return None
+
+
+def _extended_core_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    root = part_xml(pkg, CORE_PART)
+    if root is None:
+        return []
+    findings: List[ProbeFinding] = []
+    for path, category in EXTENDED_CORE_PROPERTIES:
+        for element in root.findall(path, namespaces=NS):
+            value = (element.text or "").strip()
+            if not value:
+                continue
+            finding = ProbeFinding(
+                part=CORE_PART,
+                locator_kind=LocatorKind.XPATH,
+                locator_value=path,
+                before=ctx.bounded(value),
+                count=1,
+                category=category,
+                evidence=[path],
+            )
+            if category is Category.ORGANIZATION:
+                finding.identity_values = [("org", value)]
+            elif category is Category.LOCATIONS_PATHS:
+                finding.location_values = [value]
+            elif category is Category.TIMESTAMPS:
+                finding.timeline_values = [(path.split(":")[-1], value)]
+            findings.append(finding)
+    return findings
+
+
+def _typed_custom_properties_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    """Report-only: which custom properties are a *recognized* system's."""
+    root = part_xml(pkg, CUSTOM_PART)
+    if root is None:
+        return []
+    findings: List[ProbeFinding] = []
+    for element in root:
+        name = element.get("name") or ""
+        classified = classify_custom_property(name)
+        if classified is None:
+            continue
+        kind, category = classified
+        value = " ".join(
+            (child.text or "").strip() for child in element.iter() if (child.text or "")
+        ).strip()
+        finding = ProbeFinding(
+            part=CUSTOM_PART,
+            locator_kind=LocatorKind.XPATH,
+            locator_value=f"op:property[@name='{name}']",
+            before=ctx.bounded(f"{name}={value}" if value else name),
+            count=1,
+            category=category,
+            evidence=[kind],
+        )
+        if category is Category.IDENTITY and value:
+            finding.identity_values = [("tenant", value)]
+        elif category is Category.TIMESTAMPS and value:
+            finding.timeline_values = [("sensitivity_label", value)]
+        elif category is Category.LOCATIONS_PATHS and value:
+            finding.location_values = [value]
+        findings.append(finding)
+    return findings
+
+
+class ExtendedDublinCoreProbe:
+    """``clean_dublin_core_extended``: the core properties Word never writes."""
+
+    id = "docprops.core.dublin_core_extended"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="docProps/core.xml dc:rights/publisher/type/source/relation and dcterms dates",
+        category=Category.ORGANIZATION,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_dublin_core_extended",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Extended Dublin Core",
+        parts=(CORE_PART,),
+        explanation=(
+            "A value in one of these is the fingerprint of the document-management "
+            "system that wrote it, along with the firm and record class it recorded."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _extended_core_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_dublin_core_extended or editor.name != CORE_PART:
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed: List[str] = []
+        for path, _category in EXTENDED_CORE_PROPERTIES:
+            for element in root.findall(path, namespaces=NS):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed.append(path)
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=", ".join(sorted(set(removed))),
+            locator_value="docProps/core.xml extended properties",
+        )
+        return True
+
+
+class TypedCustomPropertiesProbe:
+    """Report-only: recognize the typed custom-property families.
+
+    ``clean_custom_properties`` removes the whole part; this probe exists
+    so the report can say *what* was in it -- an MSIP sensitivity label,
+    a SharePoint document id, a content type -- rather than "27 custom
+    properties". It names ``clean_custom_properties`` as its setting so
+    the registry's parity check pairs it with the scrub that acts on the
+    surface, and has no ``apply`` of its own.
+    """
+
+    id = "docprops.custom.typed"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="docProps/custom.xml recognized typed property families",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_custom_properties",),
+        scope=Scope.REPORT_ONLY,
+        glossary_key="Custom Properties & Custom XML",
+        parts=(CUSTOM_PART,),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _typed_custom_properties_inspect(pkg, ctx)
+
+
+def build_p6_probes() -> List[Any]:
+    return [ExtendedDublinCoreProbe(), TypedCustomPropertiesProbe()]

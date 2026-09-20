@@ -28,7 +28,21 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from ..settings import MetadataCleaningSettings
 from ..zip_postprocess import LegacyZipProbe
-from . import container, docprops, embeddings, media, revisions, settings_part, story, styles
+from . import (
+    charts_diagrams,
+    comments,
+    container,
+    docprops,
+    embeddings,
+    media,
+    numbering,
+    revisions,
+    settings_part,
+    story,
+    styles,
+    styles_fonts_theme,
+    webextensions,
+)
 from .base import Probe, ProbeSpec, Scope
 
 __all__ = [
@@ -163,7 +177,12 @@ class ProbeRegistry:
 def _build_registry() -> ProbeRegistry:
     registry = ProbeRegistry()
     for module in (
-        docprops, settings_part, story, container, styles, media, embeddings, revisions,
+        docprops, settings_part, story, container, styles, media, embeddings,
+        # ``comments`` before ``revisions``: both can rewrite
+        # ``word/people.xml`` and the two are idempotent, so whichever runs
+        # first records the change and the other records nothing (P6).
+        comments, revisions,
+        styles_fonts_theme, numbering, charts_diagrams, webextensions,
     ):
         for probe in module.build_probes():
             registry.register(probe)
