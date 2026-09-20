@@ -4901,7 +4901,8 @@ final class MarcutAppTests: XCTestCase {
         forensicFindings: [[String: Any]] = [],
         softwareFingerprint: [String: Any] = [:],
         package: [String: Any]? = nil,
-        diff: [String: Any]? = nil
+        diff: [String: Any]? = nil,
+        sessions: [String: Any]? = nil
     ) throws -> MetadataInventory {
         var body: [String: Any] = [
             "inventory_version": 2,
@@ -4920,6 +4921,9 @@ final class MarcutAppTests: XCTestCase {
         }
         if let diff {
             body["diff"] = diff
+        }
+        if let sessions {
+            body["sessions"] = sessions
         }
 
         let data = try JSONSerialization.data(withJSONObject: body)
@@ -5707,13 +5711,12 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.count(for: .contentLeakage), inventory.contentLeakage.count)
         XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
 
-        for section in ExplorerSection.allCases where section != .sessions {
-            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S4 or earlier")
+        // S5 landed Editing Sessions, the last placeholder section, so every
+        // sidebar destination now renders its real view.
+        for section in ExplorerSection.allCases {
+            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S5 or earlier")
             XCTAssertNil(section.plannedPhase)
         }
-        XCTAssertFalse(ExplorerSection.sessions.isImplemented)
-        XCTAssertEqual(ExplorerSection.sessions.plannedPhase, "S5")
-
     }
 
     /// `reveal(identityID:)` lands on Identities with that identity selected, and
@@ -5812,6 +5815,461 @@ final class MarcutAppTests: XCTestCase {
 
         viewModel.criteria.query = ""
         XCTAssertEqual(viewModel.filteredTimelinePoints.count, 2)
+    }
+
+    // MARK: - Metadata Explorer: S5 Editing Sessions
+
+    private func sessionJSON(
+        index: Int,
+        rsid: String,
+        isRoot: Bool = false,
+        listedInSettings: Bool = true,
+        charCount: Int = 0,
+        deletedCharCount: Int = 0,
+        paragraphCount: Int = 0,
+        runCount: Int = 0,
+        rprChangeCount: Int = 0,
+        changeRefs: [String] = [],
+        authors: [String] = [],
+        dateHint: String? = nil
+    ) -> [String: Any] {
+        var json: [String: Any] = [
+            "index": index, "rsid": rsid, "is_root": isRoot, "listed_in_settings": listedInSettings,
+            "char_count": charCount, "deleted_char_count": deletedCharCount,
+            "paragraph_count": paragraphCount, "run_count": runCount,
+            "rpr_change_count": rprChangeCount, "paragraph_refs": [],
+            "change_refs": changeRefs, "authors": authors,
+        ]
+        if let dateHint { json["date_hint"] = dateHint }
+        return json
+    }
+
+    private func decodeSessionMap(_ json: [String: Any]) throws -> InventorySessionMap {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventorySessionMap.self, from: data)
+    }
+
+    /// The RLE is positional: `[[session_or_-1, run_length], ...]` laid end to end
+    /// from paragraph 0. `-1` is its own state (no rsid on that paragraph), never
+    /// folded into a neighbouring session.
+    func testSessionRLEDecodesIncludingUnattributedAndEmpty() throws {
+        let map = try decodeSessionMap([
+            "ordering": "document_order",
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 3], [-1, 2], [1, 1]],
+        ])
+        let model = SessionMapModel.build(map)
+
+        XCTAssertEqual(model.paragraphCount, 6)
+        XCTAssertEqual(model.runs.map(\.firstParagraph), [0, 3, 5])
+        XCTAssertEqual(model.runs.map(\.length), [3, 2, 1])
+        XCTAssertEqual(model.runs.map(\.sessionIndex), [0, nil, 1])
+        XCTAssertEqual(model.sessionIndex(atParagraph: 0), 0)
+        XCTAssertEqual(model.sessionIndex(atParagraph: 2), 0)
+        XCTAssertNil(model.sessionIndex(atParagraph: 3), "-1 is unattributed, not session 0")
+        XCTAssertNil(model.sessionIndex(atParagraph: 4))
+        XCTAssertEqual(model.sessionIndex(atParagraph: 5), 1)
+        XCTAssertNil(model.run(atParagraph: 6), "past the end is not a paragraph")
+        XCTAssertNil(model.run(atParagraph: -1))
+        XCTAssertEqual(model.orderingLabel, "document order")
+
+        // An empty map, a nil map, and malformed entries.
+        XCTAssertTrue(SessionMapModel.build(nil).isEmpty)
+        let empty = try decodeSessionMap(["sessions": [], "paragraph_sessions_rle": []])
+        XCTAssertTrue(SessionMapModel.build(empty).isEmpty)
+        XCTAssertEqual(SessionMapModel.build(empty).orderingLabel, "settings order (heuristic)")
+
+        let malformed = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            // A short entry and a zero-length run are skipped rather than shifting
+            // every paragraph after them.
+            "paragraph_sessions_rle": [[0, 2], [1], [0, 0], [-1, 1]],
+        ])
+        let repaired = SessionMapModel.build(malformed)
+        XCTAssertEqual(repaired.paragraphCount, 3)
+        XCTAssertEqual(repaired.runs.map(\.sessionIndex), [0, nil])
+    }
+
+    /// Below a couple of points per run the strip is a grey smear of hairlines and
+    /// thousands of fills per frame. Narrow runs merge into blocks, each taking the
+    /// session that owns the most paragraphs in it.
+    func testSessionRunsMergeWhenNarrowerThanAPixel() throws {
+        let runs = (0 ..< 100).map { index in
+            SessionMapModel.Run(firstParagraph: index, length: 1, sessionIndex: index % 2)
+        }
+
+        // Wide enough to draw every run: nothing is merged.
+        let wide = SessionMapModel.merge(runs, paragraphCount: 100, width: 800, minimumRunWidth: 2)
+        XCTAssertEqual(wide.count, 100)
+
+        // 100 paragraphs in 100 points at a 4-point minimum: blocks of 4.
+        let narrow = SessionMapModel.merge(runs, paragraphCount: 100, width: 100, minimumRunWidth: 4)
+        XCTAssertEqual(narrow.count, 25)
+        XCTAssertEqual(narrow.map(\.length).reduce(0, +), 100, "every paragraph is still covered")
+        XCTAssertEqual(narrow.first?.firstParagraph, 0)
+        XCTAssertEqual(narrow.last?.lastParagraph, 99)
+        for (previous, next) in zip(narrow, narrow.dropFirst()) {
+            XCTAssertEqual(next.firstParagraph, previous.lastParagraph + 1, "no gaps, no overlaps")
+        }
+        XCTAssertEqual(
+            narrow.map(\.sessionIndex), Array(repeating: 0, count: 25),
+            "a tie between two sessions goes to the lower index, so the result never depends on hashing"
+        )
+
+        // The majority owner wins a block, and an unattributed majority wins too --
+        // hiding it would be the one merge that changes what the strip claims.
+        let mixed = [
+            SessionMapModel.Run(firstParagraph: 0, length: 1, sessionIndex: 3),
+            SessionMapModel.Run(firstParagraph: 1, length: 3, sessionIndex: nil),
+        ]
+        let mergedMixed = SessionMapModel.merge(mixed, paragraphCount: 4, width: 8, minimumRunWidth: 8)
+        XCTAssertEqual(mergedMixed.count, 1)
+        XCTAssertNil(mergedMixed.first?.sessionIndex)
+
+        // Degenerate inputs never produce something undrawable.
+        XCTAssertTrue(SessionMapModel.merge(runs, paragraphCount: 100, width: 0, minimumRunWidth: 2).isEmpty)
+        XCTAssertTrue(SessionMapModel.merge([], paragraphCount: 0, width: 100, minimumRunWidth: 2).isEmpty)
+    }
+
+    /// `paragraph_parts` is `[part, first_index, count]` with mixed types, so it is
+    /// decoded defensively: an entry that is not that shape is dropped rather than
+    /// mislabelling a stretch of the strip.
+    func testSessionPartBoundaryMapping() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 10]],
+            "paragraph_parts": [
+                ["word/footnotes.xml", 8, 2],
+                ["word/document.xml", 0, 8],
+                ["", 0, 1],
+                ["word/broken.xml", "not-an-index", 2],
+                ["word/broken2.xml", 3],
+            ],
+        ])
+        let model = SessionMapModel.build(map)
+
+        XCTAssertEqual(
+            model.boundaries.map(\.part), ["word/document.xml", "word/footnotes.xml"],
+            "boundaries are sorted by first paragraph, and malformed entries are dropped"
+        )
+        XCTAssertEqual(model.boundaries.map(\.shortLabel), ["document.xml", "footnotes.xml"])
+        XCTAssertEqual(model.part(atParagraph: 0), "word/document.xml")
+        XCTAssertEqual(model.part(atParagraph: 7), "word/document.xml")
+        XCTAssertEqual(model.part(atParagraph: 8), "word/footnotes.xml")
+        XCTAssertEqual(model.part(atParagraph: 9), "word/footnotes.xml")
+        XCTAssertNil(model.part(atParagraph: 10), "nothing claims a paragraph past the last part")
+    }
+
+    /// The same session is the same colour in the strip, the bar chart and the
+    /// table, in every window, on every launch.
+    func testSessionPaletteIsDeterministicAndCycles() {
+        for index in 0 ..< 40 {
+            XCTAssertEqual(
+                SessionMapModel.style(forSession: index), SessionMapModel.style(forSession: index),
+                "the palette is a function of the index and nothing else"
+            )
+        }
+        XCTAssertNotEqual(
+            SessionMapModel.style(forSession: 0).hue, SessionMapModel.style(forSession: 1).hue
+        )
+        // Past twelve the hue repeats and the lightness changes, so session 0 and
+        // session 12 are distinguishable rather than identical.
+        XCTAssertEqual(
+            SessionMapModel.style(forSession: 0).hue,
+            SessionMapModel.style(forSession: SessionMapModel.paletteSize).hue
+        )
+        XCTAssertNotEqual(
+            SessionMapModel.style(forSession: 0).brightness,
+            SessionMapModel.style(forSession: SessionMapModel.paletteSize).brightness
+        )
+        // A negative index can only come from a mis-shaped report; it is grey, not a
+        // crash and not a colour that reads as a real session.
+        XCTAssertEqual(SessionMapModel.style(forSession: -1).saturation, 0)
+    }
+
+    /// The hover maps a point in the strip to a paragraph, including at both edges:
+    /// `x == width` is where the cursor sits leaving the strip to the right, and
+    /// reporting "no paragraph" there makes the popover flicker off the last column.
+    func testSessionStripHoverMapsXToParagraphAtTheEdges() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 4]],
+        ])
+        let model = SessionMapModel.build(map)
+        let width: CGFloat = 400
+
+        XCTAssertEqual(model.paragraphIndex(atX: 0, width: width), 0, "the left edge is the first paragraph")
+        XCTAssertEqual(model.paragraphIndex(atX: 99, width: width), 0)
+        XCTAssertEqual(model.paragraphIndex(atX: 100, width: width), 1)
+        XCTAssertEqual(model.paragraphIndex(atX: 399, width: width), 3)
+        XCTAssertEqual(model.paragraphIndex(atX: 400, width: width), 3, "the right edge is the last one")
+        XCTAssertNil(model.paragraphIndex(atX: -1, width: width))
+        XCTAssertNil(model.paragraphIndex(atX: 401, width: width))
+        XCTAssertNil(model.paragraphIndex(atX: 10, width: 0))
+        XCTAssertNil(SessionMapModel.Model.empty.paragraphIndex(atX: 10, width: width))
+
+        let range = try XCTUnwrap(model.xRange(forParagraph: 2, width: width))
+        XCTAssertEqual(range.lowerBound, 200)
+        XCTAssertEqual(range.upperBound, 300)
+        XCTAssertNil(model.xRange(forParagraph: 4, width: width))
+    }
+
+    /// Selecting a session dims the others rather than hiding them: the strip is a
+    /// map of the whole document, and blanking the rest would make one session look
+    /// like the only thing in it.
+    func testSessionSelectionDimsTheOthers() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", charCount: 10),
+                sessionJSON(index: 1, rsid: "00B2", charCount: 20),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertNil(viewModel.selectedSessionIndex)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 0), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: nil), 1)
+
+        viewModel.toggleSession(1)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 0), 0.3)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: nil), 0.3)
+
+        viewModel.toggleSession(1)
+        XCTAssertNil(viewModel.selectedSessionIndex, "selecting the same session again clears it")
+
+        // A fresh body resets the selection with everything else.
+        viewModel.toggleSession(0)
+        viewModel.pinnedParagraphIndex = 1
+        viewModel.apply(inventory)
+        XCTAssertNil(viewModel.selectedSessionIndex)
+        XCTAssertNil(viewModel.pinnedParagraphIndex)
+    }
+
+    /// The headline numbers: which session wrote most of the document, and how many
+    /// sessions carry tracked changes.
+    func testSessionLargestShareAndTrackedChangeCounts() throws {
+        let map = try decodeSessionMap([
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", charCount: 900, paragraphCount: 2),
+                sessionJSON(index: 1, rsid: "00B2", charCount: 100, paragraphCount: 8,
+                            changeRefs: ["chg_1", "chg_2"]),
+                sessionJSON(index: 2, rsid: "00C3", charCount: 0, paragraphCount: 1,
+                            changeRefs: ["chg_3"]),
+            ],
+            "paragraph_sessions_rle": [[0, 2], [1, 8], [2, 1]],
+        ])
+        let model = SessionMapModel.build(map)
+
+        let largest = try XCTUnwrap(model.largestSession)
+        XCTAssertEqual(largest.session.index, 0)
+        XCTAssertEqual(largest.share, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(
+            largest.basis, .characters,
+            "share is measured in characters: a session that touched one character in each of forty "
+                + "paragraphs did not write the document"
+        )
+        XCTAssertEqual(model.sessionsWithTrackedChanges.map(\.index), [1, 2])
+
+        // With no character counts at all (a map built from rsids alone), the share
+        // falls back to paragraph coverage rather than disappearing.
+        let noChars = try decodeSessionMap([
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", paragraphCount: 1),
+                sessionJSON(index: 1, rsid: "00B2", paragraphCount: 3),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 3]],
+        ])
+        let fallback = try XCTUnwrap(SessionMapModel.build(noChars).largestSession)
+        XCTAssertEqual(fallback.session.index, 1)
+        XCTAssertEqual(fallback.share, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(fallback.basis, .paragraphs)
+
+        XCTAssertNil(SessionMapModel.Model.empty.largestSession)
+    }
+
+    /// `sessions: null` (the Python side's P7 has not landed) is a different thing
+    /// from a document with no rsids, and the section says so differently.
+    func testSessionsSectionEmptyStateWhenTheMapIsAbsent() throws {
+        let withoutMap = try makeInventoryJSON()
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(withoutMap)
+        XCTAssertFalse(viewModel.hasSessionMap)
+        XCTAssertTrue(viewModel.sessionModel.isEmpty)
+        XCTAssertEqual(viewModel.count(for: .sessions), 0)
+
+        let withEmptyMap = try makeInventoryJSON(sessions: [
+            "sessions": [], "paragraph_sessions_rle": [],
+        ])
+        viewModel.apply(withEmptyMap)
+        XCTAssertTrue(viewModel.hasSessionMap, "a map that found nothing is still a map")
+        XCTAssertTrue(viewModel.sessionModel.isEmpty)
+
+        let withSessions = try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 1]],
+            "truncated": true,
+            "unlisted_rsids": ["00FF"],
+            "rsid_root": "00A1",
+        ])
+        viewModel.apply(withSessions)
+        XCTAssertTrue(viewModel.hasSessionMap)
+        XCTAssertFalse(viewModel.sessionModel.isEmpty)
+        XCTAssertTrue(viewModel.sessionModel.truncated)
+        XCTAssertEqual(viewModel.sessionModel.unlistedRsids, ["00FF"])
+        XCTAssertEqual(viewModel.sessionModel.rsidRoot, "00A1")
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+    }
+
+    /// The search box filters the session table by rsid and author, and the badge
+    /// follows what the table shows -- the F7 rule every other section obeys.
+    func testSessionSearchFiltersByRsidAndAuthor() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1B2", authors: ["Dana Reed"]),
+                sessionJSON(index: 1, rsid: "00C3D4", authors: ["Sam Okafor"]),
+                sessionJSON(index: 2, rsid: "00E5F6", authors: []),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1], [2, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.filteredSessions.count, 3)
+
+        viewModel.criteria.query = "00c3"
+        XCTAssertEqual(viewModel.filteredSessions.map(\.index), [1], "rsid match is case-insensitive")
+        XCTAssertEqual(viewModel.count(for: .sessions), 1, "the badge equals what the table shows")
+
+        viewModel.criteria.query = "okafor"
+        XCTAssertEqual(viewModel.filteredSessions.map(\.index), [1])
+
+        viewModel.criteria.query = "nobody"
+        XCTAssertTrue(viewModel.filteredSessions.isEmpty)
+        XCTAssertFalse(
+            viewModel.sessionModel.sessions.isEmpty,
+            "the strip and the chart still show every session; only the table is filtered"
+        )
+
+        viewModel.criteria.query = ""
+        XCTAssertEqual(viewModel.filteredSessions.count, 3)
+    }
+
+    /// The session map describes the input document -- rsids are written by the
+    /// producing application and the scrub does not rewrite them -- so it is shown
+    /// in both snapshots rather than emptying out in After.
+    func testSessionMapIsShownInBothSnapshots() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            sessions: [
+                "sessions": [sessionJSON(index: 0, rsid: "00A1", charCount: 5)],
+                "paragraph_sessions_rle": [[0, 2]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.supportsSnapshots)
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+        XCTAssertEqual(viewModel.sessionModel.paragraphCount, 2)
+    }
+
+    /// The table's sort is cached on the same (generation, sortOrder) cycle every
+    /// other explorer table uses, so a SwiftUI render that changed neither does not
+    /// re-sort the list.
+    func testSessionTableSortIsMemoized() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00B2", charCount: 10),
+                sessionJSON(index: 1, rsid: "00A1", charCount: 40),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let byRsid = [KeyPathComparator(\InventorySession.rsid, order: .forward)]
+        XCTAssertEqual(viewModel.sortedSessions(order: byRsid).map(\.index), [1, 0])
+        let afterFirst = viewModel.sessionSortCount
+        _ = viewModel.sortedSessions(order: byRsid)
+        _ = viewModel.sortedSessions(order: byRsid)
+        XCTAssertEqual(viewModel.sessionSortCount, afterFirst, "repeated access is a cache hit")
+
+        let byChars = [KeyPathComparator(\InventorySession.charCount, order: .reverse)]
+        XCTAssertEqual(viewModel.sortedSessions(order: byChars).map(\.index), [1, 0])
+        XCTAssertGreaterThan(viewModel.sessionSortCount, afterFirst)
+    }
+
+    /// Every measure the bar chart can plot reads a real contract field, and a
+    /// session's "Reveal" lands on Correlation IDs scoped to its rsid.
+    func testSessionMetricsAndCorrelationReveal() throws {
+        let session = try XCTUnwrap(SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(
+                index: 0, rsid: "00A1", charCount: 120, deletedCharCount: 7,
+                paragraphCount: 4, runCount: 9, changeRefs: ["chg_1"]
+            )],
+            "paragraph_sessions_rle": [[0, 4]],
+        ])).sessions.first)
+
+        XCTAssertEqual(SessionMetric.charCount.value(session), 120)
+        XCTAssertEqual(SessionMetric.deletedCharCount.value(session), 7)
+        XCTAssertEqual(SessionMetric.paragraphCount.value(session), 4)
+        XCTAssertEqual(SessionMetric.changeCount.value(session), 1)
+        XCTAssertEqual(SessionMetric.allCases.count, 4)
+
+        let inventory = try makeInventoryJSON(
+            correlationIDs: [[
+                "id": "cid_1", "kind": "rsid", "value": "00A1", "sources": ["settings.xml"],
+            ]],
+            sessions: [
+                "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+                "paragraph_sessions_rle": [[0, 1]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.revealCorrelation(forRsid: "00A1")
+
+        XCTAssertEqual(viewModel.section, .correlation)
+        XCTAssertEqual(viewModel.criteria.query, "00A1")
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.value), ["00A1"])
+    }
+
+    /// The contract's `SessionMap` carries no `samples[]` today (S5 deviation), so
+    /// the popover says "no sample". The mirror decodes one if it ever appears.
+    func testSessionSamplesAreAbsentFromTheContractButDecodeWhenPresent() throws {
+        let withoutSamples = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 2]],
+        ])
+        let bare = SessionMapModel.build(withoutSamples)
+        XCTAssertTrue(bare.samples.isEmpty)
+        XCTAssertNil(bare.sample(atParagraph: 0))
+
+        let withSamples = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 2]],
+            "samples": [
+                ["paragraph_index": 1, "session_index": 0, "excerpt": "The parties agree that…"],
+                ["paragraph_index": 0, "session_index": -1, "excerpt": "Heading"],
+            ],
+        ])
+        let model = SessionMapModel.build(withSamples)
+        XCTAssertEqual(model.sample(atParagraph: 1)?.excerpt, "The parties agree that…")
+        XCTAssertEqual(model.sample(atParagraph: 1)?.sessionIndex, 0)
+        XCTAssertNil(model.sample(atParagraph: 1)?.excerpt.range(of: "<"), "an excerpt is plain text")
+        XCTAssertNil(
+            model.sample(atParagraph: 0)?.sessionIndex,
+            "a -1 session index in a sample means unattributed, exactly as in the RLE"
+        )
     }
 
     // MARK: - Metadata Explorer: security invariants

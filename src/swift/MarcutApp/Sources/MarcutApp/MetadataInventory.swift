@@ -751,6 +751,34 @@ struct InventorySession: Decodable, Identifiable {
     }
 }
 
+/// One paragraph's excerpt inside a `SessionMap`.
+///
+/// **Not in the frozen contract.** `inventory_schema.SessionMap` (P7) carries no
+/// `samples[]` today, so this always decodes to an empty list. It is mirrored now
+/// because the Sessions section's paragraph popover is only worth opening if it can
+/// show the text the paragraph contains, and the explorer should light that up the
+/// day Python emits it rather than needing a second Swift change. Until then the
+/// popover says "no sample" -- see the S5 deviations in
+/// `docs/design/metadata_inventory_v2.md`.
+struct InventorySessionSample: Decodable {
+    let paragraphIndex: Int
+    let sessionIndex: Int?
+    let excerpt: String
+
+    enum CodingKeys: String, CodingKey {
+        case paragraphIndex = "paragraph_index"
+        case sessionIndex = "session_index"
+        case excerpt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        paragraphIndex = try container.decodeIfPresent(Int.self, forKey: .paragraphIndex) ?? -1
+        sessionIndex = try container.decodeIfPresent(Int.self, forKey: .sessionIndex)
+        excerpt = try container.decodeIfPresent(String.self, forKey: .excerpt) ?? ""
+    }
+}
+
 struct InventorySessionMap: Decodable {
     let ordering: InventorySessionOrdering
     let rsidRoot: String?
@@ -761,6 +789,8 @@ struct InventorySessionMap: Decodable {
     let paragraphParts: [[JSONValue]]
     let unlistedRsids: [String]
     let truncated: Bool
+    /// Ahead of the contract; always empty today. See `InventorySessionSample`.
+    let samples: [InventorySessionSample]
 
     enum CodingKeys: String, CodingKey {
         case ordering
@@ -770,6 +800,7 @@ struct InventorySessionMap: Decodable {
         case paragraphParts = "paragraph_parts"
         case unlistedRsids = "unlisted_rsids"
         case truncated
+        case samples
     }
 
     init(from decoder: Decoder) throws {
@@ -782,6 +813,7 @@ struct InventorySessionMap: Decodable {
         paragraphParts = try container.decodeIfPresent([[JSONValue]].self, forKey: .paragraphParts) ?? []
         unlistedRsids = try container.decodeIfPresent([String].self, forKey: .unlistedRsids) ?? []
         truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        samples = try container.decodeIfPresent([InventorySessionSample].self, forKey: .samples) ?? []
     }
 }
 

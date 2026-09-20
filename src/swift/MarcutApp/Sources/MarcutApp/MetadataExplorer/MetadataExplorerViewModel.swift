@@ -178,6 +178,17 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// Folders the tree has expanded, so `reveal(part:)` can open exactly the ones
     /// that make the selected part visible.
     @Published var expandedPackageNodeIDs: Set<String> = []
+    /// The session highlighted in the Editing Sessions section: selecting a bar in
+    /// the legend, or a row in the table, dims every other session's paragraphs in
+    /// the strip. Selection, not hover -- hover lives in `SessionStripView` itself
+    /// (the S3 F8 lesson: hover state on a section re-evaluates the whole section's
+    /// body on every mouse move, table included).
+    @Published var selectedSessionIndex: Int?
+    /// The paragraph whose popover is pinned open by a click in the strip.
+    @Published var pinnedParagraphIndex: Int?
+    /// Which measure the Editing Sessions bar chart plots.
+    @Published var sessionMetric: SessionMetric = .charCount
+
     /// Set when a package action (reveal, re-inspect, load full text) could not be
     /// carried out; the view shows it as an alert and clears it.
     @Published var packageActionMessage: String?
@@ -285,6 +296,8 @@ final class MetadataExplorerViewModel: ObservableObject {
         selectedTimelineEventID = nil
         selectedPartName = nil
         expandedPackageNodeIDs = []
+        selectedSessionIndex = nil
+        pinnedParagraphIndex = nil
     }
 
     func fail(_ message: String) {
@@ -317,6 +330,8 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedCorrelationIDs: [InventoryCorrelationID] = []
     private var cachedContentLeaks: [InventoryContentLeak] = []
     private var cachedPackageTree = PackageTreeBuilder.Tree.empty
+    private var cachedSessionModel = SessionMapModel.Model.empty
+    private var cachedFilteredSessions: [InventorySession] = []
 
     /// Bumped once per actual recomputation (a cache miss), not per access.
     /// Internal (not private) so a test can assert that repeated access with an
@@ -345,6 +360,8 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedCorrelationIDs = []
             cachedContentLeaks = []
             cachedPackageTree = .empty
+            cachedSessionModel = .empty
+            cachedFilteredSessions = []
             return
         }
 
@@ -415,6 +432,15 @@ final class MetadataExplorerViewModel: ObservableObject {
             snapshot: snapshot
         )
 
+        // S5: the session map describes the *input* document -- rsids are what the
+        // producing application wrote, and Marcut's scrub does not rewrite them --
+        // so it is built once and shown in both snapshots, labelled "(input
+        // document)" rather than silently implying the After package was measured.
+        // The search box does filter the table (by rsid and author), the way it
+        // filters every other insight section's list.
+        cachedSessionModel = SessionMapModel.build(inventory.sessions)
+        cachedFilteredSessions = InventoryFilter.sessions(cachedSessionModel.sessions, query: query)
+
         // F7: section badges must equal what the section body actually shows --
         // computed after the snapshot/search-filtered collections above exist,
         // rather than the inventory's raw, unfiltered totals.
@@ -425,7 +451,8 @@ final class MetadataExplorerViewModel: ObservableObject {
             timelineCount: cachedFilteredTimelinePoints.count + cachedFilteredUnplacedTimelineEvents.count,
             locationCount: cachedLocations.count,
             correlationCount: cachedCorrelationIDs.count,
-            leakCount: cachedContentLeaks.count
+            leakCount: cachedContentLeaks.count,
+            sessionCount: cachedFilteredSessions.count
         )
     }
 
@@ -502,6 +529,74 @@ final class MetadataExplorerViewModel: ObservableObject {
     var packageTree: PackageTreeBuilder.Tree {
         recomputeIfNeeded()
         return cachedPackageTree
+    }
+
+    // MARK: Editing sessions (S5)
+
+    /// The session strip's whole model, memoized per generation.
+    var sessionModel: SessionMapModel.Model {
+        recomputeIfNeeded()
+        return cachedSessionModel
+    }
+
+    /// The sessions the table lists: the map's own, filtered by the search box on
+    /// rsid and author.
+    var filteredSessions: [InventorySession] {
+        recomputeIfNeeded()
+        return cachedFilteredSessions
+    }
+
+    /// True when this report carries no session map at all -- `sessions` is `null`
+    /// until the Python side's P7 lands, which is a different thing from a document
+    /// with no rsids and is said differently on screen.
+    var hasSessionMap: Bool {
+        inventory?.sessions != nil
+    }
+
+    private var cachedSortedSessions: [InventorySession] = []
+    private var cachedSessionSortOrder: [KeyPathComparator<InventorySession>] = []
+    private var cachedSessionSortDerivedKey: DerivedKey?
+    private(set) var sessionSortCount = 0
+
+    /// `filteredSessions`, sorted, cached on the same (derivedKey, sortOrder) cycle
+    /// every other explorer table uses (F3/F5) so the `Table` body does not re-sort
+    /// on every SwiftUI render.
+    func sortedSessions(order: [KeyPathComparator<InventorySession>]) -> [InventorySession] {
+        recomputeIfNeeded()
+        if cachedSessionSortDerivedKey == derivedKey, cachedSessionSortOrder == order {
+            return cachedSortedSessions
+        }
+        cachedSessionSortDerivedKey = derivedKey
+        cachedSessionSortOrder = order
+        sessionSortCount += 1
+        cachedSortedSessions = cachedFilteredSessions.sorted(using: order)
+        return cachedSortedSessions
+    }
+
+    /// Selecting a session, or selecting nothing. Clicking the selected session
+    /// again clears it, so there is always a way back to "show me all of them"
+    /// without hunting for a Clear button.
+    func toggleSession(_ index: Int) {
+        selectedSessionIndex = selectedSessionIndex == index ? nil : index
+        pinnedParagraphIndex = nil
+    }
+
+    /// How a session's paragraphs are drawn given the current selection: full
+    /// strength when nothing is selected or this is the selected one, dimmed
+    /// otherwise. A dimmed run is still drawn -- the strip is a map of the whole
+    /// document, and blanking the rest would make the selected session look like
+    /// the only thing in it.
+    func sessionOpacity(forSession index: Int?) -> Double {
+        guard let selectedSessionIndex else { return 1 }
+        return index == selectedSessionIndex ? 1 : 0.3
+    }
+
+    /// Jumps to Correlation IDs scoped to one rsid -- every rsid the session table
+    /// lists also appears there, as the raw identifier it is.
+    func revealCorrelation(forRsid rsid: String) {
+        criteria.clear()
+        criteria.query = rsid
+        section = .correlation
     }
 
     /// The part the inspector previews: the selected name resolved against the
@@ -1165,7 +1260,8 @@ final class MetadataExplorerViewModel: ObservableObject {
         timelineCount: Int,
         locationCount: Int,
         correlationCount: Int,
-        leakCount: Int
+        leakCount: Int,
+        sessionCount: Int
     ) -> [ExplorerSection: Int] {
         [
             .observations: filtered.count,
@@ -1176,7 +1272,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             // something to a reader is how many of its facts were actually
             // determined, which is also what the section renders.
             .software: Self.softwareFactCount(inventory.softwareFingerprint),
-            .sessions: inventory.sessions?.sessions.count ?? 0,
+            .sessions: sessionCount,
             .contentLeakage: leakCount,
             .correlation: correlationCount,
             .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),
