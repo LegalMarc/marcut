@@ -176,11 +176,43 @@ category card jumps straight to the one that owns it.
   shipped yet, so an empty list here does not yet mean a document is clear of
   it; the section says so on screen.
 
+#### Package
+
+The container itself: every entry in the DOCX's ZIP, as a folder tree. Each row
+shows the part's size, what the scrub did to it (**+ added**, **− removed**,
+**Δ ±N bytes** changed) and a coloured dot when an observation was found in it,
+so an embedded object, a thumbnail of the unredacted first page or a
+printer-settings blob nobody knew was there is visible even when nothing flagged
+it. A part that contains other parts -- an embedded document, an OLE container --
+expands into its own subtree. On a scrub run, **Before** is the package Marcut
+read and **After** the package it wrote, with the removed parts still listed,
+dimmed and struck through: a deleted part is itself a finding.
+
+Selecting a part opens its details -- content type, size before and after,
+SHA-256, nesting depth and the ZIP entry's own metadata -- and a preview.
+**What is previewed is decided by the part's actual bytes, never by its name or
+by what the document claims it is.** Text and XML parts show their text (with
+*Load full text* when the report exported the part). Still images -- PNG, JPEG,
+GIF, TIFF, BMP -- are shown with the properties ImageIO reads out of them.
+Everything else is shown as a short hex dump and **deliberately never rendered**:
+SVG, EMF and WMF are instruction formats that the document controls, and a
+forensic viewer must not execute what it is inspecting. A file named `.png` that
+is really an EMF is treated as an EMF; a file named `.bin` that is really a PNG
+is shown as a PNG. Marcut can reveal an exported part in Finder, but never opens
+one.
+
+Two actions sit in the section's toolbar when the document has a scrubbed output:
+**Reveal Scrubbed Output in Finder** (Marcut reveals it; it never launches a
+document in another application), and **Re-inspect Scrubbed Output**, which runs
+a fresh inspection over the file Marcut wrote and files the result as a separate
+**Verification** report. That is the honest way to check the scrub: read the
+output as if it were someone else's document.
+
 Editing Sessions (which rsid-tagged editing sessions the document went through)
-and the package tree are listed in the sidebar with their real counts, but their
-dedicated views arrive in later releases -- their data is already visible in the
-Observations table today. After a single-document Extract Metadata the explorer
-opens on its own; a batch never opens windows automatically.
+is listed in the sidebar with its real count, but its dedicated view arrives in a
+later release -- its data is already visible in the Observations table today.
+After a single-document Extract Metadata the explorer opens on its own; a batch
+never opens windows automatically.
 
 ### Redaction coverage by document part
 

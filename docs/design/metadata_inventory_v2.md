@@ -1,6 +1,6 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, S2 and S3 implemented; the S2 review (F1-F9, O1,
+Status: **Phases P1, S1, P2, S2, S3 and S4 implemented; the S2 review (F1-F9, O1,
 O2, O4), its re-review (N1-N6) and the S3 review (F1-F10, N4 residual) are
 closed** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
@@ -25,8 +25,13 @@ filters and search, Warnings, Residuals & Integrity, the entry points, the
 actions. S3: the six insight sections -- Identities (bipartite diagram plus
 table), Timeline (Swift Charts with the anomaly rules), Locations & Paths,
 Software & Device, Correlation IDs and Content Leakage -- with their two pure
-analyzers (`Analysis/IdentityLinker`, `Analysis/TimelineAnalyzer`). Phases P3-P9
-and S4-S7 remain (see the plan,
+analyzers (`Analysis/IdentityLinker`, `Analysis/TimelineAnalyzer`). S4: the Package
+section -- the `OutlineGroup` part tree with its diff badges, severity dots and
+Before/After rule (`Analysis/PackageTreeBuilder`), the part inspector with its
+magic-byte-verified raster preview, text excerpt and hex summary
+(`Components/PartPreviewView`), `reveal(part:)` selecting a tree node, and the
+Reveal/Re-inspect actions on a scrubbed output. Phases P3-P9
+and S5-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -450,8 +455,11 @@ directory. Untrusted document metadata reaches the screen only as a Swift
   excludes `removed` and `not_present`. An action is what states whether the
   thing existed on each side; a null `before` can equally mean "absent" or
   "not captured".
-- **`reveal(part:)` scopes the Observations table** rather than selecting a node
-  in the Package tree, which lands in S4.
+- ~~**`reveal(part:)` scopes the Observations table** rather than selecting a
+  node in the Package tree, which lands in S4.~~ **Retired in S4:**
+  `reveal(part:)` selects the part in the Package tree and expands the folders
+  above it. The old behaviour survives as `revealObservations(forPart:)`, which
+  the tree's own context menu calls.
 - **The Overview shows `package.pre.total_bytes`, not a file size.** The
   contract's `FileRef` deliberately carries only `file_name`/`sha256` (F1: the
   inventory travels with the report and must not leak a local path), and carries
@@ -574,6 +582,66 @@ generation key; the views place marks and nothing else.
 - **Content Leakage ships empty.** Nothing in the current engine populates
   `content_leakage` (P7 does), so the section renders an empty state that states
   what will be checked rather than reading as "this document is clean".
+
+## Swift explorer (S4)
+
+The Package section, the part inspector, and the two scrubbed-output actions.
+
+| File | Owns |
+|---|---|
+| `Analysis/PackageTreeBuilder.swift` | The pure reducer: flat contract part names -> tree (splitting on `/`, and on `!` for a nested package's own parts), the `diff` join, the per-part severity join, and the Before/After visibility rule |
+| `Sections/PackageSectionView.swift` | The `List` + `OutlineGroup` tree: icon by `PartKind`, size, diff badge, severity dot, strike-through and dimming for a removed part in After, and the "Scrubbed Output" toolbar menu |
+| `Components/PartPreviewView.swift` | The trailing inspector: the part's facts and ZIP entry table, plus the preview -- text excerpt with "Load full text", raster image with its ImageIO properties, or a hex summary. `PartPreviewDecider` is the pure decision and `RasterPreviewFormat` the allow-list |
+
+Snapshot semantics, the reason the builder takes one: **Before** is the package
+Marcut read, so a part the scrub removed is present and ordinary and a part it
+added does not exist yet; **After** is the package Marcut wrote plus the removed
+parts, which the view dims and strikes through rather than the builder dropping.
+"The scrub deleted this whole part" is a finding.
+
+The preview rule, which is the security-relevant one: **the format is decided by
+the bytes**. Only PNG/JPEG/GIF/TIFF/BMP verified by magic bytes reach `NSImage`,
+capped at 25 MB; the part name, the content type and the contract's declared
+`media_format` are all chosen by whoever wrote the document and none of them is
+trusted. SVG is shown as text and EMF/WMF as a hex summary: both are instruction
+streams the document controls.
+
+## Deviations from the plan (S4)
+
+- **"Open scrubbed output" reveals in Finder; it never opens.** The plan lists
+  Reveal as the fallback. It is the only path: the explorer's own security
+  invariant forbids `NSWorkspace.shared.open`, and handing a document that came
+  out of an untrusted file to whatever application claims its type is exactly
+  what that invariant exists to prevent. The menu item is labelled "Reveal
+  Scrubbed Output in Finder" so it does not promise what it will not do.
+- **The nested-package subtree is built from the `!` naming alone.**
+  `docx_pkg/inventory.py` writes every part at `nested_depth=0` and lists nested
+  packages only by name (`PackageSide.nested_packages`), so no real inventory
+  carries a part inside a nested package today. The builder reads `nested_depth`
+  from the part when it is there and derives the subtree from the contract's
+  `outer!inner/path` spelling, which is what P3/P4 will populate; the tests
+  cover it with contract JSON.
+- **`export_path` is never populated by the current engine.** The contract
+  declares it and the inspector implements the whole path -- containment
+  resolution, the 2 MB text cap, the 25 MB image cap, Reveal in Finder -- but
+  `inventory.py` sets it on no part, so today the text preview shows the
+  inventory's `text_excerpt` (which the engine does write, gated on
+  `MARCUT_ENABLE_DEEP_EXPLORER`) and the image/hex previews have no bytes to
+  read. The inspector says so in place rather than showing an empty box.
+- **The Package tree does not follow the search box.** A container listing with
+  its middle nodes filtered out is not a container listing; searching belongs to
+  the Observations table, which the tree's context menu reaches.
+- **There is no record picker yet.** The explorer window is opened for one
+  record kind, and `MetadataInventoryStore.Kind.title` ("Inspection", "Scrub",
+  "Verification") is shown as the window's navigation subtitle. A picker that
+  switches kinds inside one window is a later phase; the launcher already
+  prefers `postScrubInspect` over `scrub` over `inspect`.
+- **`generateMetadataReport(forFileAt:item:kind:runner:)` is a second method,
+  not a parameterization of the existing one.** The existing inspect path owns
+  the item's `metadataReportOutputURL`/`metadataReportHTMLOutputURL` and its
+  error presentation, and its exact bridge-call sequence is pinned by the
+  characterization goldens. A verification pass must leave both alone: what it
+  produces is a store record and nothing else.
 
 ## S3 review closure (2026-09-19)
 
