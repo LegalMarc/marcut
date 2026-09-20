@@ -266,6 +266,56 @@ class TestLookups:
         assert REGISTRY.get("nope") is None
 
 
+class TestEverySettingBearingObservationNamesItsSetting:
+    """P8-F1: a multi-setting probe has to say which setting a finding is about.
+
+    ``ProbeSpec.setting`` returns ``None`` unless the spec names exactly
+    one, so every observation of ``media.image_metadata`` reached the
+    inventory (and the legacy report, and the Swift explorer) with
+    ``setting=None`` -- indistinguishable from a report-only surface. A
+    finding may carry its own ``setting`` now; a probe whose spec names
+    exactly one still leaves it ``None`` and inherits it.
+    """
+
+    def test_the_inventory_resolves_a_setting_for_every_such_observation(
+        self, tmp_path
+    ):
+        from marcut.docx_pkg.inventory import build_inventory
+        from marcut.docx_pkg.settings import MetadataCleaningSettings
+        from tests.docx_io_golden import fixtures as fx
+
+        source = tmp_path / "kitchen_sink_v2.docx"
+        fx.build_kitchen_sink_v2_docx(str(source))
+        inventory = build_inventory(
+            str(source), None, MetadataCleaningSettings.from_preset("maximum")
+        )
+
+        settinged = {
+            probe.spec.id for probe in REGISTRY.inspectable() if probe.spec.settings
+        }
+        unresolved = sorted({
+            (observation.probe_id, observation.locator.value)
+            for observation in inventory.observations
+            if observation.probe_id in settinged and not observation.setting
+        })
+        assert unresolved == []
+
+    def test_a_single_setting_spec_still_inherits_from_the_spec(self):
+        from marcut.docx_pkg.probes.base import ProbeFinding
+
+        assert ProbeFinding().setting is None
+        assert REGISTRY.get("docprops.core.creator").spec.setting == "clean_author"
+
+    def test_the_media_probe_names_both_of_its_settings(self):
+        from marcut.docx_pkg.probes import media
+
+        spec = REGISTRY.get("media.image_metadata").spec
+        assert len(spec.settings) == 2 and spec.setting is None
+        sources = inspect.getsource(media)
+        for setting in spec.settings:
+            assert f'setting="{setting}"' in sources, setting
+
+
 class TestLegacyProbeShrinkage:
     def test_legacy_settings_are_all_real_fields(self):
         assert set(LEGACY_ZIP_SETTINGS) <= set(SETTING_FIELDS)

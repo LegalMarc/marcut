@@ -103,6 +103,7 @@ def _oversized_finding(ctx: InspectContext, part) -> ProbeFinding:
         locator_kind=LocatorKind.BYTE_RANGE,
         locator_value=f"{part.name}#0",
         before="(not inspected: part exceeds the media budget)",
+        setting="clean_image_exif",
         severity=Severity.MEDIUM,
         evidence=[f"{part.size} bytes"],
     )
@@ -124,6 +125,7 @@ def _unsupported_finding(ctx: InspectContext, part, examination) -> ProbeFinding
         locator_kind=LocatorKind.BYTE_RANGE,
         locator_value=f"{part.name}#format",
         before=f"unsupported ({examination.unsupported})",
+        setting="replace_unparseable_media",
         severity=binary.default_severity(examination.format),
         evidence=[f"format={examination.format.value}", f"{part.size} bytes"],
         explanation=(
@@ -140,6 +142,7 @@ def _metadata_findings(ctx: InspectContext, part, examination) -> List[ProbeFind
         locator_kind=LocatorKind.BYTE_RANGE,
         locator_value=f"{part.name}#metadata",
         before=labels,
+        setting="clean_image_exif",
         count=len(labels),
         samples=ctx.sample(labels),
         severity=examination.top_severity,
@@ -152,6 +155,7 @@ def _metadata_findings(ctx: InspectContext, part, examination) -> List[ProbeFind
             locator_kind=LocatorKind.BYTE_RANGE,
             locator_value=f"{part.name}#gps",
             before=gps,
+            setting="clean_image_exif",
             count=len(gps),
             samples=ctx.sample(gps),
             severity=Severity.CRITICAL,

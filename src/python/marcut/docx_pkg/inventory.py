@@ -1409,8 +1409,6 @@ def _build_observations(
         before_by_key = _disambiguated_keys(before_findings.get(spec.id, []), spec.id)
         after_by_key = _disambiguated_keys(after_findings.get(spec.id, []), spec.id)
         scrub_actions = actions_for_spec(spec.id)
-        setting = spec.setting
-        setting_enabled = bool(getattr(settings, setting)) if setting else None
 
         for key in list(before_by_key) + [k for k in after_by_key if k not in before_by_key]:
             before = before_by_key.get(key)
@@ -1418,6 +1416,15 @@ def _build_observations(
             source = before or after
             if source is None:
                 continue
+            # P8-F1: a finding may name the governing setting itself, which
+            # is the only way a probe owning several settings
+            # (``media.image_metadata``: ``clean_image_exif`` and
+            # ``replace_unparseable_media``) can say which one this
+            # observation is about. ``spec.setting`` is ``None`` there, and
+            # an observation with no setting is indistinguishable from a
+            # report-only one downstream.
+            setting = source.setting or spec.setting
+            setting_enabled = bool(getattr(settings, setting)) if setting else None
             # N9: a part can carry more than one recorded action for the same
             # spec (e.g. a partial success followed by a failure, or several
             # settings attributed to the same legacy-chain part, N4(b)).

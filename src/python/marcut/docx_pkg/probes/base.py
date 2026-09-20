@@ -81,6 +81,15 @@ class ProbeFinding:
     part: Optional[str] = None
     locator_kind: LocatorKind = LocatorKind.ZIP_ENTRY
     locator_value: str = ""
+    #: The one ``MetadataCleaningSettings`` field that governs *this*
+    #: finding, when its probe owns several (P8-F1). ``ProbeSpec.setting``
+    #: is ``None`` for a multi-setting spec, and an observation with no
+    #: setting reads as "no setting asked for this" everywhere downstream
+    #: -- the legacy report scored ``media.image_metadata`` rows as
+    #: ``observed``/``preserved`` under ``maximum`` because of it. A probe
+    #: whose spec names exactly one setting leaves this ``None``; the
+    #: inventory falls back to ``spec.setting``.
+    setting: Optional[str] = None
     before: Any = None
     count: Optional[int] = None
     samples: List[Any] = field(default_factory=list)

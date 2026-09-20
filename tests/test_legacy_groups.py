@@ -140,6 +140,51 @@ class TestSummaryArithmetic:
         ) == rows
 
 
+class TestAMultiSettingProbeResolvesItsSetting:
+    """P8-F1: ``ProbeSpec.setting`` is ``None`` when a probe owns several.
+
+    ``media.image_metadata`` owns ``clean_image_exif`` and
+    ``replace_unparseable_media``, so every one of its observations used to
+    reach the report with no setting at all -- and a row with no setting
+    reads as "nothing asked for this", which made a scrub that really did
+    strip the Exif report ``observed`` and count towards
+    ``total_preserved``. The finding names its own governing setting now.
+    """
+
+    @pytest.fixture()
+    def scrubbed_report(self, kitchen_sink, tmp_path, monkeypatch) -> dict:
+        out = tmp_path
+        monkeypatch.setenv("MARCUT_METADATA_PRESET", "maximum")
+        ok, error, payload = pipeline.scrub_metadata_only(
+            kitchen_sink, str(out / "scrubbed.docx")
+        )
+        assert ok, error
+        return payload
+
+    def _exif_row(self, report: dict) -> dict:
+        rows = [
+            row
+            for rows in report["groups"].values()
+            for row in rows
+            if row["field"] == "Image EXIF Data"
+        ]
+        assert rows, "the kitchen sink carries a JPEG with Exif and an ICC profile"
+        return rows[0]
+
+    def test_the_exif_row_is_cleaned_not_observed(self, scrubbed_report):
+        assert self._exif_row(scrubbed_report)["status"] == "cleaned"
+
+    def test_it_is_not_counted_as_preserved(self, scrubbed_report):
+        preserved = [
+            row
+            for rows in scrubbed_report["groups"].values()
+            for row in rows
+            if row["status"] in ("preserved", "observed")
+        ]
+        assert "Image EXIF Data" not in [row["field"] for row in preserved]
+        assert scrubbed_report["summary"]["total_preserved"] == len(preserved)
+
+
 class TestStatusDerivation:
     @pytest.mark.parametrize("action,enabled,expected", [
         ("removed", True, "cleaned"),
