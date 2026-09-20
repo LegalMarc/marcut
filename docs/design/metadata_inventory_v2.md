@@ -1,12 +1,18 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2 and P3 implemented.** P1: the OPC package layer
+Status: **Phases P1, S1, P2, P3 and P4 implemented.** P4: the vector and
+container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
+`binary/cfb.py`, `binary/pdf_info.py`), the embeddings probe
+(`probes/embeddings.py`) with the new `scrub_nested_packages` setting and
+its bounded nested-package recursion, and the two inventory fields the
+Swift side found permanently empty (`PackagePart.export_path`,
+`nested_depth`). P1: the OPC package layer
 Status: **Phases P1, S1, P2, S2, S3 and S4 implemented; the S2 review (F1-F9, O1,
 O2, O4), its re-review (N1-N6) and the S3 review (F1-F10, N4 residual) are
 closed** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
-registry (`docx_pkg/probes/`) with a spec for all 74
+registry (`docx_pkg/probes/`) with a spec for all 75
 `MetadataCleaningSettings` fields, the plan/stream restructure of
 `rewrite_docx_zip()`, the inventory builder (`docx_pkg/inventory.py`), the
 `marcut inspect` subcommand, the B1 ink-relationship fix and the F16 docProps
@@ -211,7 +217,7 @@ Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory
 This document is the condensed contract a reader needs to work on the code.
 
 **Deferred surfaces (F14): not inspected in P1.** The probe registry has a
-spec for all 74 settings, but several surfaces those settings govern are
+spec for all 75 settings, but several surfaces those settings govern are
 scrubbed today by legacy code with no probe giving them an observation yet
 -- a reader must not infer "inspected" from "has a setting". Deferred to
 P4-P7 per the phasing table: `people.xml`/`presenceInfo` (`clean_people_identities`,
@@ -233,7 +239,7 @@ do not yet report the identity-bearing content inside them.
 Three parallel inventories had been drifting: what the report shows
 (`pipeline._read_metadata_values`), what the object-graph scrub does
 (`docx_pkg/hardening.py`), and what the raw-ZIP scrub does
-(`docx_pkg/zip_postprocess.py`). All 74 `MetadataCleaningSettings` fields
+(`docx_pkg/zip_postprocess.py`). All 75 `MetadataCleaningSettings` fields
 are read by *some* scrub code; the actual gap was narrower and easy to
 misstate as "settings with no scrub code" (F15 correction): a handful of
 specific docProps fields -- `dc:rights` and the other Dublin Core extras,
@@ -448,6 +454,8 @@ either way it is entered.
 | `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
 | `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `paragraph_refs` (inert until P7 -- `sessions` is always `None` in P1, but the slot in the order is fixed now); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
+| `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (P4) | 2 | How many packages deep `probes/embeddings.py` will open and scrub: the document is depth 0, an embedded `.docx` depth 1. Exceeding it emits `NESTED_PACKAGE_DEPTH_EXCEEDED` and the nested package is left alone, never silently skipped. Also bounds the inventory's nested `PackagePart` listing and `binary/cfb.py`'s recursion |
+| `MARCUT_NESTED_PACKAGE_MAX_BYTES` (P4) | 32 MiB | Largest embedded object or Compound File stream that is read at all, for inspection or for scrubbing. Over it: `NESTED_PACKAGE_TOO_LARGE`, and for an OLE stream a `BinaryParseError` that fails the strip closed |
 | `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20000 | Shared with the legacy report budget |
 | `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 | Shared with the legacy report budget |
 | `MARCUT_OPC_XML_PARSE_MAX_BYTES` (N2) | 16 MiB (lowered from 64 MiB in the N2 review -- a parsed lxml tree costs several times a part's raw bytes, so the cap needs more margin against real memory) | `OpcPackage.xml_of`, `_read_optional` (N1: `[Content_Types].xml`, every `.rels` part) and `read_part_bounded` all refuse to decompress/parse a part whose uncompressed size (`ZipInfo.file_size`, read from the central directory -- never by inflating it) exceeds this. A part over the cap parses as `None`, exactly like an unparseable part, and its name is recorded on `oversized_xml_parts`; `build_inventory` surfaces every such part as an `INVENTORY_PART_TOO_LARGE` warning and `opc/validate.py` as an `XML_PART_TOO_LARGE` WARNING (N3), rather than every probe/check silently reading it as empty or (pre-N3) failing closed on it. Guards the decompression-amplification case a small, highly-compressible XML part can trigger (a 162 KB docx part inflating to ~492 MB was the motivating case) |
@@ -545,6 +553,53 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   measuring a code path that did no work. The filler now maps `0xFF` away,
   the APP1 is a real Exif segment, and a companion test pins that every
   image is genuinely stripped.
+
+## Deviations from the plan (P4)
+
+- **`cfb` and `pdf_info` are not behind the media `sniff` facade.** Every
+  other format in `binary/` is reachable through `sniff`/`strip_media`,
+  which `probes/media.py` calls on every non-XML entry under
+  `clean_image_exif`. Registering a Compound File or a PDF there would have
+  made the *image* setting scrub *embedded objects*, which is
+  `scrub_nested_packages`'s job and a different consent. The two modules
+  expose `is_cfb`/`is_pdf` instead, and `probes/embeddings.py` is their only
+  caller. SVG, EMF and WMF *are* in the facade: they are pictures.
+- **The `CompObj` ProgID is reported, not scrubbed.** It names the
+  application class Word needs to activate the embedding
+  (`Excel.Sheet.8`), so blanking it breaks the object for a string that
+  identifies software rather than a person. The user type next to it *is*
+  scrubbed, and `clean_ole_objects` remains the setting that removes the
+  object outright.
+- **A nested package is fitted into a fixed-length `Package` stream with a
+  ZIP comment.** ADR 0003 forbids restructuring a Compound File, so a
+  rewritten nested package can only go back at exactly the original length.
+  A scrubbed package is usually shorter, and the difference goes into the
+  archive's end-of-central-directory comment (padding a ZIP already
+  allows); if it is *longer*, the archive is recompressed at level 9 and
+  retried. Only when that still will not fit is
+  `NESTED_PACKAGE_NOT_REWRITABLE` reported and the original kept.
+- **A nested package's `docProps` are scrubbed by a small pass driven by
+  `probes/docprops.py`'s own tables**, not by `MetadataHardener`. The
+  hardener is python-docx and WordprocessingML specific, and a nested
+  package is as often an `.xlsx`. Driving the pass from `CORE_PROPERTIES`
+  and `APP_PROPERTIES` means a property added there is covered in both
+  places; when P5/P6 move docProps into a stream-scope probe, this pass
+  goes away with the duplication.
+- **Nested findings are carried as the embeddings probe's own findings.**
+  A nested package's observations belong to other probes' surfaces, and the
+  inventory keeps one observation per surface per probe -- a nested document
+  is not a second instance of the outer document's surfaces. Each nested
+  finding names its originating probe in `evidence` and carries
+  `locator.nested_path`, so nothing is lost and nothing collides.
+- **The observation offsets in an SVG are always 0.** Every other format
+  reports a real byte range; SVG is XML, so the strip works on a tree and a
+  byte offset would be a guess. The locator is the part, not a range in it.
+- **ADR 0003's EMF/SVG quarantine carve-out is retired**, not extended: the
+  three vector formats now parse, so `replace_unparseable_media` treats a
+  broken one like a broken JPEG. The P1 differential gate gained one
+  documented removable set per format (EMF: comment records and the header
+  description; WMF: `META_ESCAPE`/`MFCOMMENT`; SVG: the metadata elements),
+  so a lost drawing record still fails it.
 
 ## Deviations from the plan (S1)
 

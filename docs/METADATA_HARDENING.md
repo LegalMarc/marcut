@@ -218,6 +218,7 @@ tiers above.
 | Setting | Maximum | Balanced | None | Effect | CLI |
 |---|---|---|---|---|---|
 | `normalize_container` | ON | ON | OFF | Rewrites the output package into one canonical shape: fixed entry order, 1980-01-01 timestamps, `create_system` 0, no ZIP extra fields or comments, sorted and pruned `[Content_Types].xml`, XML re-serialized behind Word's declaration, `[trash]`/`__MACOSX`/directory entries dropped, case-variant part names renamed to the spelling their own relationship uses. Off restores the input's per-entry ZIP metadata instead. Either way the redaction wall clock never reaches the file -- the 1980-01-01 ZIP-entry sentinel is user-visible: it is also the date Word's own review pane shows for Marcut's own track-changes revisions (the redaction's `w:ins`/`w:del` timestamps), while the revision's `w:author` is kept as Marcut wrote it (unaffected by `anonymize_revision_authors`, which only touches *retained pre-existing* revisions), so redlines stay attributable even though the date reads as 1 January 1980. See `docs/adr/0002-deterministic-container-normalization.md`. | `--no-normalize-container` / `--normalize-container` |
+| `scrub_nested_packages` | ON | ON | OFF | Cleans *inside* an embedded object that stays in the document: an OLE Compound File's property sets (author, last author, company, manager, timestamps, application), its `Ole10Native` original and temporary file paths and its `CompObj` user type, all overwritten in place at the same length; an embedded PDF's `/Info` dictionary and XMP packets, likewise; and a nested Office package (a `.docx`/`.xlsx`/`.pptx` stored as a part, or inside the Compound File's `Package` stream), which is re-entered and run through the same scrub and container normalizer as the outer document. Depth and size are bounded by `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (2) and `MARCUT_NESTED_PACKAGE_MAX_BYTES` (32 MiB); each cap emits its own warning. Complements `clean_ole_objects`, which removes the object outright -- this one is about what an object you keep is carrying. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-scrub-nested-packages` / `--scrub-nested-packages` |
 | `replace_unparseable_media` | OFF | OFF | OFF | An image in a recognized raster format that the fail-closed parser refused is removed along with its relationship and `Override`, and the `w:drawing`/`w:pict` that referenced it becomes a `[REDACTED IMAGE]` run. Off everywhere: it trades fidelity for certainty. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-replace-unparseable-media` / `--replace-unparseable-media` |
 | `anonymize_revision_authors` | ON | ON | OFF | For tracked changes and comments that are *retained*: `w:author` becomes "Author", `w:initials` becomes "A", `w:date` and `w16cex:dateUtc` are removed, and `w16cid:durableId` is renumbered consistently across the whole comments family. Marcut's own redaction revisions keep their author so redlines stay attributable in Word's review pane. | `--no-anonymize-revision-authors` / `--anonymize-revision-authors` |
 
@@ -275,8 +276,8 @@ relationship and its `[Content_Types].xml` `Override`, and every
 `w:drawing`/`w:pict` that referenced it -- in any story part, headers and
 footers included -- is replaced by a `[REDACTED IMAGE]` run. It is off by
 default because it trades document fidelity for certainty, which is the
-user's call, not ours. It never applies to a format Marcut does not yet
-parse at all (SVG, EMF/WMF); those are untouched either way.
+user's call, not ours. Since P4 it covers the vector
+formats too: a broken SVG, EMF or WMF is quarantined like a broken JPEG.
 
 ## Metadata Cleaning Report
 
@@ -348,7 +349,7 @@ Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-ext-links`, `--no-clean-unc-paths`
 - `--no-clean-style-names`, `--no-clean-chart-labels`
 - `--no-normalize-container`, `--no-anonymize-revision-authors` (the two settings that do not clean a field; note the flag name is `--no-<verb>-...`, not `--no-clean-...`)
-- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 74 settings)
+- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 75 settings)
 
 The enabling counterpart of any disabling flag is that flag with `no-`
 removed, derived once by `docx_pkg/settings.py::positive_flag_for` so a flag
@@ -403,15 +404,12 @@ Related, less commonly needed knobs also gated by the same forensic-export flags
 
 | File | Changes |
 |------|---------|
-| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 74 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
+| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 75 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
 | `MetadataCleaningSettings.swift` | Swift settings mirror, CLI mappings, presets |
 
 ## Future Considerations
 
 ### Not Yet Implemented
-- Recursive cleaning of embedded Office documents (nested `.docx`/`.xlsx`/`.pptx`, OLE property sets, PDF Info/XMP) -- plan phase P4
-- SVG metadata (`<metadata>`, `<title>`, `<desc>`, editor namespaces) -- plan phase P4
-- EMF/WMF vector metadata (`EMR_COMMENT`, EMF+, `MFCOMMENT`) -- plan phase P4
 - BMP (carries no metadata block of its own) and any raster format not listed in the table above: reported, never rewritten
 
 ### Recommended Testing

@@ -31,7 +31,8 @@ opposing counsel.
 
 One module per format under `src/python/marcut/docx_pkg/binary/`
 (`jpeg`, `png`, `gif`, `tiff` -- shared with HD Photo/WDP and with JPEG's
-APP1 Exif payload -- `webp`, `icc`), each exposing exactly
+APP1 Exif payload -- `webp`, `icc`, and from P4 `svg`, `emf`/`wmf`, `cfb`
+and `pdf_info`), each exposing exactly
 `inspect(bytes) -> list[BinaryObservation]` and `strip(bytes) ->
 StripResult`, behind a `sniff`/`examine`/`strip_media` facade that picks the
 module by magic bytes. `probes/media.py` is the only caller and never learns
@@ -80,8 +81,35 @@ every `w:drawing`/`w:pict` that referenced it -- in any story part, headers
 and footers included -- is replaced by a `[REDACTED IMAGE]` run. It is off
 in every preset because it trades document fidelity for certainty, and only
 the user can make that trade. It applies only to formats this package claims
-to parse: an EMF or SVG part is not "unparseable", it is simply not yet
-handled (P4), and quarantining it would destroy content for no privacy gain.
+to parse -- which, since P4, includes SVG, EMF and WMF: the carve-out that
+excluded them ("not yet handled") is retired along with the gap it named.
+
+**Containers are rewritten in place too, and never restructured.** A
+Compound File (`cfb`) is a little file system: a header, a FAT, a mini-FAT
+and a directory of streams. A PDF (`pdf_info`) is a graph of byte offsets
+held together by a cross-reference table. Removing bytes from either means
+rebuilding structures whose consumers are decades of other people's code,
+so neither is rebuilt: an OLE property-set string becomes spaces of the
+same byte length in the same code page, a FILETIME becomes zeros, an
+`Ole10Native` path becomes spaces, a PDF string keeps its delimiters and
+its length (a hex string keeps hex digits), and an XMP packet's body
+becomes the whitespace padding that format already allows. Both re-parse
+what they wrote before returning it, and `len(strip(data).data) ==
+len(data)` is a property test for both. An encrypted PDF is `unsupported`
+(its strings are ciphertext); a PDF with object streams is scrubbed as far
+as it is visible and reported `partial`.
+
+**A nested package is re-entered, not special-cased.** An embedded
+`.docx`/`.xlsx`/`.pptx` -- a package part, or the `Package` stream inside a
+Compound File -- is opened with `OpcPackage.from_bytes` and run through the
+*same* probe registry and container normalizer as the outer document
+(`probes/embeddings.py`, setting `scrub_nested_packages`), bounded by
+`MARCUT_NESTED_PACKAGE_MAX_DEPTH` and `MARCUT_NESTED_PACKAGE_MAX_BYTES`.
+Writing one back into a Compound File is the one place the same-length rule
+bites: the rewritten package is padded with a ZIP comment (or recompressed)
+to fit the stream exactly, and when it cannot fit, the original is kept and
+the run reports `NESTED_PACKAGE_NOT_REWRITABLE` rather than half-writing a
+container.
 
 ## Consequences
 
@@ -109,4 +137,5 @@ Harder:
 
 ## Date
 
-2026-09-19
+2026-09-19 (extended for P4: `svg`, `emf`/`wmf`, `cfb`, `pdf_info` and the
+nested-package recursion, same date)
