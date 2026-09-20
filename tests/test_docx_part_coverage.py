@@ -730,6 +730,37 @@ class TestDocxPartRedactionCoverage(unittest.TestCase):
         self.assertNotIn(">Smith<", raw)
         self.assertIn(">John<", raw)
 
+    def test_a_span_straddling_the_body_and_a_diagram_is_replaced_once(self):
+        """The replacement lands where the span starts -- in the body --
+        and the diagram half is emptied without a placeholder of its own.
+
+        A span can only run body-to-diagram, never the reverse: the
+        diagram slice is appended after every story part.
+        """
+        from marcut.docx_pkg.document import DocxMap
+
+        path = self._line_break_diagram_docx()
+        dm = DocxMap.load(path)
+        body_start = dm.text.index("Body text.")
+        diagram_end = dm.text.index("John") + len("John")
+        self.assertLess(body_start, diagram_end)
+        dm.apply_replacements(
+            [{"start": body_start, "end": diagram_end, "replacement": "[NAME_1]"}],
+            track_changes=True,
+        )
+        out = os.path.join(self.work_dir, "straddle_out.docx")
+        dm.save(out)
+        with zipfile.ZipFile(out) as zf:
+            document = zf.read("word/document.xml").decode("utf-8")
+            diagram = zf.read("word/diagrams/data1.xml").decode("utf-8")
+        # The body half gets the replacement, as a tracked change.
+        self.assertIn("[NAME_1]", document)
+        self.assertIn("w:ins", document)
+        # The diagram half is emptied, exactly once, with no placeholder.
+        self.assertNotIn("John", diagram)
+        self.assertNotIn("[NAME_1]", diagram)
+        self.assertIn(">Smith<", diagram)
+
     def test_a_document_without_diagrams_is_untouched(self):
         """No diagram parts, no warning, no report key -- the P9 code path
         must be invisible to the overwhelming majority of documents."""

@@ -240,7 +240,14 @@ class RevisionWriter:
                             buf[ci] = ""
                     r.text = "".join(buf)
                 if isinstance(run0, DiagramTextRun):
-                    # The replacement already went into the diagram above.
+                    # Belt and braces: unreachable as the index is built.
+                    # A diagram slice is appended *after* every story part,
+                    # so a span that starts in an ``a:t`` has no story
+                    # characters after it -- ``buckets`` is empty by here
+                    # and the ``continue`` above already fired. Kept
+                    # because the guard is one line and the alternative,
+                    # if the scan order ever changes, is writing the
+                    # replacement into the document twice.
                     continue
                 before = run0.text[:ci0]
                 after = run0.text[ci0:]

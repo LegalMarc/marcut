@@ -2453,7 +2453,16 @@ run that touches a diagram emits one
 `SMARTART_REDACTED_WITHOUT_TRACKING` warning naming the parts it edited.
 The handling is per bucket, not per span, so the (pathological) span that
 straddles a diagram and a story part still gets real tracked changes on
-its WordprocessingML half.
+its WordprocessingML half. One consequence is deliberate and is worth
+saying out loud: such a span is replaced *once*, where it starts, so the
+diagram half is emptied with no placeholder of its own -- the reader sees
+the replacement in the body and a shortened box in the diagram. Writing
+the placeholder into both halves would make one detection read as two
+redactions, which is worse in the report; leaving the diagram half intact
+would ship the leak. The span can only run body-to-diagram, never the
+reverse, because the diagram slice is appended after every story part
+(`RevisionWriter`'s `isinstance(run0, DiagramTextRun)` guard on the
+untracked path is unreachable for that reason, and is commented as such).
 
 **R17, the data/drawing duplicate.** Word stores the same string twice:
 once in the data model, once in the cached drawing. A replacement in one
