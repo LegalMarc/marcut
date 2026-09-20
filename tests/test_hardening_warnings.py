@@ -250,3 +250,57 @@ class TestRealDocumentActionTrail:
         assert actions, "a default scrub must record at least one action"
         assert all(isinstance(a, ScrubAction) for a in actions)
         assert not [a for a in actions if a.action is Action.FAILED]
+
+
+class TestHyperlinkUnlinking:
+    """``clean_hyperlink_urls`` removes addresses, not internal navigation.
+
+    ``_unlink_hyperlinks`` unwrapped every ``w:hyperlink``, anchor-only
+    ones included, so a table-of-contents entry and every cross-reference
+    lost its link -- contradicting the probe docstring, the design doc and
+    the glossary, all of which say the anchor is kept.
+    """
+
+    R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+    def _document(self, tmp_path):
+        from docx import Document
+
+        from marcut.docx_pkg.document import DocxMap
+
+        path = tmp_path / "links.docx"
+        document = Document()
+        document.add_paragraph("body")
+        document.save(str(path))
+
+        dm = DocxMap.load(str(path))
+        body = dm.doc.element.body
+        for attributes in (
+            {f"{{{self.R_NS}}}id": "rIdLink"},
+            {f"{{{W_NS}}}anchor": "_Toc900100"},
+        ):
+            paragraph = etree.SubElement(body, f"{{{W_NS}}}p")
+            link = etree.SubElement(paragraph, f"{{{W_NS}}}hyperlink", attributes)
+            run = etree.SubElement(link, f"{{{W_NS}}}r")
+            etree.SubElement(run, f"{{{W_NS}}}t").text = "linked text"
+        return dm
+
+    def _links(self, dm):
+        return list(dm.doc.element.body.iter(f"{{{W_NS}}}hyperlink"))
+
+    def test_an_anchor_only_hyperlink_survives(self, tmp_path):
+        dm = self._document(tmp_path)
+        assert len(self._links(dm)) == 2
+        dm._hardening._unlink_hyperlinks()
+        links = self._links(dm)
+        assert [link.get(f"{{{W_NS}}}anchor") for link in links] == ["_Toc900100"]
+
+    def test_an_addressed_hyperlink_is_still_unwrapped(self, tmp_path):
+        dm = self._document(tmp_path)
+        dm._hardening._unlink_hyperlinks()
+        links = self._links(dm)
+        assert not [link for link in links if link.get(f"{{{self.R_NS}}}id")]
+        text = "".join(
+            t.text or "" for t in dm.doc.element.body.iter(f"{{{W_NS}}}t")
+        )
+        assert text.count("linked text") == 2

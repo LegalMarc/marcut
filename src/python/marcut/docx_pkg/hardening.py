@@ -114,10 +114,22 @@ class MetadataHardener:
         self.warnings.append(warning)
 
     def _unlink_hyperlinks(self) -> None:
+        """Turn linked text into plain text, keeping internal navigation.
+
+        ``clean_hyperlink_urls`` is about addresses that leave the
+        document. A ``w:hyperlink`` with no ``r:id`` carries no address at
+        all: it points at a ``w:bookmarkStart`` in this same file, which
+        is what a table of contents entry and a cross-reference are.
+        Unwrapping those too broke every internal link in the document
+        and contradicted what the probe, the design doc and the glossary
+        all say this setting does.
+        """
         for root in self._iter_part_elements():
             for hyperlink in list(root.iter(qn("w:hyperlink"))):
                 parent = hyperlink.getparent()
                 if parent is None:
+                    continue
+                if not hyperlink.get(qn("r:id")) and hyperlink.get(qn("w:anchor")):
                     continue
                 idx = parent.index(hyperlink)
                 for child in list(hyperlink):
