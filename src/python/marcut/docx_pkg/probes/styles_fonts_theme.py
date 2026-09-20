@@ -46,12 +46,6 @@ STYLES_WITH_EFFECTS_PART = "word/stylesWithEffects.xml"
 GLOSSARY_STYLES_PART = "word/glossary/styles.xml"
 THEME_PART_PREFIX = "word/theme/"
 
-#: Per-part budget for the plan phase's reference scan. Same bound and same
-#: reasoning as ``story.MAX_BOOKMARK_SCAN_BYTES``: the plan phase must stay
-#: independent of document size, and a part too large to read makes the
-#: pruning conservative rather than wrong.
-MAX_REFERENCE_SCAN_BYTES = 4 * 1024 * 1024
-
 #: Style ids that are never pruned even when nothing references them.
 #: ``w:docDefaults`` and a ``w:default="1"`` style define what an
 #: unstyled paragraph looks like, and Word repairs a document whose
@@ -590,7 +584,6 @@ __all__ = [
     "DEFAULT_SCHEME_NAME",
     "DEFAULT_THEME_NAME",
     "FontFingerprintProbe",
-    "MAX_REFERENCE_SCAN_BYTES",
     "STYLES_WITH_EFFECTS_PART",
     "StyleFingerprintProbe",
     "ThemeIdentityProbe",

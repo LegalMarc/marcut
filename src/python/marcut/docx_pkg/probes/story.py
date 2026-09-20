@@ -446,12 +446,6 @@ _W_ANCHOR = f"{{{_W}}}anchor"
 _W_INSTR = f"{{{_W}}}instr"
 _INSTR_TEXT = f"{{{_W}}}instrText"
 
-#: Largest story part the plan-phase bookmark-reference scan will read. Over
-#: it the scan gives up and the pass turns conservative rather than growing
-#: peak memory on a document whose one huge part it cannot afford to parse
-#: (``tests/test_large_docx_performance.py``).
-MAX_BOOKMARK_SCAN_BYTES = 4 * 1024 * 1024
-
 #: Field instructions that point *at* a bookmark.
 _BOOKMARK_REFERENCING_KEYWORDS = ("REF", "PAGEREF", "NOTEREF", "HYPERLINK")
 

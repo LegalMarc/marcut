@@ -31,10 +31,14 @@ from ..xml_utils import _safe_fromstring
 
 __all__ = ["MAX_PLAN_SCAN_BYTES", "PlanScan", "plan_scan"]
 
-#: Largest part the plan phase will parse. Both passes this replaces used
-#: the same 4 MiB bound (``story.MAX_BOOKMARK_SCAN_BYTES``,
-#: ``styles_fonts_theme.MAX_REFERENCE_SCAN_BYTES``), which stay as the
-#: names their modules document.
+#: Largest part any plan-phase scan will parse -- the single bound for all
+#: of them (Q5). The bookmark scan, the style/font reference scan and the
+#: comments probe's surviving-id scan each carried their own copy of the
+#: same 4 MiB constant, two of which no code read any more. Over the bound
+#: a part is skipped and the matching completeness flag is cleared, which
+#: makes every pruning decision conservative rather than wrong and keeps
+#: the plan phase independent of document size
+#: (``tests/test_large_docx_performance.py``).
 MAX_PLAN_SCAN_BYTES = 4 * 1024 * 1024
 
 _CACHE_ATTR = "_marcut_plan_scan"

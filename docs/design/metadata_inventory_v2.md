@@ -1171,7 +1171,7 @@ change under the normalization, and both sides to agree once normalized.
   routinely referenced from a header, so the decision cannot be made from
   one streamed entry; the plan phase's "small package-internal XML only"
   rule is therefore widened to include story parts, under an explicit size
-  cap (`MAX_BOOKMARK_SCAN_BYTES`). A part over the cap makes the pass
+  cap (`plan_scan.MAX_PLAN_SCAN_BYTES`, Q5). A part over the cap makes the pass
   conservative -- every `_Toc` is kept, and the run says so -- rather than
   deleting a bookmark something may still reference. Peak memory is
   unchanged in kind: one part at a time, which is what the stream phase
@@ -2163,6 +2163,11 @@ slice, each with its own commit and behavior test
   an issue the input already had is counted in a separate
   `preexisting_issues` column instead of listed. An unreadable input
   never fails the run.
+- **Q5 one bound for every plan-phase scan.** `story.MAX_BOOKMARK_SCAN_BYTES`
+  and `styles_fonts_theme.MAX_REFERENCE_SCAN_BYTES` were dead the moment
+  F11's shared pass landed, and `comments.MAX_COMMENT_SCAN_BYTES` was a
+  third copy of the same 4 MiB number. `plan_scan.MAX_PLAN_SCAN_BYTES` is
+  the single bound now, and the comments scan reads it.
 
 ## Verification
 

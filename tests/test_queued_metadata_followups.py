@@ -220,3 +220,32 @@ class TestMatrixValidationBaseline:
         assert baseline is None or [i.code for i in baseline.issues] == [
             "ZIP_UNREADABLE"
         ]
+
+
+# -- Q5: one bound governs every plan-phase scan ----------------------------
+
+
+class TestOnePlanScanBound:
+    def test_the_dead_per_module_constants_are_gone(self):
+        """``story`` and ``styles_fonts_theme`` each carried a 4 MiB
+        constant no code read any more once the shared plan pass landed."""
+        from marcut.docx_pkg.probes import story, styles_fonts_theme
+
+        assert not hasattr(story, "MAX_BOOKMARK_SCAN_BYTES")
+        assert not hasattr(styles_fonts_theme, "MAX_REFERENCE_SCAN_BYTES")
+
+    def test_the_shared_bound_governs_the_comments_scan(
+        self, two_scope_comments_docx: Path, monkeypatch
+    ):
+        """Lower the one bound and the marker pass turns conservative:
+        a comments part it cannot afford to read leaves every marker in
+        place rather than deleting one whose comment may still exist."""
+        from marcut.docx_pkg.probes import plan_scan
+
+        monkeypatch.setattr(plan_scan, "MAX_PLAN_SCAN_BYTES", 1)
+        parts = _scrub(
+            two_scope_comments_docx,
+            clean_review_comments_visible=True,
+            clean_review_comments_hidden=True,
+        )
+        assert _marker_ids(parts["word/document.xml"]) == [b"1", b"2"]

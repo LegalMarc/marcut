@@ -57,12 +57,6 @@ _COMMENT_MARKER_TAGS = (
     f"{{{_W}}}commentRangeEnd",
 )
 
-#: Largest comments part the plan phase will parse, the same bound and the
-#: same reasoning as ``story.MAX_BOOKMARK_SCAN_BYTES``: over it the marker
-#: pass does nothing rather than delete a marker whose comment may exist.
-MAX_COMMENT_SCAN_BYTES = 4 * 1024 * 1024
-
-
 def _is_people_part(name: str) -> bool:
     return name.lower() == PEOPLE_PART
 
@@ -354,6 +348,7 @@ class CommentMarkersProbe:
         """Resolve which comment ids survive, from the comments parts alone."""
         from ..zip_postprocess import part_is_removed_by_settings
         from ..xml_utils import _safe_fromstring
+        from . import plan_scan
         from .base import RemovalPlan
 
         plan = RemovalPlan()
@@ -364,7 +359,7 @@ class CommentMarkersProbe:
                 continue
             if part_is_removed_by_settings(item.filename, settings):
                 continue
-            if item.file_size > MAX_COMMENT_SCAN_BYTES:
+            if item.file_size > plan_scan.MAX_PLAN_SCAN_BYTES:
                 plan.comment_scan_complete = False
                 continue
             try:
