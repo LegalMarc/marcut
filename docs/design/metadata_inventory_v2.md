@@ -1,7 +1,16 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3 and P4 implemented; the P4 review
-(F1-F14, Q2) is closed** -- see the P4 review paragraphs below. P4: the vector and
+Status: **Phases P1, S1, P2, P3, P4 and P5 implemented; the P4 review
+(F1-F14, Q2) is closed**. P5: the story-part probes
+(`probes/story.py`) and the shared field parser (`docx_pkg/fields.py`),
+the eight new settings that close the plan's F8 gap list
+(`clean_bookmarks_auto`, `clean_identity_fields`, `clean_field_caches`,
+`clean_editor_permissions`, `clean_para_ids`, `clean_original_filenames`,
+`clean_hidden_paste_provenance`, `clean_alt_chunks`), the deepening of
+`clean_hyperlink_urls` and `clean_spell_grammar_state`, the inventory's
+`content_leakage` aggregation, and the kitchen-sink v2 fixture with its
+two goldens -- see "Deviations from the plan (P5)" below. The P4 review
+findings are closed; see the P4 review paragraphs below. P4: the vector and
 container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
 `binary/cfb.py`, `binary/pdf_info.py`), the embeddings probe
 (`probes/embeddings.py`) with the new `scrub_nested_packages` setting and
@@ -417,7 +426,11 @@ Sections: `document`, `observations` (+`observations_truncated`),
 `content_leakage`, `correlation_ids`, `package{pre, post}`, `diff`,
 `integrity`, `residuals`, `residual_scan`, `warnings`, `forensic_findings`,
 `budgets`. P1 populates all of them except `sessions` (P7), `residuals`
-(P7), `integrity` (P2), `content_leakage` (P7) and `correlation_ids` (P7),
+(P7), `integrity` (P2), `content_leakage` (populated in P5, one phase earlier than the plan
+scheduled it -- the story probes are where hidden text, deleted text,
+field caches, altChunk content, web-video embeds and SmartArt text are
+seen, so aggregating them from anywhere else would mean walking the
+story parts twice) and `correlation_ids` (P7),
 which are present and empty so the shape is stable from the start. P2 fills
 `integrity`: `build_inventory(..., integrity=...)` carries what the
 pipeline's validation pass produced, since the pipeline -- not the builder
@@ -527,6 +540,7 @@ either way it is entered.
 | `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual cap (P7) |
 | `MARCUT_INVENTORY_MAX_TIMELINE` | 2000 | Timeline-event cap |
 | `MARCUT_INVENTORY_MAX_PARTS` | 2000 | Package part-list cap |
+| `MARCUT_INVENTORY_MAX_LEAKS` (P5) | 500 | Cap on `content_leakage` entries; over it, `INVENTORY_LEAKS_TRUNCATED` |
 | `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
 | `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `paragraph_refs` (inert until P7 -- `sessions` is always `None` in P1, but the slot in the order is fixed now); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
@@ -775,6 +789,60 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
 - **`tests/scripts/run_metadata_matrix.py::validate_docx` now delegates**
   to `validate_package` rather than being replaced by it, so the harness's
   CSV column keeps its string-per-issue shape.
+
+## Deviations from the plan (P5)
+
+- **The field parser is a new module, not a generalization of
+  `hardening._convert_mail_merge_fields`.** The plan says to generalize
+  that scanner into a shared helper. Its output is pinned byte for byte by
+  the committed golden snapshots, and its job -- rebuilding a
+  `<<MergeField>>` placeholder run with the original run's formatting -- is
+  a different one from parsing a field's instruction and cache. So
+  `docx_pkg/fields.py` is the general parser (document order, stack based,
+  nesting, paragraph-spanning fields, a missing `separate`) and the
+  hardener keeps its narrower paragraph-local scanner. One thing did have
+  to change there, and it is recorded as a fix rather than a deviation: the
+  scanner's display-text fallback fired for *any* complex field with a
+  cached result, so an `AUTHOR` field became a literal `<<Jane Partner>>`
+  run before `clean_identity_fields` could see it at all. It now requires
+  the cache to be wrapped in merge delimiters.
+- **Bookmark references are resolved in the plan phase, over raw story
+  parts, bounded at 4 MiB each.** A `_Toc` bookmark in `document.xml` is
+  routinely referenced from a header, so the decision cannot be made from
+  one streamed entry; the plan phase's "small package-internal XML only"
+  rule is therefore widened to include story parts, under an explicit size
+  cap (`MAX_BOOKMARK_SCAN_BYTES`). A part over the cap makes the pass
+  conservative -- every `_Toc` is kept, and the run says so -- rather than
+  deleting a bookmark something may still reference. Peak memory is
+  unchanged in kind: one part at a time, which is what the stream phase
+  already does.
+- **User-named bookmarks, `w:lastRenderedPageBreak` and SmartArt text are
+  report-only probes with no setting.** A probe that reports a surface its
+  setting will never change would fire `SCRUB_NO_EFFECT` on every scrub
+  (the builder warns whenever a `PRESERVED` observation's setting is on).
+  Giving each its own setting-less probe keeps the report honest.
+- **`story.hyperlinks` left `OBJECT_GRAPH_DELEGATES`.** It owns a real
+  stream-phase `apply` now (tooltip, `docLocation`, the `HYPERLINK` field's
+  address). `MetadataHardener` still unlinks the hyperlink *relationship*
+  under the same setting; the delegate map records surfaces scrubbed
+  *only* by the hardener, so the entry would have been misleading.
+- **`rewrite_docx_zip` gained a `warnings` parameter.** Not in the plan,
+  but P5's probes emit warnings a reader has to see
+  (`CONTENT_REMOVED_ALTCHUNK`, `BOOKMARK_REFERENCED_TOC_RETAINED`), and the
+  stream phase had no way to return one: every probe warning since P1 went
+  into a `ScrubContext` nothing read, including the media probe's
+  `MEDIA_TOO_LARGE`/`MEDIA_PARSE_FAILED`. `DocxMap` now passes its own
+  warning list.
+- **`clean_field_caches` and `clean_alt_chunks` are off in `balanced`, as
+  the plan's table says, and both for the same reason:** they change what
+  the reader sees on the page. An emptied field cache shows blank until
+  Word recomputes it, and a removed altChunk removes visible text.
+- **Content leakage marks what the redaction *did* scan, too.** The
+  `ContentLeak` model's `scanned_by_redaction` is false for altChunk,
+  SmartArt, deleted text and web-video HTML, and true for hidden text and
+  field caches -- `DocumentIndex` walks a `w:vanish` run and a field's
+  result runs, but never a `w:del`. Recording both is what makes the list
+  usable as a coverage statement rather than a list of suspicions.
 
 ## Deferred from the P2 review (do not implement without re-scoping)
 

@@ -212,7 +212,7 @@ puts the *input's* entry metadata back instead.
 
 ### Container, Revisions & Media
 
-Three settings do not clean a document *field*, so they sit outside the
+Four settings do not clean a document *field*, so they sit outside the
 tiers above.
 
 | Setting | Maximum | Balanced | None | Effect | CLI |
@@ -221,6 +221,40 @@ tiers above.
 | `scrub_nested_packages` | ON | ON | OFF | Cleans *inside* an embedded object that stays in the document: an OLE Compound File's property sets (author, last author, company, manager, timestamps, application), its `Ole10Native` original and temporary file paths and its `CompObj` user type, all overwritten in place at the same length; an embedded PDF's `/Info` dictionary and XMP packets, likewise; and a nested Office package (a `.docx`/`.xlsx`/`.pptx` stored as a part, or inside the Compound File's `Package` stream), which is re-entered and run through the same scrub and container normalizer as the outer document. Depth and size are bounded by `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (2) and `MARCUT_NESTED_PACKAGE_MAX_BYTES` (32 MiB); each cap emits its own warning. Complements `clean_ole_objects`, which removes the object outright -- this one is about what an object you keep is carrying. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-scrub-nested-packages` / `--scrub-nested-packages` |
 | `replace_unparseable_media` | OFF | OFF | OFF | An image in a recognized raster format that the fail-closed parser refused is removed along with its relationship and `Override`, and the `w:drawing`/`w:pict` that referenced it becomes a `[REDACTED IMAGE]` run. Off everywhere: it trades fidelity for certainty. See `docs/adr/0003-fail-closed-binary-parsers.md`. | `--no-replace-unparseable-media` / `--replace-unparseable-media` |
 | `anonymize_revision_authors` | ON | ON | OFF | For tracked changes and comments that are *retained*: `w:author` becomes "Author", `w:initials` becomes "A", `w:date` and `w16cex:dateUtc` are removed, and `w16cid:durableId` is renumbered consistently across the whole comments family. Marcut's own redaction revisions keep their author so redlines stay attributable in Word's review pane. | `--no-anonymize-revision-authors` / `--anonymize-revision-authors` |
+
+### Story Parts (phase P5)
+
+Eight settings own surfaces that live inside the story parts -- the body,
+headers, footers, footnotes, endnotes, comments and the glossary document.
+Each is inspected and scrubbed by one probe in
+`src/python/marcut/docx_pkg/probes/story.py`.
+
+| Setting | Maximum | Balanced | None | Effect | CLI |
+|---|---|---|---|---|---|
+| `clean_bookmarks_auto` | ON | ON | OFF | Removes Word's own bookmarks: `_GoBack` (where the cursor sat at the last save), `_Hlk*` (left behind wherever a hyperlink was autoformatted) and any `_Toc*` that no hyperlink anchor or `REF`/`PAGEREF`/`NOTEREF` field anywhere in the package still points at. The matching `bookmarkEnd` goes with each start, so the package stays balanced; a referenced `_Toc` is kept and the run says so. Bookmarks a person named are reported, never removed -- their names leak matters and clients, but removing one would break every cross-reference pointing at it. | `--no-clean-bookmarks-auto` / `--clean-bookmarks-auto` |
+| `clean_identity_fields` | ON | ON | OFF | Replaces a field code that names a person, a machine or a file -- `FILENAME`, `AUTHOR`, `USERNAME`, `USERINITIALS`, `USERADDRESS`, `LASTSAVEDBY`, `TEMPLATE`, `DOCPROPERTY`, `INCLUDEPICTURE`, `INCLUDETEXT`, `LINK`, `DDE`, `DDEAUTO`, `IMPORT`, `MACROBUTTON`, `GOTOBUTTON` -- with one plain run, code and cache both. The cached text survives only when it is not itself a path, an address or an identity, so `DOCPROPERTY Status` reading "Final" stays "Final" while `FILENAME \p` reading a local path becomes an empty run. | `--no-clean-identity-fields` / `--clean-identity-fields` |
+| `clean_field_caches` | ON | **OFF** | OFF | Empties the cached result of a `DATE`, `TIME`, `SAVEDATE`, `PRINTDATE`, `CREATEDATE`, `EDITTIME`, `REVNUM`, `NUMCHARS`, `NUMWORDS` or `NUMPAGES` field and sets `w:dirty` so Word recomputes it on open. `TOC`, `REF`, `SEQ` and `PAGE` are left alone: their caches are the document's own structure. Off in balanced because a field cache is visible text on the page. | `--no-clean-field-caches` / `--clean-field-caches` |
+| `clean_editor_permissions` | ON | ON | OFF | Drops `w:permStart/@w:ed` -- the account name, in a domain environment an email address, of whoever an editable range of a protected document is open to -- and sets `@w:edGrp` to `everyone`. The range itself is kept, so what the document permits does not change. | `--no-clean-editor-permissions` / `--clean-editor-permissions` |
+| `clean_para_ids` | ON | ON | OFF | Handles `w14:paraId`/`w14:textId`, which Word assigns once and preserves across saves, so the same paragraph is recognizable in every copy descended from one original. With comments retained they are renumbered sequentially through one map shared by every part, which keeps `commentsExtended.xml`'s comment-to-paragraph join (`w15:paraId`/`w15:paraIdParent`) intact; with comments removed they go outright. | `--no-clean-para-ids` / `--clean-para-ids` |
+| `clean_original_filenames` | ON | ON | OFF | Renames `pic:cNvPr/@name` and `wp:docPr/@name` to "Picture N", removes `v:imagedata/@o:title`, and removes `a:blip/@r:link`. A picture otherwise carries the file it came from ("Screenshot 2025-01-02 at 3.42 PM.png" dates a screenshot to the minute), and an `@r:link` image is not embedded at all: the document fetches it from that address every time it opens. | `--no-clean-original-filenames` / `--clean-original-filenames` |
+| `clean_hidden_paste_provenance` | ON | ON | OFF | Removes what a paste left behind: `webSettings.xml`'s `w:divs` HTML tree, inline `w:smartTag` and `w:customXml` wrappers (unwrapped, so the runs stay), a content control's `w:alias`/`w:tag`/`w:id` when it is not data-bound, and a web video's embedded `<iframe>` HTML. A data-bound control is left to `clean_data_bindings`. | `--no-clean-hidden-paste-provenance` / `--clean-hidden-paste-provenance` |
+| `clean_alt_chunks` | ON | **OFF** | OFF | Removes `w:altChunk` imported content -- the element, the `word/afchunk*` part, its relationship and its content-type `Override` -- and announces the removal with `CONTENT_REMOVED_ALTCHUNK`, because this deletes text a reader can see. An altChunk is an HTML/MHT/RTF file Word splices into the body on open, and Marcut's redaction never scanned a word of it. With the setting off the chunk is reported as content leakage with `ALTCHUNK_NOT_SCANNED` rather than passing silently. | `--no-clean-alt-chunks` / `--clean-alt-chunks` |
+
+Two pre-existing settings were deepened in the same phase.
+`clean_hyperlink_urls` now also drops `w:hyperlink/@w:tooltip` and
+`@w:docLocation` and strips a `HYPERLINK` field code's address while
+keeping its `\l` anchor, none of which the object-graph unlink ever
+covered. `clean_spell_grammar_state` now also removes `w:proofErr`, the
+spelling/grammar marks that record which words the authoring machine's
+dictionary did not know.
+
+Two story surfaces are reported and never removed:
+`w:lastRenderedPageBreak` (removal belongs to `clean_editor_state`) and
+SmartArt text in `word/diagrams/data*.xml`, which the redaction pipeline
+does not scan at all -- it is flagged `SMARTART_NOT_SCANNED` and listed in
+the inventory's `content_leakage`, alongside hidden text, deleted text,
+field caches, altChunk content and web-video embeds. That list is capped
+by `MARCUT_INVENTORY_MAX_LEAKS` (500).
 
 ## Image Metadata Stripping
 
