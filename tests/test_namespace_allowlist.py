@@ -38,6 +38,7 @@ PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DSP = "http://schemas.microsoft.com/office/drawing/2008/diagram"
 DS = "http://schemas.openxmlformats.org/officeDocument/2006/customXmlDataProperties"
 V = "urn:schemas-microsoft-com:vml"
 O = "urn:schemas-microsoft-com:office:office"  # noqa: E741 - the OOXML prefix
@@ -54,6 +55,10 @@ _CONTENT_TYPES = (
     'officedocument.wordprocessingml.document.main+xml"/>'
     '<Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-'
     'officedocument.drawingml.chart+xml"/>'
+    '<Override PartName="/word/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-'
+    'officedocument.drawingml.diagramData+xml"/>'
+    '<Override PartName="/word/diagrams/drawing1.xml" '
+    'ContentType="application/vnd.ms-office.drawingml.diagramDrawing+xml"/>'
     "</Types>"
 )
 
@@ -73,6 +78,8 @@ _DOC_RELS = (
     'relationships/chart" Target="charts/chart1.xml"/>'
     '<Relationship Id="rId12" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
     'relationships/image" Target="media/image1.png"/>'
+    '<Relationship Id="rId13" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+    'relationships/diagramData" Target="diagrams/data1.xml"/>'
     "</Relationships>"
 )
 
@@ -122,7 +129,7 @@ _DOCUMENT = (
     '<wp:docPr id="3" name="Diagram 1"/>'
     "<a:graphic><a:graphicData "
     'uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">'
-    "<dgm:relIds/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    '<dgm:relIds r:dm="rId13"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>' 
     # 5. OMML equation
     "<w:p><m:oMathPara><m:oMath><m:r><m:t>E=mc2</m:t></m:r></m:oMath></m:oMathPara></w:p>"
     # 6. a genuinely foreign vocabulary: this one must go
@@ -146,6 +153,36 @@ SURVIVORS = (
 )
 
 
+#: The SmartArt pair: the diagram's own model (``dgm:``, ECMA) and Word's
+#: cached rendering of it (``dsp:``, a Microsoft namespace that is
+#: nonetheless the whole body of its part).
+SMARTART_TEXT = "Priya Raghavan, Regional Director"
+
+_DIAGRAM_DATA = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<dgm:dataModel xmlns:dgm="{DGM}" xmlns:a="{A}">'
+    '<dgm:ptLst><dgm:pt modelId="{0001}"><dgm:t><a:p><a:r><a:t>'
+    f"{SMARTART_TEXT}"
+    "</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>"
+)
+
+_DIAGRAM_DRAWING = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<dsp:drawing xmlns:dsp="{DSP}" xmlns:a="{A}">'
+    "<dsp:spTree><dsp:sp><dsp:txBody><a:p><a:r><a:t>"
+    f"{SMARTART_TEXT}"
+    "</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>"
+)
+
+_DIAGRAM_RELS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    '<Relationship Id="rIdDiagramDrawing" '
+    'Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" '
+    'Target="drawing1.xml"/></Relationships>'
+)
+
+
 def _png() -> bytes:
     from tests import binary_fixtures as bfx
 
@@ -160,6 +197,9 @@ def _build(path: Path) -> None:
         z.writestr("word/document.xml", _DOCUMENT)
         z.writestr("word/charts/chart1.xml", _CHART)
         z.writestr("word/media/image1.png", _png())
+        z.writestr("word/diagrams/data1.xml", _DIAGRAM_DATA)
+        z.writestr("word/diagrams/drawing1.xml", _DIAGRAM_DRAWING)
+        z.writestr("word/diagrams/_rels/data1.xml.rels", _DIAGRAM_RELS)
 
 
 def _scrub(source: Path, tmp_path: Path, preset: str) -> Path:
@@ -216,6 +256,15 @@ class TestPolicy:
         assert ns_policy.classify_namespace(DS) == ns_policy.OOXML
         assert ns_policy.classify_namespace(W10) == ns_policy.OOXML
         assert ns_policy.classify_namespace(V) == ns_policy.OOXML
+        # Microsoft-hosted, but the whole body of a part: content.
+        assert ns_policy.classify_namespace(DSP) == ns_policy.OOXML
+        # Microsoft-hosted decorations of an ECMA part: extensions.
+        for extension in (
+            "http://schemas.microsoft.com/office/drawing/2010/main",
+            "http://schemas.microsoft.com/office/drawing/2016/SVG/main",
+            "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+        ):
+            assert ns_policy.classify_namespace(extension) == ns_policy.MS_EXTENSION
         assert ns_policy.classify_namespace(
             "http://schemas.microsoft.com/office/word/2010/wordml"
         ) == ns_policy.MS_EXTENSION
@@ -260,6 +309,26 @@ class TestScrubKeepsDocumentContent:
             chart = z.read("word/charts/chart1.xml").decode("utf-8")
         assert f"{{{C}}}chartSpace" in _names_in(scrubbed, "word/charts/chart1.xml")
         assert "barChart" in chart
+
+    def test_the_smartart_drawing_cache_survives(self, rich_docx, tmp_path, preset):
+        """``dsp:`` is the whole body of ``word/diagrams/drawing*.xml``.
+
+        It was classed as a Microsoft *extension*, so
+        ``clean_microsoft_extension_xml`` -- on by default and under
+        ``maximum`` -- emptied the part to ``<dsp:drawing/>`` and deleted
+        the visible SmartArt from shipped output. Same failure family as
+        the ``cx:`` chart-part defect.
+        """
+        scrubbed = _scrub(rich_docx, tmp_path, preset)
+        with zipfile.ZipFile(scrubbed) as z:
+            assert "word/diagrams/drawing1.xml" in z.namelist()
+            drawing = z.read("word/diagrams/drawing1.xml").decode("utf-8")
+            data = z.read("word/diagrams/data1.xml").decode("utf-8")
+        names = _names_in(scrubbed, "word/diagrams/drawing1.xml")
+        assert f"{{{DSP}}}sp" in names
+        assert f"{{{A}}}t" in names
+        assert SMARTART_TEXT in drawing
+        assert SMARTART_TEXT in data
 
     def test_the_output_validates(self, rich_docx, tmp_path, preset):
         scrubbed = _scrub(rich_docx, tmp_path, preset)

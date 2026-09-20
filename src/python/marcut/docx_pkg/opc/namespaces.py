@@ -155,6 +155,34 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
 #:   output (P6, same failure family as the P5 allow-list bug).
 #: * ``cs:`` (chartStyle) and ``c16``-era chart colour parts
 #:   (``word/charts/style*.xml``, ``colors*.xml``) are likewise whole parts.
+#: * ``dsp:`` (``.../drawing/2008/diagram``) is the entire body of
+#:   ``word/diagrams/drawing*.xml``, Word's cached rendering of a SmartArt
+#:   graphic -- the copy the reader actually sees. Classifying it as an
+#:   extension reduced that part to an empty ``<dsp:drawing/>`` whenever
+#:   ``clean_microsoft_extension_xml`` was on (the dataclass default and
+#:   the ``maximum`` preset), so a scrub deleted the visible SmartArt from
+#:   shipped output. Same defect family as ``cx:`` above.
+#:
+#: The test that decides the bucket is *whole part*, not *drawing*: a
+#: vocabulary whose elements are the body of a part is content, one whose
+#: elements decorate a part written in an ECMA vocabulary is an extension.
+#: The other Microsoft drawing namespaces were re-checked against it and
+#: stay extensions:
+#:
+#: * ``a14`` (``.../drawing/2010/main``) lives inside ``a:extLst`` on a
+#:   picture or shape -- artistic effects, ``useLocalDpi``, the edited-image
+#:   layer. The picture itself is ``pic:``/``a:blip``, which is ECMA and
+#:   never touched, so removing ``a14`` loses an effect, not the drawing.
+#: * ``asvg`` (``.../drawing/2016/SVG/main``) is an ``a:ext`` beside the
+#:   raster ``a:blip`` Word always writes for an SVG picture; the picture
+#:   still renders from that blip.
+#: * ``wps``/``wpg``/``wpc`` (``.../word/2010/wordprocessing*``) carry
+#:   text-box and canvas content, but only ever inside
+#:   ``mc:AlternateContent``, whose ``mc:Fallback`` holds the same text as
+#:   Part 4 VML -- which is OOXML here and is what ``clean_alternate_content``
+#:   promotes. The visible text survives either way.
+#: * ``c14``/``c15``/``c16`` chart extensions annotate a ``c:chartSpace``
+#:   part whose body is ECMA, unlike ``cx:``/``cs:``, which *are* the body.
 #:
 #: Matched by prefix because each is versioned per Office release.
 MS_CONTENT_PREFIXES = (
@@ -162,6 +190,7 @@ MS_CONTENT_PREFIXES = (
     "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex",
     "http://schemas.microsoft.com/office/drawing/2012/chartStyle",
     "http://schemas.microsoft.com/office/drawing/2011/diagram",
+    "http://schemas.microsoft.com/office/drawing/2008/diagram",
 )
 
 #: Microsoft's post-ECMA extension namespaces. Matched by prefix because
