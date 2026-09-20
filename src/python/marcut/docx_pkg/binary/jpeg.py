@@ -25,9 +25,17 @@ from . import icc, tiff
 from ._reader import MAX_PIXEL_CHUNKS, MAX_SEGMENTS, BoundedReader
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
-__all__ = ["DROPPED_MARKERS", "MAGIC", "inspect", "is_jpeg", "strip"]
+__all__ = ["DROPPED_MARKERS", "MAGIC", "SNIFF_MAGIC", "inspect", "is_jpeg", "strip"]
 
+#: The ``SOI`` marker, and exactly what ``strip`` writes to open its output.
 MAGIC = b"\xff\xd8"
+
+#: What identifies a JPEG. ``SOI`` alone is two bytes, and two bytes match
+#: far too much: any file whose first two bytes happen to be ``FF D8``
+#: sniffed as JPEG, failed to parse, and was then reported as a damaged
+#: image rather than as the unrecognized format it is. Every real JPEG
+#: follows ``SOI`` immediately with another marker's ``FF``.
+SNIFF_MAGIC = b"\xff\xd8\xff"
 
 _SOI = 0xD8
 _EOI = 0xD9
@@ -61,7 +69,7 @@ DROPPED_MARKERS = frozenset({_APP1, *range(0xE3, 0xEE), 0xEF, _COM})
 
 
 def is_jpeg(data: bytes) -> bool:
-    return data.startswith(MAGIC)
+    return data.startswith(SNIFF_MAGIC)
 
 
 @dataclass(frozen=True)

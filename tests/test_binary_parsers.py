@@ -65,6 +65,20 @@ class TestSniff:
         assert binary.sniff(b"not an image at all") is Format.UNKNOWN
         assert binary.strip_media(b"nope").unsupported
 
+    def test_soi_alone_is_not_a_jpeg(self):
+        """``FF D8`` is two bytes; a real JPEG follows it with a marker.
+
+        Sniffing on ``SOI`` alone claimed every file whose first two bytes
+        happened to match, which then surfaced as "a damaged image we could
+        not parse" instead of "a format we do not handle".
+        """
+        assert binary.sniff(b"\xff\xd8" + b"hello, not a jpeg") is Format.UNKNOWN
+        assert binary.sniff(b"\xff\xd8\xff\xe0" + b"\x00" * 8) is Format.JPEG
+
+    def test_a_truncated_real_jpeg_is_still_recognized(self):
+        """Truncation must stay "damaged JPEG", not become "unknown"."""
+        assert binary.sniff(fx.build_jpeg()[:40]) is Format.JPEG
+
 
 class TestJpeg:
     def test_inspect_finds_every_injected_segment(self):
