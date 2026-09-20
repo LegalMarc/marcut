@@ -4911,6 +4911,80 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// S6 review F1: a non-persisted recommended-settings scrub must not leave the
+    /// override behind in the process environment. The inspect path reads
+    /// `MARCUT_METADATA_*` straight off the process env (Python's
+    /// `_metadata_settings_from_env`) and applies nothing of its own, so a missing
+    /// restore made the very next re-inspect evaluate the document against settings the
+    /// user declined to save. Asserted on the two bridge calls' `envAtCall`: the scrub
+    /// carries the override, the following inspect carries the saved settings again.
+    @MainActor
+    func testOverridingSettingsScrubRestoresMetadataEnvironmentForTheNextInspect() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+        let saved = MetadataCleaningSettings.balanced
+        saved.save(defaults: defaults)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        // This test mutates the process environment the same way the app does; put the
+        // three keys back afterwards so it cannot bleed into another test.
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // The state a real session is in before the explorer's action: the saved settings
+        // are what the process environment carries (any redact/report-only run applies them).
+        viewModel.applyMetadataSettingsEnvironment(saved, context: "test baseline")
+
+        var recommended = saved
+        recommended.cleanEditorState = true
+        recommended.cleanChartCaches = true
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: recommended)
+        XCTAssertTrue(ran)
+
+        await viewModel.processRunner.generateMetadataReport(
+            forFileAt: source,
+            item: item,
+            kind: .postScrubInspect,
+            runner: runner
+        )
+
+        let scrubCall = try XCTUnwrap(runner.recorder.events.first { $0.method == "scrubMetadataOnlyAsync" })
+        let scrubJSON = try XCTUnwrap(scrubCall.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        XCTAssertEqual(
+            try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(scrubJSON.utf8)),
+            recommended,
+            "the overridden scrub itself must still carry the recommended settings"
+        )
+
+        let inspectCall = try XCTUnwrap(runner.recorder.events.first { $0.method == "inspectMetadataAsync" })
+        let inspectJSON = try XCTUnwrap(inspectCall.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        XCTAssertEqual(
+            try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(inspectJSON.utf8)),
+            saved,
+            "the inspect after a non-persisted scrub must see the saved settings, not the override"
+        )
+        XCTAssertEqual(
+            inspectCall.envAtCall["MARCUT_METADATA_PRESET"],
+            saved.detectPreset().rawValue,
+            "the preset must be restored too, or the inspect reports a custom preset"
+        )
+    }
+
     /// The explorer's action persists only when the checkbox asked it to, and
     /// persists before the run rather than after it.
     @MainActor
