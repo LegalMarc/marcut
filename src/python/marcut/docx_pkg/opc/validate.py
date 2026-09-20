@@ -26,7 +26,7 @@ from __future__ import annotations
 import os
 import zipfile
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..xml_utils import _safe_fromstring
 from . import names as part_names
@@ -384,64 +384,33 @@ def _check_bookmarks(root, part_name, result: IntegrityResult) -> None:
         result.add("BOOKMARK_UNBALANCED", part_name, f"bookmark id {orphan}")
 
 
-#: Built-in style ids a document may reference without defining, because
-#: the consumer supplies the definition (ECMA-376 Part 1 s17.7.4, "latent"
-#: styles). Word writes ``<w:rStyle w:val="FootnoteReference"/>`` into
-#: ``footnotes.xml`` of a document whose ``styles.xml`` never mentions it
-#: and opens it without complaint -- so treating that as a dangling
-#: reference was a false positive, and it fired on the input side of the
-#: sample corpus before any scrub touched the file.
-#:
-#: Ids, not names: a latent style's id is its name with the spaces and
-#: punctuation removed, which is the spelling a ``w:val`` carries. Matching
-#: is case-insensitive because the id is a string comparison in Word, and
-#: third-party writers vary the casing.
-BUILT_IN_STYLE_IDS: FrozenSet[str] = frozenset(name.lower() for name in (
-    "Normal", "NormalWeb", "NoSpacing", "Default", "DefaultParagraphFont",
-    "Heading1", "Heading2", "Heading3", "Heading4", "Heading5",
-    "Heading6", "Heading7", "Heading8", "Heading9",
-    "Title", "TitleChar", "Subtitle", "SubtitleChar",
-    "Quote", "QuoteChar", "IntenseQuote", "IntenseQuoteChar",
-    "Emphasis", "IntenseEmphasis", "Strong", "SubtleEmphasis",
-    "SubtleReference", "IntenseReference", "BookTitle",
-    "Hyperlink", "FollowedHyperlink", "UnresolvedMention",
-    "Header", "HeaderChar", "Footer", "FooterChar",
-    "PageNumber", "LineNumber",
-    "FootnoteText", "FootnoteTextChar", "FootnoteReference",
-    "EndnoteText", "EndnoteTextChar", "EndnoteReference",
-    "CommentReference", "CommentText", "CommentTextChar",
-    "CommentSubject", "CommentSubjectChar",
-    "BalloonText", "BalloonTextChar", "Revision",
-    "Caption", "TableofFigures", "TableofAuthorities", "TOAHeading",
-    "Index1", "Index2", "Index3", "Index4", "Index5",
-    "Index6", "Index7", "Index8", "Index9", "IndexHeading",
-    "TOC1", "TOC2", "TOC3", "TOC4", "TOC5",
-    "TOC6", "TOC7", "TOC8", "TOC9", "TOCHeading",
-    "ListParagraph", "ListParagraphChar",
-    "List", "List2", "List3", "List4", "List5",
-    "ListBullet", "ListBullet2", "ListBullet3", "ListBullet4", "ListBullet5",
-    "ListNumber", "ListNumber2", "ListNumber3", "ListNumber4", "ListNumber5",
-    "ListContinue", "ListContinue2", "ListContinue3", "ListContinue4",
-    "ListContinue5",
-    "BodyText", "BodyTextChar", "BodyText2", "BodyText3",
-    "BodyTextFirstIndent", "BodyTextFirstIndent2",
-    "BodyTextIndent", "BodyTextIndent2", "BodyTextIndent3",
-    "BlockText", "PlainText", "PlainTextChar",
-    "NoList", "NormalIndent", "NoteHeading", "Closing", "Signature",
-    "Date", "Salutation", "Subtitle2",
-    "MessageHeader", "EnvelopeAddress", "EnvelopeReturn",
-    "MacroText", "DocumentMap", "HTMLPreformatted",
-    "HTMLAddress", "HTMLCite", "HTMLCode", "HTMLDefinition",
-    "HTMLKeyboard", "HTMLSample", "HTMLTypewriter", "HTMLVariable",
-    "TableNormal", "TableGrid", "TableGridLight", "NoSpacingChar",
-    "PlaceholderText", "Bibliography",
-    "MacroTextChar", "HTMLPreformattedChar", "PlainTableStyle",
-))
 
 
 def _style_ids(pkg: OpcPackage) -> Optional[Set[str]]:
-    """Every style id ``word/styles.xml`` defines, plus the latent ones it
-    declares by name in ``w:latentStyles/w:lsdException``."""
+    """Every style id a document may legitimately reference.
+
+    Three sources, all of them the *document's own*:
+
+    * the ``w:style`` definitions in ``word/styles.xml``;
+    * the latent styles its ``w:latentStyles/w:lsdException`` entries
+      declare by name -- ECMA-376 Part 1 s17.7.4: the consumer supplies
+      the definition, so a reference to one is not dangling. A latent
+      style's id is its name with the spaces removed, which is the
+      spelling a ``w:val`` carries;
+    * the linked character style of each of those, ``<id>Char``. Word
+      writes ``<w:rStyle w:val="FootnoteTextChar"/>`` against a
+      ``footnote text`` latent style without declaring the ``Char`` half
+      anywhere, and generates it on open.
+
+    Deliberately *not* a transcribed list of the ~370 ECMA-376 built-ins:
+    such a list is both incomplete (it held ~150) and globally permissive
+    -- it would accept ``Heading1`` in a document that has no headings and
+    no latent-style table, which is exactly the dangling reference this
+    check exists to find. An issue the *input* already had is suppressed
+    by the baseline diff every caller computes (``scrub_metadata_only``,
+    and ``_baseline_issues`` in the package-probe tests), which is the
+    right place for it: it is a property of that file, not of the format.
+    """
     root = pkg.xml_of("word/styles.xml")
     if root is None:
         return None
@@ -454,7 +423,7 @@ def _style_ids(pkg: OpcPackage) -> Optional[Set[str]]:
         name = exception.get(f"{{{_W}}}name")
         if name:
             defined.add(name.replace(" ", ""))
-    return defined
+    return defined | {f"{value}Char" for value in defined if value}
 
 
 #: Elements whose ``w:val`` names a style id. The last two are
@@ -471,8 +440,7 @@ def _check_style_refs(root, part_name, style_ids: Set[str], result: IntegrityRes
             value = element.get(f"{{{_W}}}val")
             if not value:
                 continue
-            lowered = value.lower()
-            if lowered in known or lowered in BUILT_IN_STYLE_IDS:
+            if value.lower() in known:
                 continue
             result.add("STYLE_REF_DANGLING", part_name, f"w:{tag} {value}")
 

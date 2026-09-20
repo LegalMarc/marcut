@@ -212,8 +212,67 @@ class TestChartExIsContent:
 
 
 class TestBuiltInStyleReferences:
-    def test_built_in_style_reference_is_not_reported_as_dangling(self, tmp_path: Path):
+    def test_a_latent_built_in_style_is_not_reported_as_dangling(self, tmp_path: Path):
+        """``FootnoteReference`` resolves through the document's *own*
+        ``w:lsdException`` table, not through a transcribed built-in list
+        (P6-D1). A document that declares no latent styles and references
+        an id it never defines is reported -- and, when that is the input's
+        own defect, suppressed by the baseline diff every caller computes."""
         path = tmp_path / "builtin-style.docx"
+        document = Document()
+        document.add_paragraph("Body.")
+        document.save(str(path))
+        with zipfile.ZipFile(path) as zin:
+            document_xml = zin.read("word/document.xml").decode()
+            styles_xml = zin.read("word/styles.xml").decode()
+        styled = document_xml.replace(
+            "<w:r>", '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>', 1
+        )
+        styles_xml = styles_xml.replace(
+            "</w:styles>",
+            '<w:latentStyles w:count="376">'
+            '<w:lsdException w:name="footnote reference"/>'
+            "</w:latentStyles></w:styles>",
+            1,
+        )
+        _patch_zip(path, {
+            "word/document.xml": styled.encode(),
+            "word/styles.xml": styles_xml.encode(),
+        })
+
+        result = validate_package(str(path))
+        assert not [i for i in result.issues if i.code == "STYLE_REF_DANGLING"], result.issues
+
+    def test_the_linked_Char_half_of_a_latent_style_resolves_too(self, tmp_path: Path):
+        """Word writes ``FootnoteTextChar`` against a ``footnote text``
+        latent style and generates the linked character style on open."""
+        path = tmp_path / "builtin-char-style.docx"
+        document = Document()
+        document.add_paragraph("Body.")
+        document.save(str(path))
+        with zipfile.ZipFile(path) as zin:
+            document_xml = zin.read("word/document.xml").decode()
+            styles_xml = zin.read("word/styles.xml").decode()
+        styled = document_xml.replace(
+            "<w:r>", '<w:r><w:rPr><w:rStyle w:val="FootnoteTextChar"/></w:rPr>', 1
+        )
+        styles_xml = styles_xml.replace(
+            "</w:styles>",
+            '<w:latentStyles w:count="376">'
+            '<w:lsdException w:name="footnote text"/>'
+            "</w:latentStyles></w:styles>",
+            1,
+        )
+        _patch_zip(path, {
+            "word/document.xml": styled.encode(),
+            "word/styles.xml": styles_xml.encode(),
+        })
+
+        result = validate_package(str(path))
+        assert not [i for i in result.issues if i.code == "STYLE_REF_DANGLING"], result.issues
+
+    def test_a_built_in_id_with_no_latent_table_is_reported(self, tmp_path: Path):
+        path = tmp_path / "builtin-no-latent.docx"
         document = Document()
         document.add_paragraph("Body.")
         document.save(str(path))
@@ -224,8 +283,8 @@ class TestBuiltInStyleReferences:
         )
         _patch_zip(path, {"word/document.xml": styled.encode()})
 
-        result = validate_package(str(path))
-        assert not [i for i in result.issues if i.code == "STYLE_REF_DANGLING"], result.issues
+        codes = {i.code for i in validate_package(str(path)).issues}
+        assert "STYLE_REF_DANGLING" in codes
 
     def test_an_unknown_style_reference_is_still_reported(self, tmp_path: Path):
         path = tmp_path / "unknown-style.docx"
