@@ -143,6 +143,19 @@ class Token:
         return Severity.INFO if self.expected_preserved else Severity.HIGH
 
 
+#: Lower is more conservative: report it rather than explain it away.
+_SEVERITY_RANK = {
+    "critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4,
+}
+
+
+def _conservativeness(token: "Token") -> Tuple[bool, int]:
+    return (
+        token.expected_preserved,
+        _SEVERITY_RANK.get(getattr(token.severity, "value", ""), 9),
+    )
+
+
 @dataclass
 class TokenSet:
     """The tokens to look for, plus the one compiled pattern that finds them."""
@@ -167,7 +180,20 @@ class TokenSet:
         document with two hundred tokens would otherwise be two hundred
         passes over every part.
         """
-        self._by_text = {token.text.lower(): token for token in self.tokens}
+        # F7: two tokens can share a text and differ in class and in the
+        # setting that governs them (an org name that is also a UNC host,
+        # a guid reported by two surfaces). The lookup is by text, so the
+        # *most conservative* of them has to win: a token whose setting is
+        # on outranks one that is expected to survive, and a higher
+        # severity outranks a lower one. Keeping whichever happened to be
+        # inserted last would let a disabled setting silence a hit the
+        # user did ask to have removed.
+        self._by_text = {}
+        for token in self.tokens:
+            key = token.text.lower()
+            existing = self._by_text.get(key)
+            if existing is None or _conservativeness(token) < _conservativeness(existing):
+                self._by_text[key] = token
         if not self.tokens:
             self._pattern = None
             return

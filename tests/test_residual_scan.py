@@ -272,6 +272,48 @@ def _token_set(*tokens: Token, check_rsids: bool = False):
     return token_set
 
 
+class TestCollidingTokens:
+    """F7: the scan's lookup is by text, so two tokens that share one have
+    to resolve to the most conservative of them."""
+
+    def _colliding(self, first_enabled: bool):
+        return _token_set(
+            Token(
+                text="LEAKHOST", token_class="org",
+                setting="clean_custom_properties", setting_enabled=first_enabled,
+            ),
+            Token(
+                text="LEAKHOST", token_class="username",
+                setting="clean_unc_paths", setting_enabled=not first_enabled,
+            ),
+        )
+
+    @pytest.mark.parametrize("first_enabled", [True, False])
+    def test_the_token_whose_setting_is_on_wins(self, first_enabled):
+        token_set = self._colliding(first_enabled)
+        hits = token_set.find("value LEAKHOST here")
+        assert hits
+        token = hits[0][0]
+        assert token.expected_preserved is False
+        assert token.severity is Severity.HIGH
+
+    def test_a_collision_is_reported_as_a_real_residual(self, tmp_path):
+        path = tmp_path / "collide.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>LEAKHOST</dc:creator></cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(pkg, self._colliding(False))
+        hit = next(r for r in residuals if r.part == "docProps/core.xml")
+        assert hit.expected_preserved is False
+
+
 class TestXmlScanning:
     @pytest.fixture()
     def document(self, tmp_path):
