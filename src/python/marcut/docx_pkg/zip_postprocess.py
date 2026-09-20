@@ -483,6 +483,16 @@ def _references_rel(element, rel_ids: Iterable[str]) -> bool:
     return any(ref.r_id in wanted for ref in iter_r_references(element))
 
 
+def _still_attached(element, root) -> bool:
+    """``element`` is still in ``root``'s tree, not inside an already-removed one."""
+    node = element
+    while node is not None:
+        if node is root:
+            return True
+        node = node.getparent()
+    return False
+
+
 def _object_placeholder_run():
     run = etree.Element(qn("w:r"))
     text = etree.SubElement(run, qn("w:t"))
@@ -513,23 +523,39 @@ def _prune_removed_object_refs(root, rel_ids) -> bool:
         if parent is not None:
             parent.remove(element)
             changed = True
+    # One object becomes one placeholder. Word wraps an embedded object in
+    # ``mc:AlternateContent`` with a ``mc:Choice`` and a ``mc:Fallback``
+    # that present *the same* object two ways, so pruning each branch left
+    # two ``[REDACTED DATA OBJECT]`` runs for one object inside a container
+    # whose branches carried no alternative content any more.
+    # ``probes/media._replacement_target`` already answers exactly this
+    # question for pictures -- climb to the ``mc:AlternateContent``
+    # ancestor, stopping at the enclosing ``w:p`` -- so it is reused rather
+    # than re-derived here.
+    from .probes.media import _replacement_target
+
+    targets: Dict[int, Any] = {}
     for tag in _OBJECT_TAGS:
-        for element in list(root.iter(tag)):
+        for element in root.iter(tag):
             if not _references_rel(element, rel_ids):
                 continue
-            parent = element.getparent()
-            if parent is None:
-                continue
-            index = parent.index(element)
-            parent.remove(element)
-            if parent.tag == qn("w:r"):
-                if len(parent) == 0:
-                    text = etree.SubElement(parent, qn("w:t"))
-                    text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
-                    text.text = PLACEHOLDER_OBJECT_TEXT
-            else:
-                parent.insert(index, _object_placeholder_run())
-            changed = True
+            target = _replacement_target(element)
+            targets.setdefault(id(target), target)
+
+    for target in targets.values():
+        parent = target.getparent()
+        if parent is None or not _still_attached(target, root):
+            continue
+        index = parent.index(target)
+        parent.remove(target)
+        if parent.tag == qn("w:r"):
+            if len(parent) == 0:
+                text = etree.SubElement(parent, qn("w:t"))
+                text.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+                text.text = PLACEHOLDER_OBJECT_TEXT
+        else:
+            parent.insert(index, _object_placeholder_run())
+        changed = True
     return changed
 
 
@@ -538,6 +564,7 @@ def _transform_entry(
     data: bytes,
     settings: MetadataCleaningSettings,
     plan: "RemovalPlan",
+    ctx: Any = None,
 ) -> Tuple[bytes, bool]:
     """Stream phase: the legacy per-entry transform chain, unchanged.
 
@@ -565,8 +592,21 @@ def _transform_entry(
             if _prune_removed_object_refs(root, object_refs):
                 data = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
                 any_change = True
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - reported, not swallowed
+            # This part keeps an ``r:id`` pointing at an embedding that is
+            # gone, which ``opc/validate.py`` fails the output on
+            # (``R_REF_DANGLING``). Silently passing here is how that
+            # arrived at the validation gate with no explanation of which
+            # part failed to be pruned or why.
+            if ctx is not None:
+                ctx.warnings.append({
+                    "code": "OLE_REF_PRUNE_FAILED",
+                    "message": (
+                        "References to a removed embedded object could not be pruned "
+                        "from a package part, so the part may still point at it."
+                    ),
+                    "details": f"{name}: {type(exc).__name__}: {exc}",
+                })
 
     if settings.clean_embedded_fonts and name == "word/fontTable.xml":
         root = _safe_fromstring(data)
@@ -812,7 +852,7 @@ class LegacyZipProbe:
             for spec_id in spec_ids:
                 ctx.record(spec_id, Action.REMOVED, part=editor.name, detail=detail, locator_value=editor.name)
             return True
-        data, changed = _transform_entry(editor.name, editor.data, settings, plan)
+        data, changed = _transform_entry(editor.name, editor.data, settings, plan, ctx)
         if changed:
             editor.data = data
             editor.changed = True

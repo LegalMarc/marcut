@@ -550,3 +550,111 @@ class TestRemovedEmbeddingReferences:
 
         assert ok, error
         assert validate_package(str(output)).errors == []
+
+
+class TestAlternateContentObjectPrune:
+    """One embedded object, one placeholder -- even wrapped in mc:.
+
+    Word presents a single embedded object as an ``mc:AlternateContent``
+    with a ``mc:Choice`` and a ``mc:Fallback`` that carry *the same*
+    object two ways. The prune walked every ``w:object`` independently, so
+    it wrote two ``[REDACTED DATA OBJECT]`` runs for one object and left
+    behind an ``mc:AlternateContent`` whose branches no longer contained
+    any alternative content. ``probes/media._replacement_target`` already
+    answers this question for pictures, and the prune now reuses it.
+    """
+
+    W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    O_NS = "urn:schemas-microsoft-com:office:office"
+
+    def _document(self) -> bytes:
+        obj = (
+            f'<w:object xmlns:w="{self.W_NS}"><o:OLEObject r:id="rIdGone" '
+            f'ProgID="Excel.Sheet"/></w:object>'
+        )
+        return (
+            f'<?xml version="1.0"?><w:document xmlns:w="{self.W_NS}" '
+            f'xmlns:r="{self.R_NS}" xmlns:mc="{self.MC_NS}" xmlns:o="{self.O_NS}">'
+            "<w:body><w:p>"
+            '<mc:AlternateContent>'
+            f'<mc:Choice Requires="wps"><w:r>{obj}</w:r></mc:Choice>'
+            f'<mc:Fallback><w:r>{obj}</w:r></mc:Fallback>'
+            "</mc:AlternateContent>"
+            "</w:p></w:body></w:document>"
+        ).encode("utf-8")
+
+    def _pruned_root(self):
+        from marcut.docx_pkg.xml_utils import _safe_fromstring
+        from marcut.docx_pkg.zip_postprocess import _prune_removed_object_refs
+
+        root = _safe_fromstring(self._document())
+        assert _prune_removed_object_refs(root, {"rIdGone"})
+        return root
+
+    def test_one_object_yields_one_placeholder(self):
+        root = self._pruned_root()
+        texts = [
+            el.text for el in root.iter(f"{{{self.W_NS}}}t")
+            if el.text == PLACEHOLDER_OBJECT_TEXT
+        ]
+        assert len(texts) == 1, f"expected one placeholder, got {len(texts)}"
+
+    def test_the_empty_alternate_content_container_is_gone(self):
+        root = self._pruned_root()
+        assert root.find(f".//{{{self.MC_NS}}}AlternateContent") is None
+        assert root.find(f".//{{{self.W_NS}}}object") is None
+
+    def test_a_bare_object_is_unaffected(self):
+        """The mc: handling must not change the plain case."""
+        from marcut.docx_pkg.xml_utils import _safe_fromstring
+        from marcut.docx_pkg.zip_postprocess import _prune_removed_object_refs
+
+        document = (
+            f'<?xml version="1.0"?><w:document xmlns:w="{self.W_NS}" '
+            f'xmlns:r="{self.R_NS}" xmlns:o="{self.O_NS}"><w:body><w:p>'
+            f'<w:r><w:object><o:OLEObject r:id="rIdGone"/></w:object></w:r>'
+            "</w:p></w:body></w:document>"
+        ).encode("utf-8")
+        root = _safe_fromstring(document)
+        assert _prune_removed_object_refs(root, {"rIdGone"})
+        texts = [
+            el.text for el in root.iter(f"{{{self.W_NS}}}t")
+            if el.text == PLACEHOLDER_OBJECT_TEXT
+        ]
+        assert len(texts) == 1
+
+    def test_an_unreferenced_object_survives(self):
+        from marcut.docx_pkg.xml_utils import _safe_fromstring
+        from marcut.docx_pkg.zip_postprocess import _prune_removed_object_refs
+
+        root = _safe_fromstring(self._document())
+        assert not _prune_removed_object_refs(root, {"rIdOther"})
+        assert root.find(f".//{{{self.MC_NS}}}AlternateContent") is not None
+
+
+def test_a_failed_object_prune_is_reported(referenced_embeddings_docx, monkeypatch):
+    """G: the F1 prune's ``except Exception`` used to ``pass``.
+
+    A part that cannot be pruned keeps an ``r:id`` pointing at an embedding
+    that is gone, which ``opc/validate.py`` fails the output on
+    (``R_REF_DANGLING``) with no clue as to which part or why. The failure
+    now reaches the report as ``OLE_REF_PRUNE_FAILED``.
+    """
+    from marcut.docx_pkg import zip_postprocess
+
+    def _boom(root, rel_ids):
+        raise ValueError("synthetic prune failure")
+
+    monkeypatch.setattr(zip_postprocess, "_prune_removed_object_refs", _boom)
+
+    settings = MetadataCleaningSettings.from_preset("none")
+    settings.clean_ole_objects = True
+    warnings: list = []
+    rewrite_docx_zip(referenced_embeddings_docx, settings, warnings=warnings)
+
+    codes = [w.get("code") for w in warnings]
+    assert "OLE_REF_PRUNE_FAILED" in codes, codes
+    reported = next(w for w in warnings if w.get("code") == "OLE_REF_PRUNE_FAILED")
+    assert "synthetic prune failure" in reported.get("details", "")
