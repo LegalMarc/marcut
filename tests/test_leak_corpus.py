@@ -14,6 +14,10 @@ Under ``balanced``, only what that preset deliberately leaves alone may.
 """
 from __future__ import annotations
 
+import json
+import os
+import zipfile
+
 import docx
 import pytest
 
@@ -240,3 +244,126 @@ class TestFieldSurfacesLeftOn:
     def test_the_output_is_still_a_valid_package(self, result):
         assert result["integrity"].ok
         docx.Document(result["output"])
+
+
+class TestSmartArtRedaction:
+    """P9: the one leak in this corpus the scrub cannot close.
+
+    SmartArt text is visible document content, so no metadata setting
+    removes it -- until P9 nothing scanned it either, and a name typed
+    into an org chart survived a full run. The eval mirrors the rest of
+    this module: plant the token, run the real path, then grep the output
+    ZIP's own bytes for it with no reference to the index or the report
+    that claim it was replaced. Word keeps the string twice (the data
+    model and its cached drawing), so both copies have to come back
+    redacted (R17).
+    """
+
+    @staticmethod
+    def _run(corpus: str, output: str, report: str, mode: str) -> dict:
+        from marcut import pipeline
+
+        env_keys = (
+            "MARCUT_METADATA_PRESET",
+            "MARCUT_METADATA_SETTINGS_JSON",
+            "MARCUT_METADATA_ARGS",
+            "MARCUT_SCRUB_REPORT_PATH",
+        )
+        previous = {key: os.environ.get(key) for key in env_keys}
+        try:
+            for key in env_keys:
+                os.environ.pop(key, None)
+            # ``none`` isolates the redaction from the metadata scrub, the
+            # same split tests/test_docx_part_coverage.py uses.
+            os.environ["MARCUT_METADATA_PRESET"] = "none"
+            code, _timings = pipeline.run_redaction(
+                input_path=corpus, output_path=output, report_path=report,
+                mode=mode, model_id="mock", chunk_tokens=400, overlap=40,
+                temperature=0.0, seed=7, debug=False, backend="mock",
+            )
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        assert code == 0
+        with open(report) as handle:
+            return json.load(handle)
+
+    @pytest.fixture(scope="class")
+    def rules_result(self, tmp_path_factory, corpus) -> dict:
+        directory = tmp_path_factory.mktemp("smartart_rules")
+        output = str(directory / "redacted.docx")
+        report = str(directory / "report.json")
+        return {"output": output, "report": self._run(corpus, output, report, "rules")}
+
+    def test_the_corpus_actually_carries_the_smartart_tokens(self, corpus):
+        present = fx.smartart_leak_tokens_present(corpus)
+        for label in fx.SMARTART_LEAK_TOKENS:
+            assert sorted(present.get(label, [])) == sorted(fx.SMARTART_LEAK_PARTS), (
+                f"{label} was not planted in both diagram parts"
+            )
+
+    def test_the_email_is_gone_from_both_diagram_parts(self, rules_result):
+        survivors = fx.smartart_leak_tokens_present(rules_result["output"])
+        assert "email" not in survivors, survivors
+
+    def test_both_diagram_parts_carry_the_placeholder(self, rules_result):
+        with zipfile.ZipFile(rules_result["output"]) as zf:
+            for part in fx.SMARTART_LEAK_PARTS:
+                raw = zf.read(part).decode("utf-8")
+                assert "[EMAIL_" in raw, f"{part} kept no placeholder"
+
+    def test_the_run_discloses_the_untracked_edit(self, rules_result):
+        warnings = [
+            warning for warning in rules_result["report"].get("warnings", [])
+            if warning.get("code") == "SMARTART_REDACTED_WITHOUT_TRACKING"
+        ]
+        assert len(warnings) == 1
+        for part in fx.SMARTART_LEAK_PARTS:
+            assert part in warnings[0].get("details", "")
+
+    def test_the_spans_name_the_diagram_parts(self, rules_result):
+        parts = {
+            span.get("part") for span in rules_result["report"]["spans"]
+            if span.get("text") == fx.SMARTART_LEAK_TOKENS["email"]
+        }
+        assert parts == set(fx.SMARTART_LEAK_PARTS)
+
+    def test_a_name_span_is_replaced_in_both_copies(self, tmp_path_factory, corpus):
+        """The org-chart case the gap was really about.
+
+        A person's name is an LLM detection, and this suite has no model
+        to run (there is no mock *backend* in the pipeline -- ``mode`` is
+        what the mock tests vary, and rules never find a name). So the
+        span is handed to ``DocxMap`` directly, exactly as the pipeline
+        would after detection, and the assertion is still the independent
+        grep of the output bytes.
+        """
+        directory = tmp_path_factory.mktemp("smartart_name")
+        output = str(directory / "named.docx")
+        token = fx.SMARTART_LEAK_TOKENS["name"]
+
+        dm = DocxMap.load(corpus)
+        spans = []
+        start = dm.text.find(token)
+        while start != -1:
+            spans.append({
+                "start": start, "end": start + len(token),
+                "replacement": "[NAME_1]", "label": "NAME",
+            })
+            start = dm.text.find(token, start + len(token))
+        assert len(spans) == 2, "the name must be indexed in both diagram parts"
+        dm.apply_replacements(spans, track_changes=True)
+        dm.save(output)
+
+        survivors = fx.smartart_leak_tokens_present(output)
+        assert "name" not in survivors, survivors
+        with zipfile.ZipFile(output) as zf:
+            for part in fx.SMARTART_LEAK_PARTS:
+                assert "[NAME_1]" in zf.read(part).decode("utf-8")
+        assert any(
+            warning["code"] == "SMARTART_REDACTED_WITHOUT_TRACKING"
+            for warning in dm.warnings
+        )

@@ -1400,8 +1400,10 @@ class TestSmartArtText:
 
         findings, ctx = inspect_with(SmartArtTextProbe(), alt_chunk_docx)
         assert findings[0].before == ["Priya Raman"]
-        assert findings[0].leak_values == [("smartart_text", "Priya Raman", False)]
-        assert any(w["code"] == "SMARTART_NOT_SCANNED" for w in ctx.warnings)
+        # P9: the redaction scans and replaces this text now, so the leak
+        # is reported as scanned and the "not scanned" warning is gone.
+        assert findings[0].leak_values == [("smartart_text", "Priya Raman", True)]
+        assert not any(w["code"] == "SMARTART_NOT_SCANNED" for w in ctx.warnings)
 
 
 class TestContentLeakageBudget:

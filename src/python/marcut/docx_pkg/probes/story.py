@@ -2021,14 +2021,18 @@ class AltChunksProbe:
 
 
 class SmartArtTextProbe:
-    """Text inside a SmartArt diagram, which the redaction does not scan.
+    """Text inside a SmartArt diagram, which the redaction now scans (P9).
 
     ``word/diagrams/data*.xml`` holds the diagram's own model: each
     ``dgm:pt`` carries ``a:t`` runs that render as visible text in the
-    document. ``DocumentIndex`` walks WordprocessingML story parts, so
-    none of it is indexed and none of it is redacted -- a name typed into
-    an org chart survives the run intact. Reported here; the redaction
-    coverage itself is phase P9.
+    document, and ``word/diagrams/drawing*.xml`` holds Word's cached copy
+    of the same strings. Both are indexed by ``DocumentIndex`` and
+    redacted by ``RevisionWriter`` since P9, so a name typed into an org
+    chart is replaced like any other -- but in place, because DrawingML
+    has no ``w:ins``/``w:del``, which the run discloses once as
+    ``SMARTART_REDACTED_WITHOUT_TRACKING``. Still reported here: the text
+    ships in the output, so the inventory names it as content the reader
+    should look at, now with ``scanned_by_redaction`` true.
     """
 
     id = "story.smartart_text"
@@ -2041,10 +2045,12 @@ class SmartArtTextProbe:
         settings=(),
         scope=Scope.REPORT_ONLY,
         parts=("word/diagrams/data1.xml",),
-        scanned_by_redaction=False,
+        scanned_by_redaction=True,
         explanation=(
-            "SmartArt text lives in the diagram's own data part, which the "
-            "redaction pipeline does not scan, so names in an org chart survive."
+            "SmartArt text lives in the diagram's own data part. The redaction "
+            "pipeline scans and replaces it (P9), but in place: DrawingML "
+            "cannot carry tracked changes, so those edits are not reviewable "
+            "in Word's review pane."
         ),
     )
 
@@ -2064,11 +2070,6 @@ class SmartArtTextProbe:
                     texts.append(text)
             if not texts:
                 continue
-            ctx.warn(
-                "SMARTART_NOT_SCANNED",
-                "A SmartArt diagram carries text the redaction pipeline does not scan.",
-                f"{part.name}: {len(texts)} text item(s)",
-            )
             findings.append(ProbeFinding(
                 part=part.name,
                 locator_kind=LocatorKind.XPATH,
@@ -2077,7 +2078,7 @@ class SmartArtTextProbe:
                 count=len(texts),
                 samples=ctx.sample(texts),
                 leak_values=[
-                    ("smartart_text", text[: ctx.max_excerpt_chars], False)
+                    ("smartart_text", text[: ctx.max_excerpt_chars], True)
                     for text in texts[: ctx.max_samples]
                 ],
             ))

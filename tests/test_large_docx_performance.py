@@ -835,3 +835,109 @@ def test_residual_scan_peak_memory_bounded(tmp_path):
     assert stats["performed"] is True
     assert stats["bytes_scanned"] <= stats["limits"]["max_total_bytes"]
     assert stats["budget_exhausted"] is True
+
+
+def _build_diagram_heavy_docx(path: Path, n_diagrams: int = 200) -> None:
+    """A document carrying ``n_diagrams`` SmartArt diagrams, each with a
+    data part and its cached drawing part (P9). Realistically shaped: ten
+    text points per diagram, two ``a:t`` runs each."""
+    dgm = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+    dsp = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+    a_ns = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    data_ct = "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"
+    drawing_ct = "application/vnd.ms-office.drawingml.diagramDrawing+xml"
+    data_rt = (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+    )
+
+    doc = Document()
+    for idx in range(20):
+        doc.add_paragraph(f"Body paragraph {idx} with ordinary text.")
+    doc.save(path)
+
+    with zipfile.ZipFile(path) as zf:
+        content_types = zf.read("[Content_Types].xml")
+        doc_rels = zf.read("word/_rels/document.xml.rels")
+    new_entries = {}
+    for index in range(1, n_diagrams + 1):
+        points = "".join(
+            f'<dgm:pt modelId="{{{index}-{point}}}"><dgm:t>'
+            f'<a:p><a:r><a:t>Node {point} owner </a:t></a:r>'
+            f'<a:r><a:t>person{index}.{point}@example.com</a:t></a:r></a:p>'
+            f"</dgm:t></dgm:pt>"
+            for point in range(10)
+        )
+        shapes = "".join(
+            f"<dsp:sp><dsp:txBody><a:p><a:r><a:t>Node {point} owner "
+            f"person{index}.{point}@example.com</a:t></a:r></a:p></dsp:txBody></dsp:sp>"
+            for point in range(10)
+        )
+        new_entries[f"word/diagrams/data{index}.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<dgm:dataModel xmlns:dgm="{dgm}" xmlns:a="{a_ns}">'
+            f"<dgm:ptLst>{points}</dgm:ptLst></dgm:dataModel>"
+        ).encode("utf-8")
+        new_entries[f"word/diagrams/drawing{index}.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<dsp:drawing xmlns:dsp="{dsp}" xmlns:a="{a_ns}">'
+            f"<dsp:spTree>{shapes}</dsp:spTree></dsp:drawing>"
+        ).encode("utf-8")
+        new_entries[f"word/diagrams/_rels/data{index}.xml.rels"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{rel_ns}"><Relationship Id="rIdDrawing" '
+            'Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" '
+            f'Target="drawing{index}.xml"/></Relationships>'
+        ).encode("utf-8")
+        content_types = _add_override(
+            content_types, f"/word/diagrams/data{index}.xml", data_ct
+        )
+        content_types = _add_override(
+            content_types, f"/word/diagrams/drawing{index}.xml", drawing_ct
+        )
+        doc_rels = _add_relationship(
+            doc_rels, f"rIdDgm{index}", data_rt, f"diagrams/data{index}.xml"
+        )
+
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        new_entries,
+    )
+
+
+@pytest.mark.skipif(not (DOCX_AVAILABLE and IMPORTS_SUCCESS), reason="python-docx or marcut not available")
+def test_diagram_heavy_docx_indexes_within_bounds(tmp_path):
+    """P9: indexing SmartArt added a second scan pass over a class of part
+    that had never been read at redaction time. 200 diagrams (4,000 ``a:t``
+    nodes) must still load, index and redact inside the same wall-clock
+    budget the rest of the production path is held to."""
+    from marcut.docx_pkg.document import DocxMap
+
+    input_path = tmp_path / "diagram_heavy.docx"
+    _build_diagram_heavy_docx(input_path)
+
+    start = time.perf_counter()
+    dm = DocxMap.load(str(input_path))
+    index_seconds = time.perf_counter() - start
+
+    assert len(dm._index.diagram_ranges) == 400, "every diagram part must be indexed"
+    assert "person1.0@example.com" in dm.text
+    max_seconds = float(os.environ.get("MARCUT_LARGE_DOCX_TEST_MAX_SECONDS", "20"))
+    assert index_seconds < max_seconds, (
+        f"indexing 200 diagrams took {index_seconds:.1f}s, over the {max_seconds:.0f}s budget"
+    )
+
+    output_path = tmp_path / "diagram_heavy_out.docx"
+    report_path = tmp_path / "diagram_heavy_report.json"
+    start = time.perf_counter()
+    code, _timings = pipeline.run_redaction(
+        str(input_path), str(output_path), str(report_path),
+        mode="rules", model_id="rules", chunk_tokens=800, overlap=80,
+        temperature=0.1, seed=42, debug=False,
+    )
+    wall_seconds = time.perf_counter() - start
+    assert code == 0
+    assert wall_seconds < max_seconds, (
+        f"redacting a diagram-heavy document took {wall_seconds:.1f}s"
+    )

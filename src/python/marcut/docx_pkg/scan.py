@@ -473,16 +473,18 @@ class DocumentIndex:
                 parts = list(package.parts)
             except Exception:
                 return
-        seen = set()
+        found: Dict[str, Any] = {}
         for part in parts:
             name = str(getattr(part, "partname", "") or "").lstrip("/")
-            if not name.lower().startswith(DIAGRAM_PART_PREFIX):
+            lowered = name.lower()
+            if not lowered.startswith(DIAGRAM_PART_PREFIX) or not lowered.endswith(".xml"):
                 continue
-            if not name.lower().endswith(".xml") or name in seen:
-                continue
-            seen.add(name)
-            yield name, part
-        return
+            found.setdefault(name, part)
+        # Sorted by part name, not by the order the relationship graph
+        # happens to reach them: the character offsets this scan produces
+        # must not depend on how a diagram is anchored.
+        for name in sorted(found):
+            yield name, found[name]
 
     def _diagram_paragraphs(self, name: str, root: Any) -> Iterable[Any]:
         """The ``a:p`` elements carrying visible text in one diagram part.

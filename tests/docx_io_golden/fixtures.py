@@ -503,6 +503,7 @@ A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 WP15_NS = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
 DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DSP_NS = "http://schemas.microsoft.com/office/drawing/2008/diagram"
 
 #: The identity values the v2 fixture hides in the P5 surfaces. Each is a
 #: distinct, greppable literal so a test can assert on exactly one.
@@ -1629,6 +1630,97 @@ def build_leak_corpus_docx(path: str) -> None:
         "word/media/leak1.jpeg": _leak_jpeg(),
         "word/embeddings/leakNested.docx": _leak_nested_docx(),
     })
+
+    # P9: the one surface in this corpus the *redaction*, not the scrub,
+    # has to close.
+    _inject_smartart_drawing(path)
+
+
+#: P9: what the redaction eval plants in SmartArt. Unlike every token in
+#: ``LEAK_TOKENS`` (metadata surfaces a *scrub* owns), these are visible
+#: document text that only the *redaction* can remove, so they live in
+#: their own dict and the scrub evals never look for them.
+#:
+#: ``email`` is rules-detectable, so the eval runs without an LLM;
+#: ``name`` is the org-chart case the gap was really about and needs the
+#: mock LLM backend. Both are planted twice -- in the diagram's data model
+#: and in Word's cached drawing of it -- because Word keeps two copies and
+#: redacting one would leave the visible one standing (R17).
+SMARTART_LEAK_TOKENS = {
+    "email": "ashwell.smartart@dgmdiagram.test",
+    "name": "Marcus Ashwell",
+}
+
+#: Where each SmartArt token is planted.
+SMARTART_LEAK_PARTS = (
+    "word/diagrams/data1.xml",
+    "word/diagrams/drawing1.xml",
+)
+
+
+def _inject_smartart_drawing(path: str) -> None:
+    """Give the corpus's diagram a cached drawing part and plant the
+    redaction tokens in both copies (P9).
+
+    Only the leak corpus gets this: the kitchen-sink v2 fixture and its
+    goldens keep exactly the one data part they have always had.
+    """
+    text = f"{SMARTART_LEAK_TOKENS['name']} - {SMARTART_LEAK_TOKENS['email']}"
+    data = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<dgm:ptLst><dgm:pt modelId="{0001}"><dgm:t><a:p><a:r><a:t>'
+        + V2_VALUES["smartart_name"].encode()
+        + b'</a:t></a:r></a:p><a:p><a:r><a:t>' + text.encode()
+        + b'</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+    )
+    drawing = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<dsp:drawing xmlns:dsp="' + DSP_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<dsp:spTree><dsp:sp><dsp:txBody><a:p><a:r><a:t>' + text.encode()
+        + b'</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>'
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/diagrams/drawing1.xml",
+        "application/vnd.ms-office.drawingml.diagramDrawing+xml",
+    )
+    data_rels = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rIdDiagramDrawing" '
+        b'Type="http://schemas.microsoft.com/office/2007/relationships/diagramDrawing" '
+        b'Target="drawing1.xml"/></Relationships>'
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/diagrams/data1.xml": data},
+        {
+            "word/diagrams/drawing1.xml": drawing,
+            "word/diagrams/_rels/data1.xml.rels": data_rels,
+        },
+    )
+
+
+def smartart_leak_tokens_present(path: str) -> dict:
+    """``{token label -> [parts]}`` for the SmartArt redaction tokens.
+
+    Same independent grep as ``leak_tokens_present`` -- it reads the
+    output ZIP's own bytes and knows nothing about the index, the spans or
+    the report that claim the text was replaced.
+    """
+    found: dict = {}
+    with zipfile.ZipFile(path) as zf:
+        for name in zf.namelist():
+            lowered = zf.read(name).lower()
+            for label, token in SMARTART_LEAK_TOKENS.items():
+                needles = (
+                    token.encode("utf-8").lower(),
+                    token.encode("utf-16-le").lower(),
+                )
+                if any(needle in lowered for needle in needles):
+                    found.setdefault(label, []).append(name)
+    return found
 
 
 def leak_tokens_present(path: str) -> dict:
