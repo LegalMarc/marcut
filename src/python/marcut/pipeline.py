@@ -1987,6 +1987,19 @@ def _finalize_and_write(
             # spans when off).
             if isinstance(sp.get("rationale"), dict):
                 entry["rationale"] = sp["rationale"]
+            # P9: a span that landed in a SmartArt diagram names the part it
+            # came from -- those edits are plain replacements, not tracked
+            # changes, so "where was this" is not answerable from the
+            # document's review pane the way every other span is. Only ever
+            # set for a diagram span, so a document without SmartArt keeps
+            # its audit entries byte-identical.
+            diagram_part = None
+            try:
+                diagram_part = dm.diagram_part_at(sp["start"])
+            except Exception:
+                diagram_part = None
+            if diagram_part:
+                entry["part"] = diagram_part
             audit.append(entry)
 
         # Sanitise the model identifier where it enters the report (#85):

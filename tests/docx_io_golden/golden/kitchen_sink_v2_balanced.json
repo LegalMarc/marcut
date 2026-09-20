@@ -4636,6 +4636,76 @@
           "break",
           null,
           null
+        ],
+        [
+          "P27",
+          "R29",
+          0
+        ],
+        [
+          "P27",
+          "R29",
+          1
+        ],
+        [
+          "P27",
+          "R29",
+          2
+        ],
+        [
+          "P27",
+          "R29",
+          3
+        ],
+        [
+          "P27",
+          "R29",
+          4
+        ],
+        [
+          "P27",
+          "R29",
+          5
+        ],
+        [
+          "P27",
+          "R29",
+          6
+        ],
+        [
+          "P27",
+          "R29",
+          7
+        ],
+        [
+          "P27",
+          "R29",
+          8
+        ],
+        [
+          "P27",
+          "R29",
+          9
+        ],
+        [
+          "P27",
+          "R29",
+          10
+        ],
+        [
+          "P27",
+          "R29",
+          11
+        ],
+        [
+          "P27",
+          "R29",
+          12
+        ],
+        [
+          "break",
+          null,
+          null
         ]
       ],
       "paragraphs": {
@@ -4659,6 +4729,7 @@
         "P24": "<ns0:p xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:proofErr ns0:type=\"spellStart\"></ns0:proofErr><ns0:r><ns0:t>Kowalczyk</ns0:t></ns0:r><ns0:proofErr ns0:type=\"spellEnd\"></ns0:proofErr><ns0:r><ns0:lastRenderedPageBreak></ns0:lastRenderedPageBreak></ns0:r></ns0:p>",
         "P25": "<ns0:p xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:r><ns0:t>Table cell under review</ns0:t></ns0:r></ns0:p>",
         "P26": "<ns0:p xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:r><ns0:fldChar ns0:fldCharType=\"begin\"></ns0:fldChar></ns0:r><ns0:r><ns0:instrText xml:space=\"preserve\"> IF </ns0:instrText></ns0:r><ns0:r><ns0:fldChar ns0:fldCharType=\"begin\"></ns0:fldChar></ns0:r><ns0:r><ns0:instrText xml:space=\"preserve\"> MERGEFIELD ClientMatterNumber </ns0:instrText></ns0:r><ns0:r><ns0:fldChar ns0:fldCharType=\"separate\"></ns0:fldChar></ns0:r><ns0:r><ns0:t>TBY-2025-000441</ns0:t></ns0:r><ns0:r><ns0:fldChar ns0:fldCharType=\"end\"></ns0:fldChar></ns0:r><ns0:r><ns0:instrText xml:space=\"preserve\"> &lt;&gt; \"\" \"on file\" \"missing\" </ns0:instrText></ns0:r><ns0:r><ns0:fldChar ns0:fldCharType=\"separate\"></ns0:fldChar></ns0:r><ns0:r><ns0:t>on file</ns0:t></ns0:r><ns0:r><ns0:fldChar ns0:fldCharType=\"end\"></ns0:fldChar></ns0:r></ns0:p>",
+        "P27": "<a:p xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\"><a:r><a:t>Dmitri Volkov</a:t></a:r></a:p>",
         "P3": "<w:p xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:r><w:t>Endnote text ENDNOTEMARK_g7</w:t></w:r></w:p>",
         "P4": "<ns0:p xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:r><ns0:t>Plain paragraph with no PII-like content.</ns0:t></ns0:r></ns0:p>",
         "P5": "<ns0:p xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:r><ns0:t>Body paragraph containing BODYMARK_a1 inline.</ns0:t></ns0:r></ns0:p>",
@@ -4690,6 +4761,7 @@
         "R26": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:t>Table cell under review</ns0:t></ns0:r>",
         "R27": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:t>TBY-2025-000441</ns0:t></ns0:r>",
         "R28": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:t>on file</ns0:t></ns0:r>",
+        "R29": "<a:t xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:dgm=\"http://schemas.openxmlformats.org/drawingml/2006/diagram\">Dmitri Volkov</a:t>",
         "R3": "<w:r xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:t>Endnote text ENDNOTEMARK_g7</w:t></w:r>",
         "R4": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:t>Plain paragraph with no PII-like content.</ns0:t></ns0:r>",
         "R5": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:t>Body paragraph containing BODYMARK_a1 inline.</ns0:t></ns0:r>",
@@ -4699,7 +4771,7 @@
         "R9": "<ns0:r xmlns:ns0=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:ns1=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:ns2=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:ns3=\"urn:schemas-microsoft-com:vml\" xmlns:ns4=\"urn:schemas-microsoft-com:office:office\" xmlns:ns5=\"http://schemas.microsoft.com/office/word/2010/wordml\" xmlns:ns6=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" xmlns:ns7=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:ns8=\"http://schemas.openxmlformats.org/drawingml/2006/picture\" xmlns:ns9=\"http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing\"><ns0:rPr><ns0:vanish></ns0:vanish></ns0:rPr><ns0:t>Anchored text COMMENTHIDDENMARK_m13.</ns0:t></ns0:r>"
       }
     },
-    "text": "Header with HEADERMARK_d4.\nFooter with FOOTERMARK_e5.\n\n\nFootnote text FOOTNOTEMARK_f6\n\n\nEndnote text ENDNOTEMARK_g7\nPlain paragraph with no PII-like content.\nBody paragraph containing BODYMARK_a1 inline.\nTable cell with TABLEMARK_b2.\n\n\n\nNested table cell with NESTEDTABLEMARK_c3.\n\nNested table cell with NESTEDTABLEMARK_c3.\nNested table cell with NESTEDTABLEMARK_c3.\n\nAnchored text COMMENTVISIBLEMARK_l12.\n\nAnchored text COMMENTHIDDENMARK_m13.\n\n\nTextbox text TEXTBOXMARK_h8\n\nSDT text SDTBLOCKMARK_i9\nInline SDT text SDTINLINEMARK_j10\nPre-existing insertion PRIORINSERTMARK_n14.\n\nHyperlink text HYPERLINKMARK_k11\n\nFirstName\n\n1. Background\nEditable by the named reviewer only.\nJane PartnerJane Partner\n3 March 2024\nC:\\Users\\jane\\Matters\\Acme\\draft.docx\nParagraph with a stable id.\nParent paragraph with a stable id.\n\n\n\n\nAcme Holdings\n\n\nKowalczyk\nTable cell under review\n\nTBY-2025-000441on file\n"
+    "text": "Header with HEADERMARK_d4.\nFooter with FOOTERMARK_e5.\n\n\nFootnote text FOOTNOTEMARK_f6\n\n\nEndnote text ENDNOTEMARK_g7\nPlain paragraph with no PII-like content.\nBody paragraph containing BODYMARK_a1 inline.\nTable cell with TABLEMARK_b2.\n\n\n\nNested table cell with NESTEDTABLEMARK_c3.\n\nNested table cell with NESTEDTABLEMARK_c3.\nNested table cell with NESTEDTABLEMARK_c3.\n\nAnchored text COMMENTVISIBLEMARK_l12.\n\nAnchored text COMMENTHIDDENMARK_m13.\n\n\nTextbox text TEXTBOXMARK_h8\n\nSDT text SDTBLOCKMARK_i9\nInline SDT text SDTINLINEMARK_j10\nPre-existing insertion PRIORINSERTMARK_n14.\n\nHyperlink text HYPERLINKMARK_k11\n\nFirstName\n\n1. Background\nEditable by the named reviewer only.\nJane PartnerJane Partner\n3 March 2024\nC:\\Users\\jane\\Matters\\Acme\\draft.docx\nParagraph with a stable id.\nParent paragraph with a stable id.\n\n\n\n\nAcme Holdings\n\n\nKowalczyk\nTable cell under review\n\nTBY-2025-000441on file\nDmitri Volkov\n"
   },
   "warnings": [
     {

@@ -135,11 +135,15 @@ def snapshot_index(dm: DocxMap) -> Dict[str, Any]:
             entries.append(["break", None, None])
             continue
         para, run, char_index = item
-        pkey = id(para._element)
+        # A SmartArt entry (P9) indexes the raw DrawingML ``a:p`` element
+        # and a ``DiagramTextRun`` over its ``a:t``; everything else is a
+        # python-docx proxy wrapping ``_element``. Unwrap either.
+        para_el = getattr(para, "_element", para)
+        pkey = id(para_el)
         if pkey not in para_ids:
             pid = f"P{len(para_ids)}"
             para_ids[pkey] = pid
-            paragraphs[pid] = canonicalize_element(para._element)
+            paragraphs[pid] = canonicalize_element(para_el)
         rkey = id(run._element)
         if rkey not in run_ids:
             rid = f"R{len(run_ids)}"

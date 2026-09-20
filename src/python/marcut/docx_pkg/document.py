@@ -91,6 +91,13 @@ class DocxMap:
             self.author_name,
         )
 
+    def diagram_part_at(self, offset: int) -> Optional[str]:
+        """The ``word/diagrams/*.xml`` part a character offset falls in, or
+        ``None`` (P9). Owned by ``DocumentIndex``; delegated here because
+        ``pipeline.py`` holds the ``DocxMap``, not the index, and needs it
+        to name the part on a diagram span in the audit report."""
+        return self._index.diagram_part_at(offset)
+
     @property
     def author_name(self) -> str:
         return self._author_name
@@ -167,6 +174,15 @@ class DocxMap:
             # Manually update the blob because python-docx treats this as a generic Part
             # Ensure proper XML declaration
             part._blob = etree.tostring(root, encoding='UTF-8', xml_declaration=True)
+
+        # P9: SmartArt. Only a diagram part something actually replaced
+        # text in is rewritten -- a scrub-only run must ship
+        # ``word/diagrams/*.xml`` exactly as it arrived.
+        for diagram in self._index.diagram_parts:
+            if diagram.dirty:
+                diagram.part._blob = etree.tostring(
+                    diagram.root, encoding='UTF-8', xml_declaration=True
+                )
 
         # F17: ``_zip_actions`` is populated (never cleared) by
         # ``_rewrite_docx_zip`` below. A ``DocxMap`` is normally saved once,
