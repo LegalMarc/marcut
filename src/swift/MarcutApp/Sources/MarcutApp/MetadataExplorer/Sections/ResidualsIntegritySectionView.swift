@@ -4,9 +4,10 @@ import SwiftUI
 /// post-scrub scan still found, and the package-integrity issues the validator
 /// recorded.
 ///
-/// The residual scan lands in P7, so this table is routinely empty today and says
-/// so explicitly rather than looking broken. Integrity is filled by P2 and is
-/// populated now.
+/// Both are populated: the residual scan runs after every scrub (it takes the identity
+/// tokens the *input* revealed and greps the *output* for them, XML and binary alike)
+/// and the integrity list is the package validator's result. An empty residual table on
+/// a scrub report is therefore a real answer -- nothing survived -- not a missing feature.
 struct ResidualsIntegritySectionView: View {
     @ObservedObject var viewModel: MetadataExplorerViewModel
     let residuals: [InventoryResidual]
@@ -31,8 +32,8 @@ struct ResidualsIntegritySectionView: View {
                 ExplorerEmptyState(
                     systemImage: "text.magnifyingglass",
                     title: "No residual tokens",
-                    message: "The post-scrub residual scan found no surviving identity tokens. "
-                        + "The scan itself lands in a later phase, so an empty list here is expected today."
+                    message: "The post-scrub residual scan searched the output for every identity "
+                        + "token the input revealed, in the XML and in the raw bytes, and found none."
                 )
                 .frame(minHeight: 140)
             } else {

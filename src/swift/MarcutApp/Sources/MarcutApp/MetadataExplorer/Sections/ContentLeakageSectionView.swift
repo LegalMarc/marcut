@@ -32,8 +32,7 @@ struct ContentLeakageSectionView: View {
                     message: viewModel.criteria.query.isEmpty
                         ? "This section lists document text the redaction pass does not reach: SmartArt and "
                             + "diagram text, chart data caches, embedded altChunk documents and text inside "
-                            + "nested packages. The engine phase that populates it has not shipped yet, so an "
-                            + "empty list here does not yet mean a document is clear of it."
+                            + "nested packages. An empty list means this document carries none of them."
                         : "No content-leakage entry matches the current search."
                 )
             } else {
