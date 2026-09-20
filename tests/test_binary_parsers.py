@@ -1004,6 +1004,22 @@ class TestPdfInfo:
         assert result.data == encrypted and not result.changed
         assert pdf_info.inspect(encrypted) == []
 
+    def test_a_direct_encrypt_dictionary_is_unsupported(self):
+        """F2: ``/Encrypt<<...>>`` is the same key as ``/Encrypt 5 0 R``.
+
+        The guard used to require whitespace after the name, so a trailer
+        that writes the encryption dictionary inline was treated as an
+        unencrypted PDF and its ciphertext strings were overwritten.
+        """
+        encrypted = fx.build_pdf(encrypted_direct=True)
+        assert b"/Encrypt<<" in encrypted
+
+        result = pdf_info.strip(encrypted)
+
+        assert result.unsupported is not None
+        assert result.data == encrypted and not result.changed
+        assert pdf_info.inspect(encrypted) == []
+
     def test_a_non_pdf_is_unsupported(self):
         assert pdf_info.strip(b"not a pdf").unsupported is not None
         assert pdf_info.inspect(b"not a pdf") == []

@@ -1094,6 +1094,7 @@ def build_pdf(
     with_incremental_update: bool = True,
     hex_title: bool = False,
     encrypted: bool = False,
+    encrypted_direct: bool = False,
 ) -> bytes:
     """A small but structurally coherent PDF with metadata in both places.
 
@@ -1123,6 +1124,10 @@ def build_pdf(
     trailer = "trailer\n<< /Size 4 /Root 2 0 R /Info 1 0 R"
     if encrypted:
         trailer += " /Encrypt 5 0 R"
+    if encrypted_direct:
+        # A direct dictionary, written the way a real producer writes it:
+        # no space between the key and the ``<<`` (F2).
+        trailer += " /Encrypt<</Filter/Standard/V 2/R 3/Length 128>>"
     trailer += " >>\nstartxref\n0\n%%EOF\n"
     parts.append(trailer)
 

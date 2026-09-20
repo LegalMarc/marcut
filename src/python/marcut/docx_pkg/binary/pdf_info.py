@@ -20,8 +20,9 @@ length**: ``(Jane Example)`` becomes ``(            )``, a hex string keeps
 its digit count, and an XMP packet's body becomes the whitespace padding
 that format already allows. ``len(strip(data).data) == len(data)``.
 
-Two honest limits. An **encrypted** PDF (``/Encrypt`` in the trailer) is
-reported ``unsupported`` and left alone: its strings are ciphertext, and
+Two honest limits. An **encrypted** PDF (``/Encrypt`` in the trailer,
+written either as a reference or as a direct dictionary) is reported
+``unsupported`` and left alone: its strings are ciphertext, and
 overwriting them would corrupt the file without removing anything. And a PDF
 that keeps objects in **object streams** (``/ObjStm``, compressed) may hold
 an ``/Info`` dictionary this module cannot see; whatever is visible is
@@ -76,7 +77,12 @@ MAX_INFO_OBJECTS = 64
 MAX_XMP_PACKETS = 64
 
 _INFO_REF = re.compile(rb"/Info\s+(\d+)\s+(\d+)\s*R")
-_ENCRYPT = re.compile(rb"/Encrypt\s")
+#: ``/Encrypt`` however the trailer writes it. The name ends wherever a
+#: regular character stops: ``/Encrypt 5 0 R`` (indirect) and
+#: ``/Encrypt<</Filter/Standard...>>`` (a direct dictionary, written with no
+#: space at all) are the same key, and missing the second one meant
+#: overwriting ciphertext strings in a file this module must refuse (F2).
+_ENCRYPT = re.compile(rb"/Encrypt(?![A-Za-z0-9])")
 _OBJECT_STREAM = re.compile(rb"/Type\s*/ObjStm")
 _XPACKET_BEGIN = re.compile(rb"<\?xpacket begin=.{0,64}?\?>", re.DOTALL)
 _XPACKET_END = re.compile(rb"<\?xpacket end=.{0,16}?\?>", re.DOTALL)
