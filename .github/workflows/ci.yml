@@ -86,6 +86,14 @@ jobs:
         run: |
           pytest -q tests/test_rules.py tests/test_rule_filter.py tests/test_pii_eval_harness.py
 
+      - name: Python/Swift settings parity fixture (staleness check)
+        run: |
+          # The Swift test target reads this fixture to check that its settings
+          # registry and its three presets still match the Python dataclass. A
+          # stale fixture would let both sides pass while disagreeing, so the
+          # check runs before the build rather than inside the Swift suite.
+          python3 scripts/dump_metadata_settings_keys.py --check
+
       - name: Swift build (compile-only)
         run: |
           mkdir -p src/swift/MarcutApp/Sources/MarcutApp/Frameworks

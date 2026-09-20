@@ -15,12 +15,28 @@ final class EventRecorder {
 
     private(set) var events: [Event] = []
 
-    func record(_ method: String, _ args: [String]) {
-        events.append(Event(
-            method: method,
-            args: args,
-            envAtCall: RedactionCharacterizationHarness.currentEnvSnapshot()
-        ))
+    /// The three per-operation flags N1 moved off the process-global environment and into
+    /// `PythonKitRunner.syncEmbeddedEnvToPython`'s `extraEnv`, applied inside the worker-thread
+    /// closure for one call only. The real bridge never reads these off `getenv` any more (see
+    /// `PythonKitRunner.perOperationEnvKeys`), so this fake mirrors that: it always strips them
+    /// from the process-env snapshot before layering `extraEnv` back on top, rather than relying
+    /// on the process environment to simply not have them set.
+    static let perOperationEnvKeys: Set<String> = [
+        "MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY",
+    ]
+
+    /// `extraEnv` mirrors what the real bridge call would apply via `syncEmbeddedEnvToPython`'s
+    /// `extraEnv` parameter for this specific operation -- present only for `inspectMetadataAsync`
+    /// and `scrubMetadataOnlyAsync`, empty for everything else.
+    func record(_ method: String, _ args: [String], extraEnv: [String: String] = [:]) {
+        var env = RedactionCharacterizationHarness.currentEnvSnapshot()
+        for key in Self.perOperationEnvKeys {
+            env.removeValue(forKey: key)
+        }
+        for (key, value) in extraEnv {
+            env[key] = value
+        }
+        events.append(Event(method: method, args: args, envAtCall: env))
     }
 }
 
@@ -78,12 +94,20 @@ final class RecordingRedactionRunner: RedactionRunning {
     struct ScrubScript {
         var success = true
         var error: String?
+        /// Report JSON the fake hands back as the bridge's `rawJSON`/`summary`
+        /// (the caller writes these bytes to disk verbatim, as the real bridge
+        /// path does).
         var report: [String: Any]?
         var outputFixture: OutputFixture = .validDocx
         /// When set, `scrubMetadataOnlyAsync` throws this instead of returning -- exercises the
         /// `catch` path callers use to surface a raw runner/bridge exception.
         var throwsError: Error?
     }
+
+    /// Every `includeInventoryV2Flags` value `scrubMetadataOnlyAsync` was called with, in call
+    /// order -- lets a test assert the metadata-scrub-only path passed `true` and the share
+    /// ("final redacted copy") path passed `false` (N1), without needing to inspect `envAtCall`.
+    private(set) var scrubIncludeInventoryV2FlagsCalls: [Bool] = []
 
     struct ReportScript {
         var success = true
@@ -158,9 +182,18 @@ final class RecordingRedactionRunner: RedactionRunning {
 
     func scrubMetadataOnlyAsync(
         inputPath: String,
-        outputPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
-        recorder.record("scrubMetadataOnlyAsync", [inputPath, outputPath])
+        outputPath: String,
+        includeInventoryV2Flags: Bool
+    ) async throws -> MetadataInventoryBridgeResult {
+        scrubIncludeInventoryV2FlagsCalls.append(includeInventoryV2Flags)
+        let extraEnv: [String: String] = includeInventoryV2Flags
+            ? [
+                "MARCUT_INVENTORY_V2": "1",
+                "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+                "MARCUT_METADATA_ONLY": "1",
+            ]
+            : [:]
+        recorder.record("scrubMetadataOnlyAsync", [inputPath, outputPath], extraEnv: extraEnv)
         let script = scrubScript
         if let error = script.throwsError {
             throw error
@@ -179,21 +212,27 @@ final class RecordingRedactionRunner: RedactionRunning {
         case .none:
             break
         }
-        return (success: script.success, error: script.error, report: script.report)
+        return Self.bridgeResult(success: script.success, error: script.error, report: script.report)
     }
 
-    func metadataReportOnlyAsync(
+    func inspectMetadataAsync(
         inputPath: String,
         reportPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-        recorder.record("metadataReportOnlyAsync", [inputPath, reportPath])
+    ) async throws -> MetadataInventoryBridgeResult {
+        recorder.record("inspectMetadataAsync", [inputPath, reportPath], extraEnv: [
+            "MARCUT_INVENTORY_V2": "1",
+            "MARCUT_ENABLE_DEEP_EXPLORER": "1",
+        ])
         let script = reportScript
         if let error = script.throwsError {
             throw error
         }
         if script.writeReportFile {
             let payload = script.report ?? ["summary": ["file_name": (inputPath as NSString).lastPathComponent]]
-            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]) {
+            // Mirrors what Python's own `report.write_json_file` writes for this path
+            // (`json.dumps(data, indent=2, sort_keys=True)`) -- this fake stands in for
+            // `metadata_report_only`, which writes the on-disk report itself.
+            if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .prettyPrinted]) {
                 try? data.write(to: URL(fileURLWithPath: reportPath))
             }
             if script.writeHTMLSibling {
@@ -201,7 +240,57 @@ final class RecordingRedactionRunner: RedactionRunning {
                 try? "<html>fake report</html>".write(toFile: htmlPath, atomically: true, encoding: .utf8)
             }
         }
-        return (success: script.success, error: script.error, report: script.report, htmlPath: script.htmlPath)
+        return Self.bridgeResult(
+            success: script.success,
+            error: script.error,
+            report: script.report,
+            jsonPath: script.writeReportFile ? reportPath : nil,
+            htmlPath: script.htmlPath
+        )
+    }
+
+    /// Builds a bridge result from a scripted `[String: Any]` report, decoding it
+    /// through the same `MetadataReportBridgePayload` path the real bridge uses so
+    /// a script carrying a v2 `inventory` exercises the real decode.
+    static func bridgeResult(
+        success: Bool,
+        error: String?,
+        report: [String: Any]?,
+        jsonPath: String? = nil,
+        htmlPath: String? = nil
+    ) -> MetadataInventoryBridgeResult {
+        // `.prettyPrinted` + `.sortedKeys` mirrors what the real bridge now hands back (F8:
+        // `json.dumps(pyReport, indent: 2, sort_keys: true)` in `PythonKitBridge.swift`,
+        // matching Python's own `report.write_json_file`) -- the caller
+        // (`ProcessRunner.scrubDocumentMetadataOnly`) writes these bytes to disk verbatim, so
+        // this fake's bytes need the same shape for that write path to be tested realistically.
+        guard let report,
+              let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys, .prettyPrinted])
+        else {
+            return MetadataInventoryBridgeResult(
+                success: success,
+                error: error,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: jsonPath,
+                htmlPath: htmlPath,
+                rawJSON: nil,
+                rawJSONByteCount: nil
+            )
+        }
+        let payload = try? JSONDecoder().decode(MetadataReportBridgePayload.self, from: data)
+        return MetadataInventoryBridgeResult(
+            success: success,
+            error: error,
+            summary: payload?.summary,
+            inventoryVersion: payload?.inventoryVersion,
+            inventory: payload?.inventory,
+            jsonPath: jsonPath,
+            htmlPath: htmlPath,
+            rawJSON: data,
+            rawJSONByteCount: data.count
+        )
     }
 
     func generateScrubHTML(from jsonPath: String) async -> String? {

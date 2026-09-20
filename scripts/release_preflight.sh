@@ -6,11 +6,18 @@
 # broken step and prints a clear PASS/FAIL summary line per step:
 #   1. Python test suite (pytest)
 #   2. Swift test suite (swift test)
-#   3. SBOM generate + check
-#   4. Dependency vulnerability audit
-#   5. Markdown link check
-#   6. Version-sync check (build-scripts/config.json vs last tagged release)
-#   7. Secrets check (build-scripts/config.json must not be tracked by git)
+#   3. Metadata settings parity fixture (dump_metadata_settings_keys.py --check)
+#   4. Metadata hardening doc table (gen_metadata_inventory_doc.py --check)
+#   5. SBOM generate + check
+#   6. Dependency vulnerability audit
+#   7. Markdown link check
+#   8. Version-sync check (build-scripts/config.json vs last tagged release)
+#   9. Secrets check (build-scripts/config.json must not be tracked by git)
+#
+# This list is the run_step sequence in main(), and
+# tests/test_developer_guide_preflight.py pins it against that sequence the
+# same way it pins docs/DEVELOPER_GUIDE.md's numbered list: the header had
+# drifted to seven entries while the script ran nine.
 #
 # A release must not proceed if any step is silently skipped, so this script
 # does not continue past the first failing step. It does not modify any
@@ -74,6 +81,18 @@ step_python_tests() {
 
 step_swift_tests() {
   swift test --package-path src/swift/MarcutApp
+}
+
+step_settings_parity_fixture() {
+  # The Swift suite checks its metadata-settings registry and presets against
+  # this fixture; this checks the fixture itself is still what Python says.
+  python3 scripts/dump_metadata_settings_keys.py --check
+}
+
+step_metadata_hardening_doc() {
+  # The probe table in docs/METADATA_HARDENING.md is generated from the
+  # registry; this fails the build if the committed copy has drifted.
+  python3 scripts/gen_metadata_inventory_doc.py --check
 }
 
 step_sbom() {
@@ -154,6 +173,8 @@ step_secrets_check() {
 main() {
   run_step "Python test suite" step_python_tests
   run_step "Swift test suite" step_swift_tests
+  run_step "Metadata settings parity fixture" step_settings_parity_fixture
+  run_step "Metadata hardening doc table" step_metadata_hardening_doc
   run_step "SBOM generate + check" step_sbom
   run_step "Dependency vulnerability audit" step_dependency_audit
   run_step "Markdown link check" step_markdown_links

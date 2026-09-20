@@ -74,6 +74,55 @@ final class DocumentRedactionViewModel: ObservableObject {
     @Published var shouldShowFirstRunSetup: Bool = false
     @Published var isPythonInitializing: Bool = (AppDelegate.pythonRunner == nil)
     @Published var pythonInitializationError: String?
+
+    /// Seam for showing one inventory record in its explorer window.
+    ///
+    /// The real implementation opens (or re-fronts) the window through
+    /// `LifecycleUtils`, which needs an `NSApplication` and therefore does nothing
+    /// under `swift test`. Injecting it keeps the *decision* to show a window --
+    /// which is behavior (F2: a successful verification must land the reader on its
+    /// own Verification record, not leave them staring at the same report) --
+    /// testable without an application object.
+    var presentInventoryWindow: ((DocumentItem, MetadataInventoryStore.Kind) -> Bool)?
+
+    /// Seam standing in for whatever happens *during* `startMetadataScrub`'s output-directory
+    /// resolution -- the suspension its busy re-check exists to cover (N2).
+    ///
+    /// `resolveOutputDirectory` is `async` and, under the Downloads preference, awaits a real
+    /// file-access grant that can take as long as the user takes. A batch started in that
+    /// window would leave the explorer's scrub queued behind it on the single FIFO Python
+    /// worker thread -- the same failure mode as S4's F3, one method along. Production never
+    /// installs this; a test does, to make the window happen on demand instead of racing it.
+    var metadataScrubResolutionHook: (() async -> Void)?
+
+    /// The observable mirror of `BatchCoordinator.processingTasks` being non-empty,
+    /// written by the coordinator itself whenever a run registers or finishes.
+    ///
+    /// F8: `isBusyForPythonWork` used to read the coordinator's plain property, so
+    /// the one term of that predicate that changes most often was the one term
+    /// SwiftUI was never told about. It is published here, next to the other three
+    /// terms, rather than by making the coordinator its own `ObservableObject` --
+    /// a nested observable would not reach the views that observe this view model.
+    @Published private(set) var hasInFlightProcessingTasks = false
+
+    /// True when another Python call is in flight or the runtime is not usable, so
+    /// starting one more would only queue behind it.
+    ///
+    /// F3: every Python call goes through one FIFO worker thread. The Metadata
+    /// Explorer's "Re-inspect Scrubbed Output" used to be gated only on *having* a
+    /// scrubbed output, so clicking it during a batch queued a call that sat there
+    /// until the 120 s bridge watchdog fired and reported a failure that was really
+    /// just a queue. This is the same predicate `ContentView`'s Extract Metadata
+    /// button is disabled by, defined once here and read by both, so the explorer
+    /// and the main window cannot drift apart on what "busy" means. `ContentView`
+    /// adds its own view-local `currentProcessingTask`/`isPreparing`/`isStopping` on
+    /// top -- state the explorer has no window onto.
+    var isBusyForPythonWork: Bool {
+        hasProcessingDocuments
+            || hasInFlightProcessingTasks
+            || isPythonInitializing
+            || pythonInitializationError != nil
+    }
     // XPC removed - CLI subprocess only
     // @Published var executionStrategy: OllamaExecutionStrategy = .direct
 
@@ -88,6 +137,15 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// this to show the "Resume N pending document(s)?" prompt. Cleared by `resumePendingJob()`
     /// or `discardPendingJob()`.
     @Published var pendingResumeRecord: PendingBatchJobRecord? = nil
+
+    /// The Python metadata setting name (`clean_author`) the Settings window should
+    /// open focused on, set by the Metadata Explorer's "Jump to setting" action and
+    /// cleared by `SettingsView` once it has presented the sheet.
+    ///
+    /// This view model is the object `SettingsView` already observes, which is why
+    /// the hook lives here rather than in a second navigation object nothing else
+    /// would own.
+    @Published var pendingMetadataSettingFocus: String?
 
     /// Guards against re-persisting the same empty/non-empty state repeatedly from `updateState()`.
     private var lastPersistedPendingPaths: [String] = []
@@ -232,11 +290,17 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// required for the same circular-reference reason as `progressMonitor` above:
     /// `batchCoordinator`'s initializer further down embeds `processRunner` as a value.
     // swiftformat:disable:next redundantType
+    /// Every metadata inventory this session has produced, header-resident with an
+    /// LRU of decoded bodies (`MetadataInventoryStore`). Owned here because both
+    /// `ProcessRunner` (which registers) and the explorer (S2, which reads) need it.
+    let metadataInventoryStore = MetadataInventoryStore()
+
     lazy var processRunner: ProcessRunner = ProcessRunner(
         defaults: defaults,
         pythonBridge: pythonBridge,
         outputArtifactManager: outputArtifactManager,
         progressMonitor: progressMonitor,
+        metadataInventoryStore: metadataInventoryStore,
         runnerProvider: { [weak self] in self?.runnerProvider() },
         settingsProvider: { [weak self] in self?.settings ?? RedactionSettings() },
         itemsProvider: { [weak self] in self?.items ?? [] },
@@ -277,7 +341,13 @@ final class DocumentRedactionViewModel: ObservableObject {
         runnerProvider: { [weak self] in self?.runnerProvider() },
         itemsProvider: { [weak self] in self?.items ?? [] },
         updateState: { [weak self] in self?.updateState() },
-        setBatchETA: { [weak self] eta in self?.batchETA = eta }
+        setBatchETA: { [weak self] eta in self?.batchETA = eta },
+        didFinishMetadataReports: { [weak self] items in
+            self?.autoOpenExplorerAfterMetadataReports(items)
+        },
+        publishHasInFlightProcessingTasks: { [weak self] inFlight in
+            self?.hasInFlightProcessingTasks = inFlight
+        }
     )
 
     init(
@@ -614,9 +684,11 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// forwarder here until #111: `batchCoordinator` now calls `processRunner
     /// .scrubDocumentMetadataOnly` directly, so that forwarder had no remaining caller and was
     /// removed rather than kept as dead code.
-    func processDocument(_ item: DocumentItem, destination: URL) async {
+    @discardableResult
+    func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
         await processRunner.processDocument(item, destination: destination)
     }
+
 
     /// Forwards to `processRunner` (`docs/design/view_controller_decomposition.md` §2.1, slice 8,
     /// #110); `generateMetadataReportsInPlace` above, `DocumentShareService`'s constructor
@@ -771,6 +843,9 @@ final class DocumentRedactionViewModel: ObservableObject {
             }
         }
         items.removeAll()
+        // Every recorded inventory (F3) belonged to a document that is now gone --
+        // drop the lot rather than let stale records/decoded bodies linger.
+        metadataInventoryStore.clearAll()
         updateState()
     }
 
@@ -786,6 +861,9 @@ final class DocumentRedactionViewModel: ObservableObject {
         // after the document is gone from `items`, so drop its token rather than let it resolve
         // silently against a (by then, unrelated) reused id.
         batchCoordinator.abandonAttempt(for: item.id)
+        // This document's inventory records (F3) are meaningless once it is gone --
+        // evict them so a later, unrelated document never inherits a stale one.
+        metadataInventoryStore.evict(documentID: item.id)
 
         // Release security scope when document is removed
         item.releaseSecurityScope()

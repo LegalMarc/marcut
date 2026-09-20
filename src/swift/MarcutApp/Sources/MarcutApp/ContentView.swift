@@ -607,10 +607,11 @@ struct ContentView: View {
                 !hasMetadataReportWork ||
                     isPreparing ||
                     isStopping ||
-                    viewModel.hasProcessingDocuments ||
                     currentProcessingTask != nil ||
-                    viewModel.isPythonInitializing ||
-                    viewModel.pythonInitializationError != nil
+                    // F3: the shared half of this predicate lives on the view model
+                    // so the Metadata Explorer's Re-inspect action is gated by the
+                    // same rule rather than a hand-copied one that can drift.
+                    viewModel.isBusyForPythonWork
             )
             .buttonStyle(.plain)
             .scaleEffect(hasMetadataReportWork ? 1.0 : 0.98)
@@ -649,6 +650,28 @@ struct ContentView: View {
             .scaleEffect(hasScrubWork ? 1.0 : 0.98)
             .animation(.easeInOut(duration: 0.2), value: hasScrubWork)
             .accessibilityIdentifier("content.scrubMetadata")
+
+            // Explore the inventory of the one document that has one. Deliberately
+            // sized to its label rather than sharing the two action buttons' flexible
+            // width: it is a navigation affordance, not a third thing to run.
+            // MARK: Metadata Explorer entry point begin
+            Button(action: { viewModel.soleExplorableItem.map { viewModel.openMetadataExplorer($0) } }) {
+                HStack(spacing: 8) {
+                    Image(systemName: "rectangle.3.group.bubble")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Explore")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .padding(.horizontal, 16)
+                .frame(height: actionButtonHeight)
+            }
+            .buttonStyle(.bordered)
+            .disabled(viewModel.soleExplorableItem == nil)
+            .help(viewModel.soleExplorableItem == nil
+                ? "Extract metadata for exactly one document to explore its inventory"
+                : "Open the Metadata Explorer")
+            .accessibilityIdentifier("content.exploreMetadata")
+            // MARK: Metadata Explorer entry point end
 
             // Process/Stop Button (right side)
             if isPreparing {
@@ -776,7 +799,12 @@ struct ContentView: View {
                             )
                     )
                 }
-                .disabled(!hasReadyDocuments || !viewModel.isEnvironmentReady || isPreparing || viewModel
+                // This button already only renders in the `else` arm once `hasProcessingDocuments`
+                // is true elsewhere in this `if`/`else if` chain (the Stop button takes over), but
+                // N1 asks for the same explicit condition the Inspect/Scrub buttons use here too,
+                // belt-and-braces against that structural guarantee moving under a future edit.
+                .disabled(!hasReadyDocuments || !viewModel.isEnvironmentReady || isPreparing || isStopping ||
+                    viewModel.hasProcessingDocuments || currentProcessingTask != nil || viewModel
                     .isPythonInitializing || viewModel.pythonInitializationError != nil)
                 .buttonStyle(.plain)
                 .scaleEffect(hasReadyDocuments ? 1.0 : 0.98)
@@ -1528,6 +1556,23 @@ struct DocumentRow: View {
                         accessibilityId: "document.openScrubReport.\(item.id.uuidString)"
                     )
 
+                    // MARK: Metadata Explorer entry point begin
+                    if canExploreMetadata {
+                        TooltipButton(
+                            action: {
+                                performUserAction(failureMessage: "The metadata inventory is not available yet.") {
+                                    viewModel.openMetadataExplorer(item)
+                                }
+                            },
+                            icon: "rectangle.3.group.bubble",
+                            tooltip: "Explore Metadata",
+                            description: "Opens the native Metadata Explorer for this document's inventory",
+                            isEnabled: true,
+                            accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
+                        )
+                    }
+                    // MARK: Metadata Explorer entry point end
+
                     TooltipButton(
                         action: {
                             performUserAction(failureMessage: "The document is not available yet.") {
@@ -1556,6 +1601,23 @@ struct DocumentRow: View {
                             isEnabled: metadataReportAvailable,
                             accessibilityId: "document.openMetadataReport.\(item.id.uuidString)"
                         )
+                        // MARK: Metadata Explorer entry point begin
+                        if canExploreMetadata {
+                            TooltipButton(
+                                action: {
+                                    performUserAction(failureMessage: "The metadata inventory is not available yet.") {
+                                        viewModel.openMetadataExplorer(item)
+                                    }
+                                },
+                                icon: "rectangle.3.group.bubble",
+                                tooltip: "Explore Metadata",
+                                description: "Opens the native Metadata Explorer for this document's inventory",
+                                isEnabled: true,
+                                accessibilityId: "document.exploreMetadata.\(item.id.uuidString)"
+                            )
+                        }
+                        // MARK: Metadata Explorer entry point end
+
                         TooltipButton(
                             action: {
                                 performUserAction(failureMessage: "The metadata report is not available yet.") {
@@ -1579,6 +1641,14 @@ struct DocumentRow: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        // Belt-and-braces (N1): a retry queues its Python call onto the same
+                        // shared worker the Inspect/Scrub buttons use, so it must be gated the
+                        // same way they are -- not just on this row's own `item.status
+                        // .isProcessing`, which says nothing about a batch inspect/scrub
+                        // currently in flight on a *different* row. The real guard is
+                        // `BatchCoordinator.retryDocument`'s own `hasProcessingDocuments` check;
+                        // this disables the button too so it never looks clickable.
+                        .disabled(viewModel.hasProcessingDocuments)
                         .accessibilityIdentifier("document.retry.\(item.id.uuidString)")
                     }
                 }
@@ -1604,6 +1674,13 @@ struct DocumentRow: View {
 
     private var metadataReportAvailable: Bool {
         item.metadataReportOutputURL != nil || item.metadataReportHTMLOutputURL != nil
+    }
+
+    /// The Explore button appears only once this row has an inventory recorded --
+    /// an older Python, or a run whose report carried no v2 body, leaves the row
+    /// with the HTML report alone and no explorer to open.
+    private var canExploreMetadata: Bool {
+        viewModel.canExploreMetadata(item)
     }
 
     private var iconName: String {

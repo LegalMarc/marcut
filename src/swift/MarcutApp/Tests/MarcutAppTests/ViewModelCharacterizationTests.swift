@@ -453,8 +453,23 @@ final class ViewModelCharacterizationTests: XCTestCase {
     /// Minimal `RedactionRunning` fake for the share-copy env-restore tests -- only
     /// `scrubMetadataOnlyAsync` is exercised by `shareFinalRedactedCopy`.
     private final class ShareCopyFakeRunner: RedactionRunning {
-        var result: (success: Bool, error: String?, report: [String: Any]?) = (true, nil, nil)
+        var result = MetadataInventoryBridgeResult(
+            success: true,
+            error: nil,
+            summary: nil,
+            inventoryVersion: nil,
+            inventory: nil,
+            jsonPath: nil,
+            htmlPath: nil,
+            rawJSON: nil,
+            rawJSONByteCount: nil
+        )
         var thrownError: Error?
+        /// Every `includeInventoryV2Flags` value `scrubMetadataOnlyAsync` was called with --
+        /// lets `testShareFinalRedactedCopyNeverSetsInventoryV2Environment` assert the share
+        /// path passes `false` directly (N1), not just that the process environment (which this
+        /// parameter no longer touches at all) happens to be empty.
+        private(set) var includeInventoryV2FlagsCalls: [Bool] = []
 
         func runEnhancedOllamaWithProgress(
             inputPath _: String, outputPath _: String, reportPath _: String, model _: String, debug _: Bool,
@@ -468,19 +483,31 @@ final class ViewModelCharacterizationTests: XCTestCase {
 
         func scrubMetadataOnlyAsync(
             inputPath _: String,
-            outputPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?) {
+            outputPath _: String,
+            includeInventoryV2Flags: Bool
+        ) async throws -> MetadataInventoryBridgeResult {
+            includeInventoryV2FlagsCalls.append(includeInventoryV2Flags)
             if let thrownError {
                 throw thrownError
             }
             return result
         }
 
-        func metadataReportOnlyAsync(
+        func inspectMetadataAsync(
             inputPath _: String,
             reportPath _: String
-        ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?) {
-            (success: true, error: nil, report: nil, htmlPath: nil)
+        ) async throws -> MetadataInventoryBridgeResult {
+            MetadataInventoryBridgeResult(
+                success: true,
+                error: nil,
+                summary: nil,
+                inventoryVersion: nil,
+                inventory: nil,
+                jsonPath: nil,
+                htmlPath: nil,
+                rawJSON: nil,
+                rawJSONByteCount: nil
+            )
         }
 
         func generateScrubHTML(from _: String) async -> String? {
@@ -505,7 +532,11 @@ final class ViewModelCharacterizationTests: XCTestCase {
         setenv("MARCUT_METADATA_SETTINGS_JSON", "{\"prior\":true}", 1)
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: true, error: nil, report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+            rawJSONByteCount: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
@@ -523,7 +554,11 @@ final class ViewModelCharacterizationTests: XCTestCase {
         unsetenv("MARCUT_METADATA_SETTINGS_JSON")
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: true, error: nil, report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+            rawJSONByteCount: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
@@ -541,7 +576,11 @@ final class ViewModelCharacterizationTests: XCTestCase {
         setenv("MARCUT_METADATA_SETTINGS_JSON", "{\"prior\":true}", 1)
 
         let runner = ShareCopyFakeRunner()
-        runner.result = (success: false, error: "boom", report: nil)
+        runner.result = MetadataInventoryBridgeResult(
+            success: false, error: "boom", summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+            rawJSONByteCount: nil
+        )
         let viewModel = makeShareTestViewModel(runner: runner)
         let item = createTestDocumentItem(status: .completed)
         item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
@@ -572,7 +611,136 @@ final class ViewModelCharacterizationTests: XCTestCase {
         )
     }
 
-    // MARK: - 6. environmentStatus / isEnvironmentReady matrix (§4 slice-4 diagnostics matrix)
+    /// F2: the snapshot/restore in `DocumentShareService` must cover exactly
+    /// `ProcessRunner.metadataSettingsEnvironmentKeys` -- driven by that list rather than a
+    /// hand-maintained one, so a future key `applyMetadataSettingsEnvironment` starts setting
+    /// is automatically covered here too, with no separate edit to remember. Asserted against
+    /// the real list (not a copy of its current three names) so the two cannot silently drift.
+    func testShareFinalRedactedCopyRestoresExactlyProcessRunnersMetadataSettingsKeys() async {
+        XCTAssertEqual(
+            Set(ProcessRunner.metadataSettingsEnvironmentKeys),
+            ["MARCUT_METADATA_PRESET", "MARCUT_METADATA_ARGS", "MARCUT_METADATA_SETTINGS_JSON"],
+            "if this changes, the share-copy env test below exercises whatever the new set is"
+        )
+        for key in ProcessRunner.metadataSettingsEnvironmentKeys {
+            unsetenv(key)
+        }
+        setenv("MARCUT_METADATA_PRESET", "balanced", 1)
+
+        let runner = ShareCopyFakeRunner()
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+            rawJSONByteCount: nil
+        )
+        let viewModel = makeShareTestViewModel(runner: runner)
+        let item = createTestDocumentItem(status: .completed)
+        item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
+
+        await viewModel.shareFinalRedactedCopy(item)
+
+        for key in ProcessRunner.metadataSettingsEnvironmentKeys {
+            if key == "MARCUT_METADATA_PRESET" {
+                XCTAssertEqual(String(cString: getenv(key)), "balanced")
+            } else {
+                XCTAssertNil(getenv(key), "\(key) was unset before the call and must be unset after")
+            }
+        }
+    }
+
+    /// F1/N1: the share ("final redacted copy") path must never carry the v2-inventory flags
+    /// (`MARCUT_INVENTORY_V2`/`MARCUT_ENABLE_DEEP_EXPLORER`/`MARCUT_METADATA_ONLY`) -- only the
+    /// inspect and metadata-scrub-only entry points do, because Python responds to
+    /// `MARCUT_ENABLE_DEEP_EXPLORER` by writing a `forensic_explorer/pre_scrub/` byte copy of the
+    /// unredacted source next to the output, which the share path (like the redact path) must not
+    /// trigger. N1 moved this off the process-global environment (which this test used to
+    /// snapshot/assert on) and into an explicit `includeInventoryV2Flags` parameter on
+    /// `scrubMetadataOnlyAsync` -- asserted directly here, on the shared bridge call the share
+    /// path and the metadata-scrub-only path both make.
+    func testShareFinalRedactedCopyNeverSetsInventoryV2Environment() async {
+        for key in ProcessRunner.inventoryV2EnvironmentKeys {
+            unsetenv(key)
+        }
+
+        let runner = ShareCopyFakeRunner()
+        runner.result = MetadataInventoryBridgeResult(
+            success: true, error: nil, summary: nil, inventoryVersion: nil,
+            inventory: nil, jsonPath: nil, htmlPath: nil, rawJSON: nil,
+            rawJSONByteCount: nil
+        )
+        let viewModel = makeShareTestViewModel(runner: runner)
+        let item = createTestDocumentItem(status: .completed)
+        item.redactedOutputURL = makeTempDir().appendingPathComponent("input.docx")
+
+        await viewModel.shareFinalRedactedCopy(item)
+
+        XCTAssertEqual(
+            runner.includeInventoryV2FlagsCalls, [false],
+            "the share path must pass includeInventoryV2Flags: false (N1)"
+        )
+        for key in ProcessRunner.inventoryV2EnvironmentKeys {
+            XCTAssertNil(getenv(key), "\(key) must never be set by the share path (F1)")
+        }
+    }
+
+    // MARK: - 6. metadataInventoryStore eviction on document removal (F3)
+
+    private func registerFakeInventoryRecord(_ viewModel: DocumentRedactionViewModel, for item: DocumentItem) {
+        viewModel.metadataInventoryStore.register(
+            documentID: item.id,
+            kind: .inspect,
+            inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect,
+                reportType: nil,
+                inventoryVersion: 2,
+                severityCounts: [:],
+                integrityOK: nil,
+                topSeverity: nil
+            )
+        )
+    }
+
+    /// F3: `MetadataInventoryStore.evict(documentID:)` had no caller before this fix --
+    /// removing a document from the list left its inventory records (and any cached decoded
+    /// body) orphaned in the store, keyed by an id no `DocumentItem` in `items` pointed to
+    /// anymore.
+    func testRemoveDocumentEvictsItsMetadataInventoryRecords() {
+        let viewModel = DocumentRedactionViewModel(defaults: makeIsolatedDefaults())
+        let item = createTestDocumentItem(status: .completed)
+        viewModel.items = [item]
+        registerFakeInventoryRecord(viewModel, for: item)
+        XCTAssertEqual(viewModel.metadataInventoryStore.records(for: item.id).count, 1)
+
+        viewModel.removeDocument(item)
+
+        XCTAssertTrue(
+            viewModel.metadataInventoryStore.records(for: item.id).isEmpty,
+            "removeDocument must evict the removed document's inventory records (F3)"
+        )
+    }
+
+    /// F3: `MetadataInventoryStore.clearAll()` had no caller before this fix.
+    func testClearAllDocumentsClearsEveryMetadataInventoryRecord() {
+        let viewModel = DocumentRedactionViewModel(defaults: makeIsolatedDefaults())
+        let itemA = createTestDocumentItem(status: .completed)
+        let itemB = createTestDocumentItem(status: .completed)
+        viewModel.items = [itemA, itemB]
+        registerFakeInventoryRecord(viewModel, for: itemA)
+        registerFakeInventoryRecord(viewModel, for: itemB)
+        XCTAssertEqual(viewModel.metadataInventoryStore.records(for: itemA.id).count, 1)
+        XCTAssertEqual(viewModel.metadataInventoryStore.records(for: itemB.id).count, 1)
+
+        viewModel.clearAllDocuments()
+
+        XCTAssertTrue(
+            viewModel.metadataInventoryStore.records(for: itemA.id).isEmpty,
+            "clearAllDocuments must clear every document's inventory records (F3)"
+        )
+        XCTAssertTrue(viewModel.metadataInventoryStore.records(for: itemB.id).isEmpty)
+    }
+
+    // MARK: - 7. environmentStatus / isEnvironmentReady matrix (§4 slice-4 diagnostics matrix)
 
     private func makeEnvironmentTestViewModel() -> (DocumentRedactionViewModel, PythonBridgeService) {
         let bridge = PythonBridgeService(autoStartOllama: false, allowOllamaService: false)

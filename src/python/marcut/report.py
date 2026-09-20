@@ -15,8 +15,19 @@ from .report_schema import AuditReport
 
 
 def write_json_file(path: str, data: Dict[str, Any]) -> None:
-    """Write JSON with owner-only permissions where the filesystem supports it."""
-    payload = json.dumps(data, indent=2)
+    """Write JSON with owner-only permissions where the filesystem supports it.
+
+    F22: this is the single writer behind every on-disk report -- the
+    ``marcut redact``/``scrub_metadata_only`` scrub report, the ``marcut
+    inspect``/``metadata_report_only`` metadata report, and (via
+    ``write_report`` below) the audit report -- and, through the PythonKit
+    bridge, the bytes it writes are what Swift saves verbatim as the
+    artifact. ``indent=2`` alone already kept it human-readable;
+    ``sort_keys=True`` makes key order deterministic across runs too (the
+    same document scrubbed twice produces a byte-diffable report), rather
+    than depending on dict insertion order.
+    """
+    payload = json.dumps(data, indent=2, sort_keys=True)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

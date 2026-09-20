@@ -44,6 +44,9 @@ except Exception:
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DSP_NS = "http://schemas.microsoft.com/office/drawing/2008/diagram"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 V_NS = "urn:schemas-microsoft-com:vml"
 CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -67,6 +70,66 @@ MARKERS = {
     "sdt": "sdtmark@example.com",
     "sdt_inline": "sdtinlinemark@example.com",
 }
+
+#: SmartArt markers (P9). The same string lives in the diagram's data
+#: model and in Word's cached drawing of it -- the duplication R17 is
+#: about -- and a third diagram is anchored from a header instead of the
+#: body, so the scan cannot rely on the document part's own relationships.
+SMARTART_MARKERS = {
+    "diagram": "diagrammark@example.com",
+    "diagram_header": "diagramheadermark@example.com",
+}
+
+DIAGRAM_DATA_CT = (
+    "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"
+)
+DIAGRAM_DRAWING_CT = "application/vnd.ms-office.drawingml.diagramDrawing+xml"
+DIAGRAM_DATA_RELTYPE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData"
+)
+DIAGRAM_DRAWING_RELTYPE = (
+    "http://schemas.microsoft.com/office/2007/relationships/diagramDrawing"
+)
+
+
+def _diagram_data_xml(marker: str) -> bytes:
+    """A diagram data model with the marker split across two ``a:t`` runs,
+    a second ``a:p`` in the same point, and a point carrying no ``dgm:t``
+    at all (the presentation-only points Word emits alongside the data)."""
+    local, _, domain = marker.partition("@")
+    return (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<dgm:ptLst>'
+        b'<dgm:pt modelId="{01}"><dgm:t>'
+        b'<a:p><a:r><a:t>Contact ' + local.encode() + b'</a:t></a:r>'
+        b'<a:r><a:t>@' + domain.encode() + b'</a:t></a:r></a:p>'
+        b'<a:p><a:r><a:t>Second line, no marker.</a:t></a:r></a:p>'
+        b'</dgm:t></dgm:pt>'
+        b'<dgm:pt modelId="{02}" type="pres"/>'
+        b'</dgm:ptLst></dgm:dataModel>'
+    )
+
+
+def _diagram_drawing_xml(marker: str) -> bytes:
+    """Word's cached rendering of the same diagram: one shape, one text
+    body, the marker in a single ``a:t``."""
+    return (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<dsp:drawing xmlns:dsp="' + DSP_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<dsp:spTree><dsp:sp><dsp:txBody>'
+        b'<a:p><a:r><a:t>Contact ' + marker.encode() + b'</a:t></a:r></a:p>'
+        b'</dsp:txBody></dsp:sp></dsp:spTree></dsp:drawing>'
+    )
+
+
+def _diagram_rels_xml(target: str) -> bytes:
+    return (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<Relationships xmlns="' + REL_NS.encode() + b'">'
+        b'<Relationship Id="rIdDrawing" Type="' + DIAGRAM_DRAWING_RELTYPE.encode()
+        + b'" Target="' + target.encode() + b'"/></Relationships>'
+    )
 
 
 @unittest.skipUnless(
@@ -145,6 +208,54 @@ class TestDocxPartRedactionCoverage(unittest.TestCase):
 
         doc.save(path)
         self._inject_footnote_endnote_comment_textbox_sdt(path)
+        self._inject_smartart_diagrams(path)
+
+    def _inject_smartart_diagrams(self, path: str) -> None:
+        """Two diagrams: one anchored from the body, one from the header
+        (whose data part is reachable only through the header's own
+        relationships), each with its cached drawing part."""
+        content_types = self._read_zip_entry(path, "[Content_Types].xml")
+        for index in (1, 2):
+            content_types = self._add_content_type_override(
+                content_types, f"/word/diagrams/data{index}.xml", DIAGRAM_DATA_CT,
+            )
+            content_types = self._add_content_type_override(
+                content_types, f"/word/diagrams/drawing{index}.xml", DIAGRAM_DRAWING_CT,
+            )
+
+        doc_rels = self._add_relationship(
+            self._read_zip_entry(path, "word/_rels/document.xml.rels"),
+            "rIdDiagram1", DIAGRAM_DATA_RELTYPE, "diagrams/data1.xml",
+        )
+        header_rels_name = "word/_rels/header1.xml.rels"
+        try:
+            header_rels = self._read_zip_entry(path, header_rels_name)
+        except KeyError:
+            header_rels = (
+                b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                b'<Relationships xmlns="' + REL_NS.encode() + b'"/>'
+            )
+        header_rels = self._add_relationship(
+            header_rels, "rIdDiagram2", DIAGRAM_DATA_RELTYPE, "diagrams/data2.xml",
+        )
+
+        self._patch_zip(
+            path,
+            {
+                "[Content_Types].xml": content_types,
+                "word/_rels/document.xml.rels": doc_rels,
+                header_rels_name: header_rels,
+            },
+            {
+                header_rels_name: header_rels,
+                "word/diagrams/data1.xml": _diagram_data_xml(SMARTART_MARKERS["diagram"]),
+                "word/diagrams/drawing1.xml": _diagram_drawing_xml(SMARTART_MARKERS["diagram"]),
+                "word/diagrams/_rels/data1.xml.rels": _diagram_rels_xml("drawing1.xml"),
+                "word/diagrams/data2.xml": _diagram_data_xml(SMARTART_MARKERS["diagram_header"]),
+                "word/diagrams/drawing2.xml": _diagram_drawing_xml(SMARTART_MARKERS["diagram_header"]),
+                "word/diagrams/_rels/data2.xml.rels": _diagram_rels_xml("drawing2.xml"),
+            },
+        )
 
     def _inject_footnote_endnote_comment_textbox_sdt(self, path: str) -> None:
         content_types = self._read_zip_entry(path, "[Content_Types].xml")
@@ -427,6 +538,304 @@ class TestDocxPartRedactionCoverage(unittest.TestCase):
             "REVIEW_COMMENTS_NOT_SCANNED", codes,
             "Retaining comments must surface a report warning instead of failing silently",
         )
+
+    # ---- SmartArt (P9) --------------------------------------------------
+
+    def test_smartart_data_and_drawing_are_both_redacted(self):
+        """R17: Word keeps the same string twice -- in the diagram's data
+        model and in its cached drawing -- and a redaction that fixed only
+        one of them would leave the visible copy intact. Both parts are
+        indexed, so the detector hits each copy on its own and both are
+        replaced with the same placeholder."""
+        output_docx, report_json = self._run_pipeline(
+            "output_smartart.docx", "report_smartart.json", metadata_preset="none",
+        )
+
+        with zipfile.ZipFile(output_docx) as zf:
+            names = set(zf.namelist())
+            for part in ("word/diagrams/data1.xml", "word/diagrams/drawing1.xml",
+                         "word/diagrams/data2.xml", "word/diagrams/drawing2.xml"):
+                self.assertIn(part, names, f"{part} missing from output")
+            for marker_key, index in (("diagram", 1), ("diagram_header", 2)):
+                marker = SMARTART_MARKERS[marker_key]
+                local = marker.split("@", 1)[0]
+                for part in (f"word/diagrams/data{index}.xml",
+                             f"word/diagrams/drawing{index}.xml"):
+                    raw = zf.read(part).decode("utf-8")
+                    self.assertNotIn(local, raw, f"{part}: marker survived redaction")
+                    self.assertIn("[EMAIL_", raw, f"{part}: no placeholder written")
+
+        with open(report_json) as f:
+            report = json.load(f)
+        parts = {
+            span.get("part") for span in report["spans"]
+            if span.get("text") in SMARTART_MARKERS.values()
+        }
+        self.assertEqual(
+            parts,
+            {
+                "word/diagrams/data1.xml", "word/diagrams/drawing1.xml",
+                "word/diagrams/data2.xml", "word/diagrams/drawing2.xml",
+            },
+            "every diagram span must name the part it came from",
+        )
+
+    def test_smartart_is_replaced_in_place_without_tracked_changes(self):
+        """DrawingML has no ``w:ins``/``w:del``. The replacement is written
+        straight into the ``a:t``, and the document discloses that once."""
+        output_docx, report_json = self._run_pipeline(
+            "output_smartart_track.docx", "report_smartart_track.json",
+            metadata_preset="none",
+        )
+
+        with zipfile.ZipFile(output_docx) as zf:
+            raw = zf.read("word/diagrams/data1.xml")
+        root = LET.fromstring(raw)
+        locals_seen = {
+            LET.QName(el.tag).localname for el in root.iter() if isinstance(el.tag, str)
+        }
+        self.assertNotIn("ins", locals_seen)
+        self.assertNotIn("del", locals_seen)
+        # The run split survives: the marker spanned two a:t nodes, the
+        # first keeps its lead-in text, the second is emptied.
+        texts = [el.text or "" for el in root.iter(f"{{{A_NS}}}t")]
+        self.assertTrue(any(t.startswith("Contact [EMAIL_") for t in texts), texts)
+        self.assertIn("Second line, no marker.", texts)
+
+        with open(report_json) as f:
+            report = json.load(f)
+        smartart = [
+            w for w in report.get("warnings", [])
+            if w.get("code") == "SMARTART_REDACTED_WITHOUT_TRACKING"
+        ]
+        self.assertEqual(len(smartart), 1, "exactly one disclosure per document")
+        details = smartart[0].get("details", "")
+        for index in (1, 2):
+            self.assertIn(f"word/diagrams/data{index}.xml", details)
+            self.assertIn(f"word/diagrams/drawing{index}.xml", details)
+
+    def test_smartart_offsets_round_trip_through_the_index(self):
+        """Every diagram character maps back to the ``a:t`` it came from,
+        and ``diagram_part_at`` attributes it to the right part."""
+        from marcut.docx_pkg.document import DocxMap
+
+        dm = DocxMap.load(self.input_docx)
+        self.assertEqual(
+            [name for _s, _e, name in dm._index.diagram_ranges],
+            [
+                "word/diagrams/data1.xml", "word/diagrams/data2.xml",
+                "word/diagrams/drawing1.xml", "word/diagrams/drawing2.xml",
+            ],
+        )
+        for start, end, name in dm._index.diagram_ranges:
+            for offset in range(start, end):
+                entry = dm.index[offset]
+                if entry[0] == "break":
+                    self.assertEqual(dm.text[offset], "\n")
+                    continue
+                _para, run, char_index = entry
+                self.assertEqual(run.text[char_index], dm.text[offset])
+                self.assertEqual(run.part_name, name)
+                self.assertEqual(dm.diagram_part_at(offset), name)
+        for marker in SMARTART_MARKERS.values():
+            self.assertIn(marker, dm.text)
+        # Nothing outside a diagram is attributed to one.
+        self.assertIsNone(dm.diagram_part_at(0))
+        self.assertIsNone(dm.diagram_part_at(len(dm.text) + 10))
+
+    def _line_break_diagram_docx(self) -> str:
+        """A one-diagram package whose data part has an ``a:br`` between
+        two runs -- how Word stores a two-line node in an org chart."""
+        path = os.path.join(self.work_dir, "linebreak.docx")
+        doc = Document()
+        doc.add_paragraph("Body text.")
+        doc.save(path)
+        data = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode()
+            + b'" xmlns:a="' + A_NS.encode() + b'">'
+            b'<dgm:ptLst><dgm:pt modelId="{01}"><dgm:t>'
+            b'<a:p><a:r><a:t>John</a:t></a:r><a:br/>'
+            b'<a:r><a:t>Smith</a:t></a:r></a:p>'
+            b'</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+        )
+        content_types = self._add_content_type_override(
+            self._read_zip_entry(path, "[Content_Types].xml"),
+            "/word/diagrams/data1.xml", DIAGRAM_DATA_CT,
+        )
+        doc_rels = self._add_relationship(
+            self._read_zip_entry(path, "word/_rels/document.xml.rels"),
+            "rIdDiagram1", DIAGRAM_DATA_RELTYPE, "diagrams/data1.xml",
+        )
+        self._patch_zip(
+            path,
+            {
+                "[Content_Types].xml": content_types,
+                "word/_rels/document.xml.rels": doc_rels,
+            },
+            {"word/diagrams/data1.xml": data},
+        )
+        return path
+
+    def test_a_diagram_line_break_separates_the_two_lines(self):
+        """``a:br`` is a break in the text, and the index has to say so.
+
+        Indexing only the ``a:t`` nodes ran the lines together --
+        "John<a:br/>Smith" indexed as "JohnSmith" -- so no name or address
+        rule could match either line, and a rule that did match matched
+        across a break that is not on screen.
+        """
+        from marcut.docx_pkg.document import DocxMap
+
+        dm = DocxMap.load(self._line_break_diagram_docx())
+        self.assertIn("John\nSmith", dm.text)
+        self.assertNotIn("JohnSmith", dm.text)
+
+        start, end, name = dm._index.diagram_ranges[0]
+        self.assertEqual(name, "word/diagrams/data1.xml")
+        slice_text = dm.text[start:end]
+        self.assertEqual(slice_text, "John\nSmith\n")
+        # The break carries an index entry of its own, so every character
+        # offset still maps back to the node it came from.
+        self.assertEqual(len(dm.index), len(dm.text))
+        for offset in range(start, end):
+            entry = dm.index[offset]
+            if entry[0] == "break":
+                self.assertEqual(dm.text[offset], "\n")
+                continue
+            _para, run, char_index = entry
+            self.assertEqual(run.text[char_index], dm.text[offset])
+        breaks = [
+            offset for offset in range(start, end)
+            if dm.index[offset][0] == "break"
+        ]
+        self.assertEqual([dm.text[offset] for offset in breaks], ["\n", "\n"])
+
+    def test_a_replacement_after_a_diagram_line_break_lands_in_the_right_run(self):
+        """The break must not shift the offsets the replacement uses."""
+        from marcut.docx_pkg.document import DocxMap
+
+        path = self._line_break_diagram_docx()
+        dm = DocxMap.load(path)
+        start = dm.text.index("Smith")
+        dm.apply_replacements(
+            [{"start": start, "end": start + len("Smith"), "replacement": "[NAME_1]"}],
+            track_changes=True,
+        )
+        out = os.path.join(self.work_dir, "linebreak_out.docx")
+        dm.save(out)
+        with zipfile.ZipFile(out) as zf:
+            raw = zf.read("word/diagrams/data1.xml").decode("utf-8")
+        self.assertIn("[NAME_1]", raw)
+        self.assertNotIn(">Smith<", raw)
+        self.assertIn(">John<", raw)
+
+    def test_a_span_straddling_the_body_and_a_diagram_is_replaced_once(self):
+        """The replacement lands where the span starts -- in the body --
+        and the diagram half is emptied without a placeholder of its own.
+
+        A span can only run body-to-diagram, never the reverse: the
+        diagram slice is appended after every story part.
+        """
+        from marcut.docx_pkg.document import DocxMap
+
+        path = self._line_break_diagram_docx()
+        dm = DocxMap.load(path)
+        body_start = dm.text.index("Body text.")
+        diagram_end = dm.text.index("John") + len("John")
+        self.assertLess(body_start, diagram_end)
+        dm.apply_replacements(
+            [{"start": body_start, "end": diagram_end, "replacement": "[NAME_1]"}],
+            track_changes=True,
+        )
+        out = os.path.join(self.work_dir, "straddle_out.docx")
+        dm.save(out)
+        with zipfile.ZipFile(out) as zf:
+            document = zf.read("word/document.xml").decode("utf-8")
+            diagram = zf.read("word/diagrams/data1.xml").decode("utf-8")
+        # The body half gets the replacement, as a tracked change.
+        self.assertIn("[NAME_1]", document)
+        self.assertIn("w:ins", document)
+        # The diagram half is emptied, exactly once, with no placeholder.
+        self.assertNotIn("John", diagram)
+        self.assertNotIn("[NAME_1]", diagram)
+        self.assertIn(">Smith<", diagram)
+
+    def test_a_diagram_field_cache_is_indexed(self):
+        """An ``a:t`` inside an ``a:fld`` is the cached result of a
+        DrawingML field -- what the reader sees, so what must be scanned."""
+        from marcut.docx_pkg.document import DocxMap
+
+        path = os.path.join(self.work_dir, "fld.docx")
+        doc = Document()
+        doc.add_paragraph("Body text.")
+        doc.save(path)
+        data = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode()
+            + b'" xmlns:a="' + A_NS.encode() + b'">'
+            b'<dgm:ptLst><dgm:pt modelId="{01}"><dgm:t><a:p>'
+            b'<a:fld id="{9}" type="slidenum"><a:t>cached quinn@example.test</a:t>'
+            b'</a:fld></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+        )
+        content_types = self._add_content_type_override(
+            self._read_zip_entry(path, "[Content_Types].xml"),
+            "/word/diagrams/data1.xml", DIAGRAM_DATA_CT,
+        )
+        doc_rels = self._add_relationship(
+            self._read_zip_entry(path, "word/_rels/document.xml.rels"),
+            "rIdDiagram1", DIAGRAM_DATA_RELTYPE, "diagrams/data1.xml",
+        )
+        self._patch_zip(
+            path,
+            {
+                "[Content_Types].xml": content_types,
+                "word/_rels/document.xml.rels": doc_rels,
+            },
+            {"word/diagrams/data1.xml": data},
+        )
+
+        dm = DocxMap.load(path)
+        self.assertIn("cached quinn@example.test", dm.text)
+        self.assertTrue(dm._index.diagram_ranges)
+
+    def test_a_document_without_diagrams_is_untouched(self):
+        """No diagram parts, no warning, no report key -- the P9 code path
+        must be invisible to the overwhelming majority of documents."""
+        from marcut.docx_pkg.document import DocxMap
+
+        plain = os.path.join(self.work_dir, "plain.docx")
+        doc = Document()
+        doc.add_paragraph(f"Body paragraph with {MARKERS['body']} inside it.")
+        doc.save(plain)
+
+        dm = DocxMap.load(plain)
+        self.assertEqual(dm._index.diagram_ranges, [])
+        self.assertEqual(dm._index.diagram_parts, [])
+        self.assertIsNone(dm.diagram_part_at(0))
+
+        output_docx = os.path.join(self.work_dir, "plain_out.docx")
+        report_json = os.path.join(self.work_dir, "plain_report.json")
+        previous = os.environ.get("MARCUT_METADATA_PRESET")
+        os.environ["MARCUT_METADATA_PRESET"] = "none"
+        try:
+            code, _timings = pipeline.run_redaction(
+                input_path=plain, output_path=output_docx, report_path=report_json,
+                mode="rules", model_id="mock", chunk_tokens=200, overlap=20,
+                temperature=0.1, seed=123, debug=False, backend="mock",
+            )
+        finally:
+            if previous is None:
+                os.environ.pop("MARCUT_METADATA_PRESET", None)
+            else:
+                os.environ["MARCUT_METADATA_PRESET"] = previous
+        self.assertEqual(code, 0)
+        with open(report_json) as f:
+            report = json.load(f)
+        codes = {w.get("code") for w in report.get("warnings", [])}
+        self.assertNotIn("SMARTART_REDACTED_WITHOUT_TRACKING", codes)
+        self.assertTrue(all("part" not in span for span in report["spans"]))
+
 
 
 if __name__ == "__main__":

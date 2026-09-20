@@ -151,15 +151,15 @@ def test_post_scrub_explorer_and_encryption_reflect_delivered_docx_not_stale(tmp
 
     scrub = json.loads((tmp_path / "out_scrub_report.json").read_text(encoding="utf-8"))
 
-    # Encryption detection on the delivered document must reflect the real,
-    # unencrypted DOCX zip -- not the stale non-zip placeholder that used to
-    # sit at output_path when the report was built.
-    encryption_field = next(
-        field
-        for field in scrub["groups"]["Embedded Content"]
-        if field["field"] == "Package Encryption"
-    )
-    assert encryption_field["after"]["status"] == "none"
+    # P8: the "Package Encryption" row is gone with the legacy capture --
+    # no probe reports package encryption, and a document Word cannot open
+    # is reported by ``validate_package`` (ZIP_UNREADABLE) instead. What
+    # the row was really pinning here is that the report describes the
+    # *delivered* bytes, which the deep explorer and the integrity result
+    # below both assert directly.
+    import hashlib
+
+    assert scrub["file_info"]["output"]["sha256"] == hashlib.sha256(delivered).hexdigest()
 
     # Deep explorer must have actually parsed a real DOCX package for the
     # post-scrub side, not silently degraded to None because it tried to

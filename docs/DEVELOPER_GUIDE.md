@@ -218,15 +218,33 @@ Each side loads its own copy independently:
 - **Swift**: `ModelCatalog.swift` (`ModelCatalogEntry`, `ModelCatalogFile`, `ModelCatalog`) loads the same schema and exposes `entry(for:)` plus accent-color resolution for the UI. `BundleResourceLocator.swift` (`resolveDefaultResourceURL`) is what finds the bundled resource file at runtime, handling both the production app bundle and Swift Package/dev layouts.
 - If you change the `models.json` schema, update the loader on **both** sides (`model_config.py` and `ModelCatalog.swift`) and keep all three copies in sync the same way `excluded-words.txt` is kept in sync - there is no automated sync step, so a diff of the three files should always be empty.
 
+### Metadata Cleaning Settings (Python/Swift parity)
+`MetadataCleaningSettings` exists twice: `src/python/marcut/docx_pkg/settings.py` (93 fields, the presets, and `CLI_ARG_PAIRS`) and `src/swift/MarcutApp/Sources/MarcutApp/MetadataCleaningSettings.swift` (the mirror the app persists and sends across the bridge). **Python is authoritative** - it owns the field names, the preset values and the CLI flags; Swift mirrors them.
+
+**When you add a settings field, run the dump with `--write`:**
+```bash
+python3 scripts/dump_metadata_settings_keys.py --write
+```
+That regenerates `src/swift/MarcutApp/Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` (the 93 snake_case names plus every field's value under the `maximum`/`balanced`/`none` presets). `--check` fails when the fixture is stale and runs in `.github/workflows/ci.yml` and `scripts/release_preflight.sh`.
+
+The full set of guards, each looking in a different direction:
+- `tests/test_settings_swift_parity.py` parses the Swift `CodingKeys` enum, so a Python field with no Swift property (or a Swift key with no Python field) fails the Python suite. Its `PENDING_SWIFT_MIRROR` allow-list is a *declared window* for a Python phase that has landed ahead of Swift's mirror, never a permanent exemption; empty since phase S6.
+- `testSettingsRegistryMatchesPythonKeyFixture` (Swift) reads the fixture, so a property that exists but is missing from `MetadataCleaningSettings.fieldRegistry` - which would leave the settings sheet with no row for it and make "jump to setting" refuse a key Python emits - fails the Swift suite, as does any preset disagreement.
+- `testSheetRendersEveryRegistryGroup` (Swift) requires every registry group to be a group `MetadataCleaningSheet` actually renders.
+
+A new field therefore needs: the Python field + preset values + a `CLI_ARG_PAIRS` entry, the Swift property + `CodingKeys` case + `encode`/`init(from:)` lines + preset lines, a `fieldRegistry` entry (group, label, description, warning), and the regenerated fixture. New Swift groups are rendered straight from the registry; the six legacy groups still carry hand-built rows in `MetadataCleaningSheet.swift`.
+
 ### Release Preflight
 `scripts/release_preflight.sh` is the single script that gates release-readiness. It wraps the automatable subset of `docs/RELEASE_CHECKLIST.md`'s "Pre-Release Checks" into one command that fails fast on the first broken step:
 1. Python test suite (`pytest`)
 2. Swift test suite (`swift test`)
-3. SBOM generate + check (`scripts/generate_python_sbom.py`)
-4. Dependency vulnerability audit (`scripts/check_dependency_vulnerabilities.py`)
-5. Markdown link check (`scripts/check_markdown_links.py`)
-6. Version-sync check (`build-scripts/config.json` vs. the last tagged release)
-7. Secrets check (`build-scripts/config.json` must not be tracked by git)
+3. Metadata settings parity fixture (`scripts/dump_metadata_settings_keys.py --check`)
+4. Generated probe table in `docs/METADATA_HARDENING.md` (`scripts/gen_metadata_inventory_doc.py --check`)
+5. SBOM generate + check (`scripts/generate_python_sbom.py`)
+6. Dependency vulnerability audit (`scripts/check_dependency_vulnerabilities.py`)
+7. Markdown link check (`scripts/check_markdown_links.py`)
+8. Version-sync check (`build-scripts/config.json` vs. the last tagged release)
+9. Secrets check (`build-scripts/config.json` must not be tracked by git)
 
 Run it with `bash scripts/release_preflight.sh`. By default the SBOM step is derived from the staged repo checkout; set `RELEASE_PREFLIGHT_BUNDLE_ROOT=/path/to/MarcutApp.app` to instead derive the SBOM from an actual built `.app` (passed through as `--bundle-root`), matching the release checklist's guidance to validate against the real bundle before shipping.
 
@@ -280,7 +298,7 @@ If App Group entitlements are enabled (custom builds), these paths can be mirror
 ### Test Suite Notes
 - `python3 run_tests.py` uses the repo `venv/` interpreter if present; install pytest in the venv for full coverage: `venv/bin/python -m pip install pytest`.
 - Metadata scrubbing coverage now includes a redaction-path scrub report check via `MARCUT_SCRUB_REPORT_PATH`.
-- The metadata matrix script (`scripts/run_metadata_matrix.py`) auto-generates a minimal DOCX if `sample-files/Sample 123 Consent.docx` is missing; keep real sample files locally for higher-fidelity validation.
+- The metadata matrix script (`tests/scripts/run_metadata_matrix.py`) auto-generates a minimal DOCX if `sample-files/Sample 123 Consent.docx` is missing; keep real sample files locally for higher-fidelity validation.
 - The build TUI “Run Tests” menu delegates to `run_tests.py`, so the same behaviors apply there.
 
 ### PII Detection Accuracy (Precision/Recall) Eval

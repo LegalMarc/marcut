@@ -37,6 +37,15 @@ final class BatchCoordinator {
     /// Writes the view model's `@Published var batchETA` -- reset to `nil` at the start of every
     /// `processAllDocuments` run, since estimates never persist across runs or app launches.
     private let setBatchETA: (TimeInterval?) -> Void
+    /// Called once `generateMetadataReportsInPlace` has finished, with the items it
+    /// actually ran. The view model decides what to do with that (S2: auto-open the
+    /// Metadata Explorer for a single-document run); this collaborator stays out of
+    /// window management.
+    private let didFinishMetadataReports: ([DocumentItem]) -> Void
+
+    /// Writes the view model's `@Published var hasInFlightProcessingTasks`, the
+    /// observable mirror of this object's `processingTasks` (F8).
+    private let publishHasInFlightProcessingTasks: (Bool) -> Void
 
     /// Every other member of this file reads the runner through here, mirroring
     /// `DocumentRedactionViewModel.pythonRunner`/`ProcessRunner.pythonRunner`.
@@ -50,7 +59,23 @@ final class BatchCoordinator {
         itemsProvider()
     }
 
-    private var processingTasks: [UUID: Task<Void, Never>] = [:]
+    private var processingTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            // F8: the view model's `isBusyForPythonWork` used to read this dictionary
+            // directly, mixing a plain property into a predicate every other term of
+            // which was `@Published` -- so a run starting or finishing changed the
+            // answer without telling SwiftUI, and the buttons it gates only caught up
+            // when something else happened to publish. Every mutation goes through
+            // this dictionary, so mirroring it here is the one place that cannot be
+            // forgotten by a future caller.
+            // N2: through the accessor, not a second copy of `!isEmpty`. It is the
+            // definition `DocumentRedactionViewModel.isBusyForPythonWork` documents,
+            // and having the mirror re-derive it left two places to change.
+            let inFlight = hasInFlightProcessingTasks
+            guard inFlight != !oldValue.isEmpty else { return }
+            publishHasInFlightProcessingTasks(inFlight)
+        }
+    }
 
     /// Identifies the *current* processing attempt for a document, keyed by item id. See
     /// `DocumentRedactionViewModel`'s former doc comment on this property (preserved here) for the
@@ -70,7 +95,9 @@ final class BatchCoordinator {
         runnerProvider: @escaping () -> (any RedactionRunning)?,
         itemsProvider: @escaping () -> [DocumentItem],
         updateState: @escaping () -> Void,
-        setBatchETA: @escaping (TimeInterval?) -> Void
+        setBatchETA: @escaping (TimeInterval?) -> Void,
+        didFinishMetadataReports: @escaping ([DocumentItem]) -> Void = { _ in },
+        publishHasInFlightProcessingTasks: @escaping (Bool) -> Void = { _ in }
     ) {
         self.defaults = defaults
         self.pythonBridge = pythonBridge
@@ -81,6 +108,8 @@ final class BatchCoordinator {
         self.itemsProvider = itemsProvider
         self.updateState = updateState
         self.setBatchETA = setBatchETA
+        self.didFinishMetadataReports = didFinishMetadataReports
+        self.publishHasInFlightProcessingTasks = publishHasInFlightProcessingTasks
     }
 
     deinit {
@@ -115,6 +144,18 @@ final class BatchCoordinator {
     func registerProcessingTask(_ itemId: UUID, _ task: Task<Void, Never>) {
         processingTasks[itemId]?.cancel()
         processingTasks[itemId] = task
+    }
+
+    /// Whether any per-document run is still registered.
+    ///
+    /// F3: the Metadata Explorer's "Re-inspect Scrubbed Output" queues another call
+    /// onto the shared FIFO Python worker thread, where it waits behind whatever is
+    /// running until the 120 s bridge watchdog fires and reports a failure that was
+    /// really just a queue. `DocumentRedactionViewModel.isBusyForPythonWork` reads
+    /// this so the action is disabled while a batch is in flight, rather than
+    /// accepted and then timed out.
+    var hasInFlightProcessingTasks: Bool {
+        !processingTasks.isEmpty
     }
 
     /// Whether the processing task for `itemId` has been cancelled. Used by `ProcessRunner`'s
@@ -251,10 +292,13 @@ final class BatchCoordinator {
                 continue
             }
 
-            await processRunner.processDocument(item, destination: resolvedDestination)
-            if let task = processingTasks[item.id] {
-                await task.value
-            }
+            // Await the handle `processDocument` returned, never a fresh lookup in
+            // `processingTasks`: `stopProcessing()` clears that dictionary, so a
+            // re-read can miss a completion task that is still resolving and let this
+            // loop advance into the next document mid-cancellation.
+            let completionTask = await processRunner.processDocument(item, destination: resolvedDestination)
+            await completionTask?.value
+
 
             // Clear cancellation again after document completion to ensure clean state
             pythonRunner?.clearCancellationRequest()
@@ -427,6 +471,7 @@ final class BatchCoordinator {
         }
 
         updateState()
+        didFinishMetadataReports(validItems)
     }
 
     func stopProcessing() {
@@ -461,6 +506,22 @@ final class BatchCoordinator {
     }
 
     func retryDocument(_ item: DocumentItem, destination: URL? = nil, operation: DocumentOperation) {
+        // Belt-and-braces (N1): the per-row Retry button is disabled whenever
+        // `hasProcessingDocuments` is true, but this guard is the real backstop -- it protects
+        // against any caller (a future UI path, `retryFailedDocuments`, a test) reaching this
+        // method while a batch inspect/scrub/redact is already in flight on a *different* item.
+        // Without it, a redaction queued here would race a concurrent inspect/scrub-only call on
+        // the shared FIFO Python worker thread for the reason N1 describes. Items freshly marked
+        // `.failed` by `retryFailedDocuments`'s own loop are not `.processing` yet at this point
+        // (their retry `Task`s haven't started), so this does not block that existing multi-retry
+        // behavior.
+        guard !items.contains(where: { $0.status.isProcessing }) else {
+            DebugLogger.shared.log(
+                "⛔️ Retry ignored while another document is processing: \(item.url.lastPathComponent)",
+                component: "BatchCoordinator"
+            )
+            return
+        }
         item.errorMessage = nil
         Task { [weak self, weak item] in
             guard let self, let item else { return }
@@ -493,10 +554,11 @@ final class BatchCoordinator {
                     }
                 }
             case .redaction:
-                await self.processRunner.processDocument(item, destination: resolvedDestination)
-                if let completionTask = self.processingTasks[item.id] {
-                    await completionTask.value
-                }
+                let completionTask = await self.processRunner.processDocument(
+                    item, destination: resolvedDestination
+                )
+                await completionTask?.value
+
                 if item.status == .completed {
                     if self.outputArtifactManager.outputSaveLocationPreference == .sameAsOriginal {
                         await self.processAllDocuments(to: nil, includeRetryItems: false)

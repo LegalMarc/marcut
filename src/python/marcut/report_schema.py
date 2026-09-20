@@ -37,6 +37,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from .inventory_schema import MetadataInventory
 from .rationale import RationaleOrigin
 
 
@@ -116,6 +117,13 @@ class ScrubReport(BaseModel):
     deep_explorer: Optional[Dict[str, Any]] = None
     binary_exports: Optional[List[Dict[str, Any]]] = None
     large_exports: Optional[List[Dict[str, Any]]] = None
+    # v2 metadata inventory (docs/design/metadata_inventory_v2.md). Both keys
+    # are Optional with a None default on purpose: reports written before this
+    # feature -- and reports written with MARCUT_INVENTORY_V2 unset -- must
+    # keep validating unchanged. ``summary``/``groups`` remain the HTML
+    # renderer's input until the legacy adapter phase retires them.
+    inventory_version: Optional[int] = None
+    inventory: Optional[MetadataInventory] = None
 
 
 class MetadataScrubPayload(ScrubReport):

@@ -31,15 +31,19 @@ protocol RedactionRunning: AnyObject {
         cancellationChecker: @escaping () -> Bool
     ) -> (stream: AsyncStream<PythonRunnerProgressUpdate>, result: Task<PythonRunOutcome, Never>)
 
+    /// `includeInventoryV2Flags` (N1): `true` for the metadata-scrub-only entry point, `false`
+    /// for the share ("final redacted copy") entry point that reuses this same call -- see
+    /// `PythonKitRunner.scrubMetadataOnlyAsync`'s doc comment.
     func scrubMetadataOnlyAsync(
         inputPath: String,
-        outputPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?)
+        outputPath: String,
+        includeInventoryV2Flags: Bool
+    ) async throws -> MetadataInventoryBridgeResult
 
-    func metadataReportOnlyAsync(
+    func inspectMetadataAsync(
         inputPath: String,
         reportPath: String
-    ) async throws -> (success: Bool, error: String?, report: [String: Any]?, htmlPath: String?)
+    ) async throws -> MetadataInventoryBridgeResult
 
     func generateScrubHTML(from jsonPath: String) async -> String?
 

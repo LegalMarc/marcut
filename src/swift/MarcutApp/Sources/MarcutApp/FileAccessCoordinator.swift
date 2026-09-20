@@ -825,7 +825,15 @@ class FileAccessCoordinator: ObservableObject {
     }
 
     /// Clear temporary metadata reports from the app cache.
+    ///
+    /// Always posts `metadataReportCacheCleared` on the way out, including the
+    /// early-return paths where there was nothing on disk to remove:
+    /// `MetadataInventoryStore` listens for it and drops its records, so the
+    /// in-memory inventories and the on-disk reports can never disagree.
     func clearMetadataReportCache() {
+        defer {
+            NotificationCenter.default.post(name: .marcutMetadataReportCacheCleared, object: nil)
+        }
         let fm = FileManager.default
         guard let cacheURL = metadataReportCacheURL(createIfMissing: false) else { return }
         guard fm.fileExists(atPath: cacheURL.path) else { return }

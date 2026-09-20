@@ -137,11 +137,67 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-unknown-rels", "clean_unknown_relationships"),
     ("--no-clean-orphaned-parts", "clean_orphaned_parts"),
     ("--no-clean-alternate-content", "clean_alternate_content"),
+    # Container & Revisions (metadata inventory v2, phase P2). These two do
+    # not clean a *field*, so they break the "--no-clean-<thing>" naming the
+    # rest of the table uses; `positive_flag_for` derives the enabling flag
+    # from the disabling one rather than assuming that prefix.
+    ("--no-normalize-container", "normalize_container"),
+    ("--no-anonymize-revision-authors", "anonymize_revision_authors"),
+    # Media (metadata inventory v2, phase P3). Off in every preset: it drops
+    # a picture rather than shipping one Marcut could not parse, so it is an
+    # opt-in trade of fidelity for certainty. Same naming caveat as the two
+    # above -- ``positive_flag_for`` derives ``--replace-unparseable-media``.
+    ("--no-replace-unparseable-media", "replace_unparseable_media"),
+    # Embedded objects (metadata inventory v2, phase P4). Same naming
+    # caveat as the three above: ``positive_flag_for`` derives
+    # ``--scrub-nested-packages``.
+    ("--no-scrub-nested-packages", "scrub_nested_packages"),
+    # Story parts (metadata inventory v2, phase P5).
+    ("--no-clean-bookmarks-auto", "clean_bookmarks_auto"),
+    ("--no-clean-identity-fields", "clean_identity_fields"),
+    ("--no-clean-field-caches", "clean_field_caches"),
+    ("--no-clean-editor-permissions", "clean_editor_permissions"),
+    ("--no-clean-para-ids", "clean_para_ids"),
+    ("--no-clean-original-filenames", "clean_original_filenames"),
+    ("--no-clean-hidden-paste-provenance", "clean_hidden_paste_provenance"),
+    ("--no-clean-alt-chunks", "clean_alt_chunks"),
+    # Package parts (metadata inventory v2, phase P6).
+    ("--no-clean-dublin-core-extended", "clean_dublin_core_extended"),
+    ("--no-clean-editor-state", "clean_editor_state"),
+    ("--no-clean-style-fingerprint", "clean_style_fingerprint"),
+    ("--no-clean-font-fingerprint", "clean_font_fingerprint"),
+    ("--no-clean-theme-identity", "clean_theme_identity"),
+    ("--no-clean-numbering-ids", "clean_numbering_ids"),
+    ("--no-clean-people-identities", "clean_people_identities"),
+    ("--no-clean-chart-caches", "clean_chart_caches"),
+    ("--no-clean-web-extensions", "clean_web_extensions"),
+    # Off in every preset, so the flag that matters is the *enabling* one
+    # (``--clean-sensitivity-labels``, derived by ``positive_flag_for``):
+    # removing a Microsoft Information Protection label strips the
+    # document's own classification, which is a policy decision, not a
+    # privacy default (R4).
+    ("--no-clean-sensitivity-labels", "clean_sensitivity_labels"),
 ]
+
+
+def positive_flag_for(disabling_flag: str) -> str:
+    """The enabling counterpart of a ``--no-...`` metadata flag.
+
+    ``--no-clean-company`` -> ``--clean-company``,
+    ``--no-normalize-container`` -> ``--normalize-container``. One
+    definition, used by ``CLI_CLEAN_ARG_PAIRS`` below and by
+    ``cli._add_metadata_flags``, so a flag that does not start with
+    ``--no-clean-`` cannot silently register its positive form as a
+    duplicate of its negative one.
+    """
+    if disabling_flag.startswith("--no-"):
+        return "--" + disabling_flag[len("--no-"):]
+    return disabling_flag
+
 
 CLI_ARG_MAP = dict(CLI_ARG_PAIRS)
 CLI_CLEAN_ARG_PAIRS: List[Tuple[str, str]] = [
-    (flag.replace("--no-clean-", "--clean-", 1), field) for flag, field in CLI_ARG_PAIRS
+    (positive_flag_for(flag), field) for flag, field in CLI_ARG_PAIRS
 ]
 CLI_CLEAN_ARG_MAP = dict(CLI_CLEAN_ARG_PAIRS)
 FIELD_TO_CLI = {field: flag for flag, field in CLI_ARG_PAIRS}
@@ -340,6 +396,164 @@ class MetadataCleaningSettings:
     clean_orphaned_parts: bool = True
     clean_alternate_content: bool = True
 
+    # Container & Revisions (metadata inventory v2, phase P2)
+    #: Rewrite the output package into Marcut's canonical shape (fixed entry
+    #: order, 1980 timestamps, sorted/pruned content types, re-serialized
+    #: XML). Off leaves the input's per-entry ZIP metadata restored instead
+    #: -- either way the redaction wall clock never reaches the file.
+    #: See docs/adr/0002-deterministic-container-normalization.md.
+    normalize_container: bool = True
+    #: Anonymize the author/initials/date of every tracked change and
+    #: comment that survives a scrub (``clean_track_changes`` off, or
+    #: comments retained).
+    anonymize_revision_authors: bool = True
+
+    # Media (metadata inventory v2, phase P3)
+    #: Replace an image Marcut recognized but could not parse with a
+    #: ``[REDACTED IMAGE]`` run: the part, its relationship and its
+    #: ``Override`` are removed. Off in every preset -- a fail-closed parser
+    #: leaves such an image untouched by default, which keeps the document
+    #: intact at the cost of shipping that one image's metadata.
+    replace_unparseable_media: bool = False
+
+    # Embedded objects (metadata inventory v2, phase P4)
+    #: Scrub *inside* a retained embedded object: the OLE property sets,
+    #: packaged-file paths and user type of a Compound File, an embedded
+    #: PDF's /Info dictionary and XMP packets, and a nested Office package
+    #: (a .docx/.xlsx/.pptx embedded whole), which is re-entered and run
+    #: through the same probe registry as the outer document. On in
+    #: ``maximum`` and ``balanced``: an embedded object that stays in the
+    #: document carries its own author, company and file paths, and
+    #: ``clean_ole_objects`` -- which removes the object outright -- is the
+    #: only thing that has ever addressed them.
+    scrub_nested_packages: bool = True
+
+    # Story parts (metadata inventory v2, phase P5)
+    #: Remove Word's own automatic bookmarks -- ``_GoBack`` (where the
+    #: cursor was when the document was last saved), ``_Hlk*`` (left behind
+    #: by an autoformatted hyperlink) and any ``_Toc*`` no field or
+    #: hyperlink in the package still points at. A user-named bookmark is
+    #: never touched, and a referenced ``_Toc*`` is kept so the table of
+    #: contents keeps working.
+    clean_bookmarks_auto: bool = True
+    #: Replace field codes that name a user, template, path or external
+    #: source (FILENAME, AUTHOR, USERNAME, INCLUDETEXT, LINK, DDE, ...) with
+    #: a plain run. The cached text survives only when it is not itself a
+    #: path or an identity.
+    clean_identity_fields: bool = True
+    #: Empty the cached result of a DATE/SAVEDATE/EDITTIME/REVNUM/NUM* field
+    #: and mark it dirty so Word recomputes it. Off in ``balanced``: the
+    #: cache is visible document text, and blanking it until the reader
+    #: refreshes is a visible change to the page.
+    clean_field_caches: bool = True
+    #: Drop the named editor from every ``w:permStart`` editing range and
+    #: reopen the range to "everyone": the range survives, the account name
+    #: (often a domain email address) does not.
+    clean_editor_permissions: bool = True
+    #: Renumber ``w14:paraId``/``w14:textId`` sequentially when comments are
+    #: retained (``commentsExtended.xml`` joins to them), or remove them
+    #: outright when they are not. Either way the cross-copy correlation
+    #: they provide is gone.
+    clean_para_ids: bool = True
+    #: Blank the original filename a picture carries (``pic:cNvPr @name``,
+    #: ``wp:docPr @name``, ``v:imagedata @o:title``) and drop an external
+    #: image link (``a:blip @r:link``).
+    clean_original_filenames: bool = True
+    #: Remove what a paste left behind: ``webSettings.xml``'s HTML ``w:divs``
+    #: tree, inline ``w:smartTag``/``w:customXml`` wrappers (the runs are
+    #: kept), a content control's alias/tag/id when it is not data-bound,
+    #: and a web video's embedded ``<iframe>`` HTML.
+    clean_hidden_paste_provenance: bool = True
+    #: Remove ``w:altChunk`` imported content -- the element, the
+    #: ``afchunk`` part, its relationship and its content-type override.
+    #: Off in ``balanced``: this deletes text the reader can see, which no
+    #: other metadata setting does. Off, the content is reported as a leak
+    #: the redaction never scanned.
+    clean_alt_chunks: bool = True
+
+    # Package parts (metadata inventory v2, phase P6)
+    #: The Dublin Core properties beyond creator/title/subject that
+    #: ``docProps/core.xml`` may carry -- ``dc:rights``, ``dc:publisher``,
+    #: ``dc:type``, ``dc:format``, ``dc:source``, ``dc:relation``,
+    #: ``dc:coverage``, ``dcterms:issued``/``available``/``valid`` and
+    #: ``cp:contentType``. A document-management system writes the firm,
+    #: the record class and the retention dates here.
+    clean_dublin_core_extended: bool = True
+    #: The editing state ``word/settings.xml`` and ``word/webSettings.xml``
+    #: carry about the machine the document was last open on: the view and
+    #: zoom, the revision view, the active writing style and proofing
+    #: locale, the ``o:idmap`` shape-id allocation, schema libraries and
+    #: smart-tag types, the style-pane filter, the document type and
+    #: whether track changes was on. Also drops
+    #: ``w:lastRenderedPageBreak`` (where the authoring machine's printer
+    #: and fonts broke the page). It neither sets nor removes
+    #: ``w:removePersonalInformation``/``w:removeDateAndTime``: setting
+    #: them would make Word destroy the redaction's own track-changes
+    #: audit trail on the reviewer's next save, and removing one the
+    #: author set would turn their own protection off (Q3). Off in
+    #: ``balanced``: the view and zoom are how the document opens for the
+    #: reader.
+    clean_editor_state: bool = True
+    #: The style table's fingerprint rather than its names: ``w:latentStyles``
+    #: (Word's own per-version latent-style table), the ``w:rsid`` on each
+    #: style definition, the ``w:personal``/``personalCompose``/``personalReply``
+    #: mail styles, ``word/stylesWithEffects.xml``, and custom styles no
+    #: story part references. A referenced or default style is never
+    #: removed. Off in ``balanced``: pruning a style table is a formatting
+    #: change.
+    clean_style_fingerprint: bool = True
+    #: The font table's fingerprint: ``w:sig`` (the Unicode/codepage
+    #: signature Word copied from the installed font file), ``w:panose1``,
+    #: and ``w:font`` entries nothing in the document references -- the
+    #: list of fonts *installed on the authoring machine*. Embedded font
+    #: parts stay with ``clean_embedded_fonts``. Off in ``balanced``.
+    clean_font_fingerprint: bool = True
+    #: The theme part's identity: the ``a:theme``/``a:clrScheme``/
+    #: ``a:fontScheme``/``a:fmtScheme`` ``@name`` values, ``thm15:themeFamily``
+    #: (which names the firm template a theme came from), the theme's
+    #: ``a:extLst`` and any custom colour names. The names are replaced
+    #: with Word's own defaults rather than removed, because a theme with
+    #: no name is not a theme Word will load.
+    clean_theme_identity: bool = True
+    #: ``w:nsid`` and ``w:tmpl`` on every ``w:abstractNum`` in
+    #: ``word/numbering.xml``. Word generates an nsid once per list and
+    #: copies it wherever the list is pasted, so a shared nsid ties two
+    #: documents to one original; they are renumbered to deterministic
+    #: sequential values rather than removed, because Word uses them to
+    #: join restarts. ``w:numIdMacAtCleanup`` goes outright.
+    clean_numbering_ids: bool = True
+    #: ``word/people.xml`` -- the comment/revision author roster, whose
+    #: ``w15:presenceInfo`` carries an Azure AD ``w15:userId``, a real
+    #: cross-tenant identity rather than a display name. Removed outright
+    #: when no comment and no tracked change survives the scrub; otherwise
+    #: the ``presenceInfo`` goes and the author names are anonymized in
+    #: step with ``anonymize_revision_authors``.
+    clean_people_identities: bool = True
+    #: A chart's *source*, as opposed to its labels: the ``c:f`` formulas
+    #: naming the worksheet and range each series came from,
+    #: ``c:externalData`` (the link to the cached workbook part) and
+    #: ``c:userShapes`` external references. ``c:numCache`` is deliberately
+    #: kept so the chart still renders. Off in ``balanced``.
+    clean_chart_caches: bool = True
+    #: Office add-in state: ``word/webextensions/*`` (the store id, add-in
+    #: version and whatever ``we:property`` payload the add-in wrote),
+    #: ``word/webextensions/taskpanes.xml``, and the
+    #: ``word/intelligence*.xml`` / ``word/documentTasks*.xml`` parts that
+    #: record Editor suggestions and assigned tasks, with their
+    #: relationships and ``Override`` entries.
+    clean_web_extensions: bool = True
+    #: ``docMetadata/LabelInfo.xml`` and the ``MSIP_Label_*`` custom
+    #: properties: a Microsoft Information Protection sensitivity label,
+    #: which names the tenant, the labelling account and the moment the
+    #: label was applied. **Off in every preset** and opt-in through
+    #: ``--clean-sensitivity-labels`` (R4): removing a label strips the
+    #: document's own classification, which downstream DLP may be
+    #: enforcing, so it is a policy decision rather than a privacy
+    #: default. While it is off, ``clean_custom_properties`` preserves the
+    #: ``MSIP_Label_*`` properties instead of deleting the part, and the
+    #: run warns ``SENSITIVITY_LABEL_RETAINED``.
+    clean_sensitivity_labels: bool = False
+
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
         normalized = (preset or "").strip().lower()
@@ -347,6 +561,10 @@ class MetadataCleaningSettings:
         if normalized == "maximum":
             settings.clean_created_date = True
             settings.clean_modified_date = True
+            # Deliberately *not* clean_sensitivity_labels: removing a
+            # Microsoft Information Protection label is a policy decision
+            # the operator has to make, so it stays opt-in even at maximum
+            # (R4, docs/plans/2026-09-10-metadata-inventory-v2.md).
             return settings
         if normalized == "balanced":
             settings.clean_statistics = False
@@ -374,6 +592,12 @@ class MetadataCleaningSettings:
             settings.clean_unknown_relationships = False
             settings.clean_orphaned_parts = False
             settings.clean_alternate_content = False
+            settings.clean_field_caches = False
+            settings.clean_alt_chunks = False
+            settings.clean_editor_state = False
+            settings.clean_style_fingerprint = False
+            settings.clean_font_fingerprint = False
+            settings.clean_chart_caches = False
             settings.clean_review_comments_visible = False
             settings.clean_review_comments_hidden = True
             settings.clean_track_changes = False

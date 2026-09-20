@@ -35,6 +35,15 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.text.run import Run
 
+from .scan import DiagramTextRun
+
+
+#: Sentinel written into ``w:date`` on Marcut's own ``w:ins``/``w:del`` marks
+#: when the output container will be deterministically normalized (ADR 0002).
+#: Matches the ZIP-layer sentinel (``opc/finalize.py``'s 1980-01-01
+#: ``date_time``) so every timestamp in a normalized output agrees.
+CANONICAL_REVISION_DATE = "1980-01-01T00:00:00Z"
+
 
 class RevisionWriter:
     def __init__(
@@ -44,6 +53,7 @@ class RevisionWriter:
         iter_part_elements_with_parts: Callable[[], Iterable[Tuple[Any, Any]]],
         warnings: List[Dict[str, Any]],
         author_name: str = "Marcut",
+        canonical_dates: bool = False,
     ):
         self.doc = doc
         self.index = index
@@ -51,6 +61,22 @@ class RevisionWriter:
         self.warnings = warnings
         self.author_name = author_name
         self._rev_id = 1
+        # F1 (docs/design/metadata_inventory_v2.md): whether ``w:date`` on
+        # marks this writer creates should be the canonical sentinel instead
+        # of the real authoring instant. Set by ``DocxMap`` from the
+        # resolved ``normalize_container`` setting -- this class never reads
+        # settings or the environment directly, it only stores the decision
+        # its caller already made.
+        self.canonical_dates = canonical_dates
+        # P9: the ``word/diagrams/*.xml`` parts this writer has plain-replaced
+        # text in. Accumulated across calls so a document that is redacted
+        # in more than one pass still discloses the gap exactly once.
+        self._smartart_parts: List[str] = []
+
+    def _date_stamp(self) -> str:
+        if self.canonical_dates:
+            return CANONICAL_REVISION_DATE
+        return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
     def _make_text_run(self, text: str, rPr=None, source_run=None) -> OxmlElement:
         r = OxmlElement("w:r")
@@ -84,7 +110,7 @@ class RevisionWriter:
         del_el.set(qn('w:id'), str(self._rev_id))
         self._rev_id += 1
         del_el.set(qn('w:author'), self.author_name)
-        del_el.set(qn('w:date'), datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        del_el.set(qn('w:date'), self._date_stamp())
 
         # Create run for deleted text, retaining original formatting
         r = self._make_text_run(text, rPr)
@@ -103,7 +129,7 @@ class RevisionWriter:
         ins_el.set(qn('w:id'), str(self._rev_id))
         self._rev_id += 1
         ins_el.set(qn('w:author'), self.author_name)
-        ins_el.set(qn('w:date'), datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+        ins_el.set(qn('w:date'), self._date_stamp())
         r = self._make_text_run(text, rPr)
         ins_el.append(r)
         anchor_el.addnext(ins_el)
@@ -171,6 +197,39 @@ class RevisionWriter:
                                 "details": f"Relationship id: {rel_id}"
                             })
 
+            # P9: SmartArt. A DrawingML ``a:t`` cannot carry ``w:ins``/
+            # ``w:del`` -- there is no revision markup in the diagram
+            # vocabulary at all -- so a span landing in one is replaced in
+            # place instead, and the document says so via
+            # ``SMARTART_REDACTED_WITHOUT_TRACKING``. Done before either
+            # branch below so the same handling covers both modes, and per
+            # bucket rather than per span so the (pathological) span that
+            # straddles a diagram and a story part still gets tracked
+            # changes on its WordprocessingML half.
+            diagram_keys = [
+                key for key, chars in buckets.items()
+                if isinstance(chars[0][1], DiagramTextRun)
+            ]
+            replacement_written = False
+            for key in diagram_keys:
+                chars = buckets.pop(key)
+                r = chars[0][1]
+                original = r.text
+                cis = sorted(ci for _, _, ci in chars if ci is not None)
+                if not cis:
+                    continue
+                insert = repl if (r is run0 and not replacement_written) else ""
+                # Reverse span order plus a preserved prefix is what keeps
+                # the character index valid: an earlier span in the same
+                # ``a:t`` still points into ``original[:cis[0]]``.
+                r.text = original[:cis[0]] + insert + original[cis[-1] + 1:]
+                if insert:
+                    replacement_written = True
+                if r.part_name not in self._smartart_parts:
+                    self._smartart_parts.append(r.part_name)
+            if diagram_keys and not buckets:
+                continue
+
             if not track_changes:
                 # Legacy: remove and optionally highlight insert
                 for _, chars in buckets.items():
@@ -180,6 +239,16 @@ class RevisionWriter:
                         if 0 <= ci < len(buf):
                             buf[ci] = ""
                     r.text = "".join(buf)
+                if isinstance(run0, DiagramTextRun):
+                    # Belt and braces: unreachable as the index is built.
+                    # A diagram slice is appended *after* every story part,
+                    # so a span that starts in an ``a:t`` has no story
+                    # characters after it -- ``buckets`` is empty by here
+                    # and the ``continue`` above already fired. Kept
+                    # because the guard is one line and the alternative,
+                    # if the scan order ever changes, is writing the
+                    # replacement into the document twice.
+                    continue
                 before = run0.text[:ci0]
                 after = run0.text[ci0:]
                 run0.text = before
@@ -189,7 +258,7 @@ class RevisionWriter:
 
             # Track changes mode: wrap deletions and add insertion
             # First, process each run that intersects with the span
-            processed_first = False
+            processed_first = replacement_written
             for _, chars in buckets.items():
                 r = chars[0][1]
                 original = r.text or ""
@@ -259,6 +328,8 @@ class RevisionWriter:
                         # CRITICAL FIX: Use rPr for the post-split run
                         del_el.addnext(self._make_text_run(post, rPr, r._element))
 
+        self._warn_smartart_untracked()
+
         # Unlink hyperlink elements for redacted URLs and remove rel targets
         if link_elements:
             for hyperlink in link_elements:
@@ -293,3 +364,27 @@ class RevisionWriter:
                             "message": "Failed to remove hyperlink target for a redacted URL.",
                             "details": f"Relationship id: {rel_id}"
                         })
+
+    def _warn_smartart_untracked(self) -> None:
+        """One ``SMARTART_REDACTED_WITHOUT_TRACKING`` per document (P9).
+
+        Updated in place rather than appended again on a second
+        ``apply_replacements`` call, so the audit report carries a single
+        warning naming every diagram part that was edited.
+        """
+        if not self._smartart_parts:
+            return
+        details = ", ".join(sorted(self._smartart_parts))
+        for warning in self.warnings:
+            if warning.get("code") == "SMARTART_REDACTED_WITHOUT_TRACKING":
+                warning["details"] = details
+                return
+        self.warnings.append({
+            "code": "SMARTART_REDACTED_WITHOUT_TRACKING",
+            "message": (
+                "SmartArt diagram text was redacted in place; DrawingML "
+                "cannot carry tracked changes, so these edits are not "
+                "reviewable in Word's review pane."
+            ),
+            "details": details,
+        })

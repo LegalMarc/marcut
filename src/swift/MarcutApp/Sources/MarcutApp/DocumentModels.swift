@@ -27,7 +27,10 @@ final class DocumentItem: Identifiable, ObservableObject {
     @Published var scrubReportHTMLOutputURL: URL? = nil
     @Published var metadataReportOutputURL: URL? = nil
     @Published var metadataReportHTMLOutputURL: URL? = nil
-    @Published var metadataReport: [String: Any]? = nil
+    /// Header-only summaries of the metadata inventories produced for this
+    /// document, keyed by run kind. The bodies live in `MetadataInventoryStore`
+    /// (four decoded inventories at most); this is what a row renders from.
+    @Published var inventoryHeaders: [MetadataInventoryStore.Kind: InventoryHeader] = [:]
     @Published var metadataReportErrorMessage: String? = nil
     @Published var metadataReportNeedsPermissionRetry: Bool = false
     @Published var lastOperation: DocumentOperation? = nil

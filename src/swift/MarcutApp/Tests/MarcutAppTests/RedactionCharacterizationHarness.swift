@@ -30,11 +30,14 @@ import XCTest
 ///
 /// ## The environment allowlist
 ///
-/// Exactly the nine `MARCUT_*` keys the view model itself sets or reads as a side effect:
+/// Exactly the eleven `MARCUT_*` keys the view model itself sets or reads as a side effect:
 /// `MARCUT_LOG_PATH`, `MARCUT_ADVANCED_MODE_ENABLED`, `MARCUT_ADVANCED_AI_MODE`,
 /// `MARCUT_ADVANCED_CONFIDENCE`, `MARCUT_METADATA_ARGS`, `MARCUT_METADATA_PRESET`,
-/// `MARCUT_METADATA_SETTINGS_JSON`, `MARCUT_SCRUB_REPORT_PATH`, `MARCUT_METADATA_ONLY`. Never
-/// "all `MARCUT_*`" -- `PythonBridgeService.init` sets `MARCUT_OLLAMA_HOST`/`OLLAMA_HOST` to a
+/// `MARCUT_METADATA_SETTINGS_JSON`, `MARCUT_SCRUB_REPORT_PATH`, `MARCUT_METADATA_ONLY`,
+/// `MARCUT_INVENTORY_V2`, `MARCUT_ENABLE_DEEP_EXPLORER` (the last two added for F1: they must
+/// show up in `envAtCall` only around the inspect/scrub-only runner calls, never the redact or
+/// share ones). Never "all `MARCUT_*`" -- `PythonBridgeService.init` sets
+/// `MARCUT_OLLAMA_HOST`/`OLLAMA_HOST` to a
 /// random free port, which would make every snapshot non-reproducible. Read via `getenv`/set via
 /// `setenv`/`unsetenv` (matching how the view model itself touches them), never
 /// `ProcessInfo.environment`, which does not reliably reflect environment mutations made after
@@ -84,6 +87,12 @@ enum RedactionCharacterizationHarness {
         "MARCUT_METADATA_SETTINGS_JSON",
         "MARCUT_SCRUB_REPORT_PATH",
         "MARCUT_METADATA_ONLY",
+        // F5: added alongside F1's redact/share-vs-inspect/scrub-only environment scoping fix,
+        // so a golden diff on these two keys is exactly the signal that fix exists to produce --
+        // present (and cleared afterward) only around the inspect/scrub-only runner calls, absent
+        // everywhere else, per `ProcessRunner.inventoryV2EnvironmentKeys`.
+        "MARCUT_INVENTORY_V2",
+        "MARCUT_ENABLE_DEEP_EXPLORER",
     ]
 
     static func currentEnvSnapshot() -> [String: String] {

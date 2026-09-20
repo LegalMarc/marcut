@@ -33,7 +33,26 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
+from .probes.base import Action, ScrubAction
+from .zip_postprocess import PLACEHOLDER_OBJECT_TEXT
 from .settings import MetadataCleaningSettings
+from .xml_utils import _safe_fromstring
+
+
+#: The delimiters Word shows around a mail-merge field's cached value:
+#: guillemets in its own UI, angle brackets in documents produced by other
+#: tools. A cached result wrapped in them is a merge field whose
+#: instruction could not be read; anything else is a different field
+#: entirely and must not be converted into a merge placeholder.
+_MERGE_DISPLAY_DELIMITERS = (("\u00ab", "\u00bb"), ("<<", ">>"))
+
+
+def _looks_like_a_merge_display(display_text: str) -> bool:
+    text = (display_text or "").strip()
+    return any(
+        text.startswith(start) and text.endswith(end)
+        for start, end in _MERGE_DISPLAY_DELIMITERS
+    )
 
 
 class MetadataHardener:
@@ -46,6 +65,48 @@ class MetadataHardener:
         self.doc = doc
         self.warnings = warnings
         self._iter_part_elements = iter_part_elements
+        # Scrub work actually performed, in order. The inventory builder pairs
+        # these with before/after observations to decide each observation's
+        # ``action``; nothing in the scrub path branches on this list, so
+        # appending to it cannot change behavior.
+        self.actions: List[ScrubAction] = []
+
+    def _record(
+        self,
+        probe_id: str,
+        action: Action,
+        part: Optional[str] = None,
+        detail: str = "",
+    ) -> None:
+        """Record one unit of scrub work for the inventory (see ``probes.base``)."""
+        self.actions.append(ScrubAction(probe_id, action, part, detail))
+
+    def _record_setting_failure(
+        self, *setting_names: str, part: Optional[str] = None, detail: str = ""
+    ) -> None:
+        """F2/N4: record a ``ScrubAction`` ``FAILED`` for every probe spec
+        that claims one of ``setting_names``, so an except-block whose try
+        covered several settings/surfaces reaches every observation it
+        could have affected -- not a coarse part-level id no spec claims,
+        which the inventory's dotted-prefix matching (``_build_observations``
+        -> ``actions_for_spec``) would never pick up. Looked up from the
+        live registry rather than hardcoded, so this cannot drift from
+        ``probes/registry.py`` as settings move between probes.
+        """
+        from .probes.registry import REGISTRY
+
+        seen: set = set()
+        for setting in setting_names:
+            for probe in REGISTRY.by_setting(setting):
+                probe_id = probe.spec.id
+                # ``legacy.zip_rewrite`` runs in a separate phase (the ZIP
+                # stream, not the object graph this class operates on) --
+                # attributing an in-memory hardening exception to it would
+                # misdirect a reader toward the wrong code path.
+                if probe_id in seen or probe_id.startswith("legacy."):
+                    continue
+                seen.add(probe_id)
+                self._record(probe_id, Action.FAILED, part, detail)
 
     def _append_warning(self, code: str, message: str, details: Optional[str] = None) -> None:
         warning: Dict[str, Any] = {"code": code, "message": message}
@@ -54,10 +115,22 @@ class MetadataHardener:
         self.warnings.append(warning)
 
     def _unlink_hyperlinks(self) -> None:
+        """Turn linked text into plain text, keeping internal navigation.
+
+        ``clean_hyperlink_urls`` is about addresses that leave the
+        document. A ``w:hyperlink`` with no ``r:id`` carries no address at
+        all: it points at a ``w:bookmarkStart`` in this same file, which
+        is what a table of contents entry and a cross-reference are.
+        Unwrapping those too broke every internal link in the document
+        and contradicted what the probe, the design doc and the glossary
+        all say this setting does.
+        """
         for root in self._iter_part_elements():
             for hyperlink in list(root.iter(qn("w:hyperlink"))):
                 parent = hyperlink.getparent()
                 if parent is None:
+                    continue
+                if not hyperlink.get(qn("r:id")) and hyperlink.get(qn("w:anchor")):
                     continue
                 idx = parent.index(hyperlink)
                 for child in list(hyperlink):
@@ -88,7 +161,6 @@ class MetadataHardener:
                             parent.remove(el)
 
     def _comment_visibility_map(self) -> Dict[str, str]:
-        from lxml import etree
         comment_ids = set()
         status_map: Dict[str, str] = {}
 
@@ -98,7 +170,7 @@ class MetadataHardener:
                     blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
                     if not blob:
                         break
-                    comments_xml = etree.fromstring(blob)
+                    comments_xml = _safe_fromstring(blob)
                     for comment in comments_xml.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}comment'):
                         cid = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id') or comment.get('id', '')
                         if cid:
@@ -184,7 +256,7 @@ class MetadataHardener:
             if not blob:
                 return
             try:
-                comments_xml = etree.fromstring(blob)
+                comments_xml = _safe_fromstring(blob)
                 for comment in list(comments_xml.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}comment')):
                     cid = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id') or comment.get('id', '')
                     if cid in ids:
@@ -284,14 +356,32 @@ class MetadataHardener:
                         j += 1
 
                     name = self._parse_merge_field_name(instr_text)
-                    if name is None and display_text:
+                    if name is None and display_text and _looks_like_a_merge_display(display_text):
+                        # P5: the display-text fallback used to fire for
+                        # *any* complex field with a cached result, so an
+                        # AUTHOR or SAVEDATE field became a literal
+                        # ``<<Jane Partner>>`` / ``<<3 March 2024>>`` run --
+                        # it destroyed unrelated fields and wrote their
+                        # cached value out as plain text, which is the
+                        # opposite of scrubbing it. It now fires only when
+                        # the cache is itself wrapped in merge-field
+                        # delimiters, which is the case it was written for:
+                        # a merge field whose instruction this could not
+                        # read.
                         trimmed = display_text.strip()
                         trimmed = trimmed.replace("\u00ab", "").replace("\u00bb", "")
                         trimmed = trimmed.strip("<>").strip()
                         name = trimmed if trimmed else None
 
                     if name and end_idx is not None:
-                        new_run = self._build_merge_field_run(f"<<{name}>>", template_run or run)
+                        # N10: ``template_run or run`` truth-tests an lxml
+                        # element -- one with no children is falsy today
+                        # (a future lxml release is expected to make this
+                        # always True), so a childless template run used to
+                        # be silently replaced by ``run``. Compare to
+                        # ``None`` explicitly instead.
+                        effective_template_run = template_run if template_run is not None else run
+                        new_run = self._build_merge_field_run(f"<<{name}>>", effective_template_run)
                         for k in range(end_idx, i - 1, -1):
                             para.remove(runs[k])
                         para.insert(i, new_run)
@@ -428,6 +518,7 @@ class MetadataHardener:
                     "Hyperlink hardening could not be completed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hyperlink_urls", detail=str(exc))
 
         # 2. Hardening Pass (RSID, Objects, Images)
         # We need to traverse Body, Headers, Footers, Footnotes, Endnotes
@@ -452,12 +543,12 @@ class MetadataHardener:
                             parent.remove(child)
                             if len(parent) == 0:
                                 t_repl = OxmlElement('w:t')
-                                t_repl.text = "[REDACTED DATA OBJECT]"
+                                t_repl.text = PLACEHOLDER_OBJECT_TEXT
                                 parent.append(t_repl)
                         else:
                             replacement_run = OxmlElement('w:r')
                             t_repl = OxmlElement('w:t')
-                            t_repl.text = "[REDACTED DATA OBJECT]"
+                            t_repl.text = PLACEHOLDER_OBJECT_TEXT
                             replacement_run.append(t_repl)
                             index = parent.index(child)
                             parent.insert(index, replacement_run)
@@ -491,151 +582,15 @@ class MetadataHardener:
         if settings is None:
             settings = MetadataCleaningSettings()
 
-        cp = self.doc.core_properties
+        # P8: docProps/core.xml is scrubbed by ``probes/docprops.py`` in
+        # the stream phase now, not here. The python-docx setters this
+        # block used (``cp.author = ""``) could only blank a value, so the
+        # block then had to reopen the part with lxml and remove the empty
+        # elements it had just created -- two passes over one part, in two
+        # different XML layers, to do what the probe does in one.
 
-        # Core Properties - delete values (use empty strings)
-        if settings.clean_author:
-            cp.author = ""
-        if settings.clean_last_modified_by:
-            cp.last_modified_by = ""
-        if settings.clean_comments:
-            cp.comments = ""
-        if settings.clean_title:
-            cp.title = ""
-        if settings.clean_subject:
-            cp.subject = ""
-        if settings.clean_keywords:
-            cp.keywords = ""
-        if settings.clean_category:
-            try:
-                cp.category = ""
-            except Exception:
-                pass
-        if settings.clean_content_status:
-            try:
-                cp.content_status = ""
-            except Exception:
-                pass
-        if settings.clean_revision_number:
-            cp.revision = 1
-        if settings.clean_identifier:
-            try:
-                cp.identifier = ""
-            except Exception:
-                pass
-        if settings.clean_language:
-            try:
-                cp.language = ""
-            except Exception:
-                pass
-        if settings.clean_version:
-            try:
-                cp.version = ""
-            except Exception:
-                pass
-        if settings.clean_last_printed:
-            try:
-                cp.last_printed = None
-            except Exception:
-                pass
-        if settings.clean_created_date:
-            try:
-                cp.created = None
-            except Exception:
-                pass
-        if settings.clean_modified_date:
-            try:
-                cp.modified = None
-            except Exception:
-                pass
-
-        # Remove empty core property elements to keep schema-valid content
-        try:
-            from lxml import etree
-
-            core_part = None
-            for rel in self.doc.part.package.rels.values():
-                if "core-properties" in rel.reltype:
-                    core_part = rel.target_part
-                    break
-
-            if core_part is not None:
-                root = core_part.element if hasattr(core_part, "element") else etree.fromstring(core_part._blob)
-                ns = {
-                    "cp": "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
-                    "dc": "http://purl.org/dc/elements/1.1/",
-                    "dcterms": "http://purl.org/dc/terms/",
-                }
-
-                def _remove(tag: str) -> None:
-                    for elem in root.findall(tag, namespaces=ns):
-                        parent = elem.getparent()
-                        if parent is not None:
-                            parent.remove(elem)
-
-                if settings.clean_author:
-                    _remove("dc:creator")
-                if settings.clean_last_modified_by:
-                    _remove("cp:lastModifiedBy")
-                if settings.clean_title:
-                    _remove("dc:title")
-                if settings.clean_subject:
-                    _remove("dc:subject")
-                if settings.clean_keywords:
-                    _remove("cp:keywords")
-                if settings.clean_comments:
-                    _remove("dc:description")
-                if settings.clean_category:
-                    _remove("cp:category")
-                if settings.clean_content_status:
-                    _remove("cp:contentStatus")
-                if settings.clean_identifier:
-                    _remove("dc:identifier")
-                if settings.clean_language:
-                    _remove("dc:language")
-                if settings.clean_version:
-                    _remove("cp:version")
-                if settings.clean_last_printed:
-                    _remove("cp:lastPrinted")
-                if settings.clean_created_date:
-                    _remove("dcterms:created")
-                if settings.clean_modified_date:
-                    _remove("dcterms:modified")
-
-                if settings.clean_revision_number:
-                    for elem in root.findall("cp:revision", namespaces=ns):
-                        elem.text = "1"
-
-                core_part._blob = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
-        except Exception as e:
-            print(f"[MARCUT] Warning: core.xml cleaning failed: {e}")
-
-        # 1. Disable Spell Check/Grammar
-        if settings.clean_spell_grammar_state:
-            try:
-                doc_settings = self.doc.settings.element
-                proof_states = list(doc_settings.findall(qn('w:proofState')))
-                if proof_states:
-                    # Keep the first proofState, normalize attributes, drop extras
-                    primary = proof_states[0]
-                    primary.set(qn('w:spelling'), 'clean')
-                    primary.set(qn('w:grammar'), 'clean')
-                    for attr in list(primary.attrib.keys()):
-                        if attr not in (qn('w:spelling'), qn('w:grammar')):
-                            del primary.attrib[attr]
-                    for extra in proof_states[1:]:
-                        doc_settings.remove(extra)
-                else:
-                    proof_state = OxmlElement('w:proofState')
-                    proof_state.set(qn('w:spelling'), 'clean')
-                    proof_state.set(qn('w:grammar'), 'clean')
-                    doc_settings.append(proof_state)
-            except Exception as exc:
-                self._append_warning(
-                    "SPELL_GRAMMAR_CLEAN_FAILED",
-                    "Spell/grammar state cleanup failed.",
-                    str(exc),
-                )
+        # 1. P8: w:proofState is normalized by ``probes/settings_part.py``
+        # in the stream phase now.
 
         # 2. Remove Comments and Custom Properties parts via Relationships
         try:
@@ -677,6 +632,11 @@ class MetadataHardener:
                 "RELATIONSHIP_CLEAN_FAILED",
                 "Relationship cleanup failed for one or more metadata parts.",
                 str(exc),
+            )
+            self._record_setting_failure(
+                "clean_review_comments_visible", "clean_review_comments_hidden",
+                "clean_custom_properties", "clean_glossary", "clean_vba_macros",
+                "clean_digital_signatures", detail=str(exc),
             )
 
         try:
@@ -722,126 +682,20 @@ class MetadataHardener:
                 "Comment marker cleanup failed.",
                 str(exc),
             )
-
-        # 3. Clean app.xml properties (Company, Manager, Application, etc.)
-        # These require direct XML access via the package parts
-        try:
-            from lxml import etree
-
-            # Access the app.xml part through document relationships
-            for rel in self.doc.part.package.rels.values():
-                if "extended-properties" in rel.reltype or "app" in rel.reltype:
-                    app_part = rel.target_part
-                    if hasattr(app_part, '_blob') and app_part._blob:
-                        # Parse the app.xml content
-                        app_xml = etree.fromstring(app_part._blob)
-
-                        # Define namespace
-                        ns = {'ep': 'http://schemas.openxmlformats.org/officeDocument/2006/extended-properties'}
-
-                        def _remove_elements(tag: str, app_xml=app_xml, ns=ns) -> None:
-                            for elem in app_xml.findall(f'.//ep:{tag}', namespaces=ns):
-                                parent = elem.getparent()
-                                if parent is not None:
-                                    parent.remove(elem)
-
-                        # Clean Company
-                        if settings.clean_company:
-                            _remove_elements("Company")
-
-                        # Clean Manager
-                        if settings.clean_manager:
-                            _remove_elements("Manager")
-
-                        # Clean Application
-                        if settings.clean_application:
-                            _remove_elements("Application")
-
-                        # Clean AppVersion
-                        if settings.clean_app_version:
-                            _remove_elements("AppVersion")
-
-                        # Clean Template
-                        if settings.clean_template:
-                            _remove_elements("Template")
-
-                        if settings.clean_hyperlink_base:
-                            _remove_elements("HyperlinkBase")
-
-                        # Clean TotalTime (editing time)
-                        if settings.clean_total_editing_time:
-                            for elem in app_xml.findall('.//ep:TotalTime', namespaces=ns):
-                                elem.text = "0"
-
-                        # Clean Statistics (Words, Characters, Lines, Paragraphs, Pages)
-                        if settings.clean_statistics:
-                            for tag in ['Words', 'Characters', 'CharactersWithSpaces', 'Lines', 'Paragraphs', 'Pages']:
-                                for elem in app_xml.findall(f'.//ep:{tag}', namespaces=ns):
-                                    elem.text = "0"
-
-                        # Clean DocSecurity
-                        if settings.clean_doc_security:
-                            for elem in app_xml.findall('.//ep:DocSecurity', namespaces=ns):
-                                elem.text = "0"
-
-                        # Clean ScaleCrop
-                        if settings.clean_scale_crop:
-                            for elem in app_xml.findall('.//ep:ScaleCrop', namespaces=ns):
-                                elem.text = "false"
-
-                        # Clean LinksUpToDate
-                        if settings.clean_links_up_to_date:
-                            for elem in app_xml.findall('.//ep:LinksUpToDate', namespaces=ns):
-                                elem.text = "false"
-
-                        # Clean SharedDoc
-                        if settings.clean_shared_doc:
-                            for elem in app_xml.findall('.//ep:SharedDoc', namespaces=ns):
-                                elem.text = "false"
-
-                        # Clean HyperlinksChanged
-                        if settings.clean_hyperlinks_changed:
-                            for elem in app_xml.findall('.//ep:HyperlinksChanged', namespaces=ns):
-                                elem.text = "false"
-
-                        # Write back the modified XML
-                        app_part._blob = etree.tostring(app_xml, encoding='UTF-8', xml_declaration=True)
-                        break
-        except Exception as e:
-            # Log but don't fail - app.xml cleaning is best-effort
-            print(f"[MARCUT] Warning: app.xml cleaning failed: {e}")
-
-        # 4. Clean document settings (GUID, docVars, language, forms)
-        try:
-            doc_settings = self.doc.settings.element
-            if settings.clean_document_guid:
-                for el in list(doc_settings.iter(qn('w14:docId'))):
-                    parent = el.getparent()
-                    if parent is not None:
-                        parent.remove(el)
-            if settings.clean_document_variables:
-                doc_vars = doc_settings.find(qn('w:docVars'))
-                if doc_vars is not None:
-                    doc_settings.remove(doc_vars)
-            if settings.clean_fast_save_data:
-                for tag in (qn('w:savePreviewPicture'), qn('w:saveThroughXslt')):
-                    el = doc_settings.find(tag)
-                    if el is not None:
-                        doc_settings.remove(el)
-            if settings.clean_mail_merge:
-                mail_merge = doc_settings.find(qn('w:mailMerge'))
-                if mail_merge is not None:
-                    doc_settings.remove(mail_merge)
-            if settings.clean_rsids:
-                rsids = doc_settings.find(qn('w:rsids'))
-                if rsids is not None:
-                    doc_settings.remove(rsids)
-        except Exception as exc:
-            self._append_warning(
-                "DOC_SETTINGS_CLEAN_FAILED",
-                "Document settings cleanup failed.",
-                str(exc),
+            self._record_setting_failure(
+                "clean_review_comments_visible", "clean_review_comments_hidden", detail=str(exc),
             )
+
+        # 3. P8: docProps/app.xml is scrubbed by ``probes/docprops.py``
+        # in the stream phase now (same rows, same reset-vs-remove
+        # decision per element).
+
+        # 4. P8: word/settings.xml's docId, docVars, savePreviewPicture/
+        # saveThroughXslt, mailMerge and rsids are scrubbed by
+        # ``probes/settings_part.py`` in the stream phase now.
+        # ``_convert_mail_merge_fields`` below stays here: it rewrites the
+        # story parts' field codes, which is the redaction index's
+        # business, not settings.xml's.
 
         if settings.clean_mail_merge:
             try:
@@ -852,111 +706,79 @@ class MetadataHardener:
                     "Mail merge field cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_mail_merge", detail=str(exc))
 
         if settings.clean_data_bindings:
             try:
                 self._remove_data_bindings()
+                self._record("story.data_bindings", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "DATA_BINDINGS_CLEAN_FAILED",
                     "Data binding cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_data_bindings", detail=str(exc))
 
         if settings.clean_hidden_text:
             try:
                 self._remove_hidden_text()
+                self._record("story.hidden_text", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "HIDDEN_TEXT_CLEAN_FAILED",
                     "Hidden text cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hidden_text", detail=str(exc))
 
         if settings.clean_invisible_objects:
             try:
                 self._remove_invisible_objects()
+                self._record("story.invisible_objects", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "INVISIBLE_OBJECTS_CLEAN_FAILED",
                     "Invisible object cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_invisible_objects", detail=str(exc))
 
         if settings.clean_ink_annotations:
             try:
                 self._remove_ink_annotations()
+                self._record("story.ink_elements", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "INK_ANNOTATIONS_CLEAN_FAILED",
                     "Ink annotation cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_ink_annotations", detail=str(exc))
 
         if settings.clean_watermarks:
             try:
                 self._remove_watermarks()
+                self._record("story.watermarks", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "WATERMARK_CLEAN_FAILED",
                     "Watermark cleanup failed.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_watermarks", detail=str(exc))
 
         if settings.clean_headers_footers:
             try:
                 self._remove_headers_footers()
+                self._record("container.headers_footers", Action.REMOVED)
             except Exception as exc:
                 self._append_warning(
                     "HEADERS_FOOTERS_CLEAN_FAILED",
                     "Header/footer cleanup failed.",
                     str(exc),
                 )
-
-        if settings.clean_alt_text:
-            try:
-                for root in self._iter_part_elements():
-                    for el in root.iter():
-                        if el.tag == '{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}docPr':
-                            if 'descr' in el.attrib:
-                                el.attrib['descr'] = ""
-                            if 'title' in el.attrib:
-                                el.attrib['title'] = ""
-            except Exception as exc:
-                self._append_warning(
-                    "ALT_TEXT_CLEAN_FAILED",
-                    "Alt-text cleanup failed.",
-                    str(exc),
-                )
-
-        if settings.clean_language_settings:
-            try:
-                for root in self._iter_part_elements():
-                    for el in list(root.iter(qn('w:lang'))):
-                        parent = el.getparent()
-                        if parent is not None:
-                            parent.remove(el)
-            except Exception as exc:
-                self._append_warning(
-                    "LANGUAGE_SETTINGS_CLEAN_FAILED",
-                    "Language settings cleanup failed.",
-                    str(exc),
-                )
-
-        if settings.clean_form_defaults:
-            try:
-                for root in self._iter_part_elements():
-                    for tag in (qn('w:default'), qn('w:result')):
-                        for el in list(root.iter(tag)):
-                            parent = el.getparent()
-                            if parent is not None:
-                                parent.remove(el)
-            except Exception as exc:
-                self._append_warning(
-                    "FORM_DEFAULTS_CLEAN_FAILED",
-                    "Form-default cleanup failed.",
-                    str(exc),
-                )
+                self._record_setting_failure("clean_headers_footers", detail=str(exc))
 
         if settings.clean_hyperlink_urls:
             try:
@@ -967,6 +789,7 @@ class MetadataHardener:
                     "Hyperlink unlinking failed during metadata cleanup.",
                     str(exc),
                 )
+                self._record_setting_failure("clean_hyperlink_urls", detail=str(exc))
 
         # Store settings for potential later use
         self._metadata_settings = settings

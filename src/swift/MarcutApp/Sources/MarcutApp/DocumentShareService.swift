@@ -102,21 +102,27 @@ final class DocumentShareService {
         }
 
         let finalURL = DocumentRedactionViewModel.finalRedactedCopyURL(for: sourceURL)
-        let previousPreset = getenv("MARCUT_METADATA_PRESET").map { String(cString: $0) }
-        let previousArgs = getenv("MARCUT_METADATA_ARGS").map { String(cString: $0) }
-        let previousSettingsJSON = getenv("MARCUT_METADATA_SETTINGS_JSON").map { String(cString: $0) }
+        // Snapshot/restore exactly the keys `applyMetadataSettingsEnvironment` touches, via
+        // `ProcessRunner`'s shared helpers -- they live beside the key list and the apply they
+        // undo, so this path and `ProcessRunner.scrubDocumentMetadataOnly`'s one-shot
+        // `overridingSettings` override cannot drift apart (F2, S6 review F1). Note this share
+        // path passes `includeInventoryV2Flags: false` below (N1, superseding the prior F1
+        // note about `ProcessRunner.inventoryV2EnvironmentKeys`): `scrubMetadataOnlyAsync` now
+        // takes that as an explicit per-call parameter rather than reading it from the process
+        // environment, so the share path opts out directly instead of relying on nothing here
+        // having set it.
+        let previousValues = ProcessRunner.snapshotMetadataSettingsEnvironment()
 
         applyMetadataSettingsEnvironment(.maximumPrivacy, "final share copy")
         defer {
-            restoreEnvironmentValue(previousPreset, forKey: "MARCUT_METADATA_PRESET")
-            restoreEnvironmentValue(previousArgs, forKey: "MARCUT_METADATA_ARGS")
-            restoreEnvironmentValue(previousSettingsJSON, forKey: "MARCUT_METADATA_SETTINGS_JSON")
+            ProcessRunner.restoreMetadataSettingsEnvironment(previousValues)
         }
 
         do {
             let result = try await runner.scrubMetadataOnlyAsync(
                 inputPath: sourceURL.path,
-                outputPath: finalURL.path
+                outputPath: finalURL.path,
+                includeInventoryV2Flags: false
             )
             guard result.success else {
                 try? FileManager.default.removeItem(at: finalURL)
@@ -127,14 +133,6 @@ final class DocumentShareService {
         } catch {
             try? FileManager.default.removeItem(at: finalURL)
             return "Unable to create the final redacted copy: \(error.localizedDescription)"
-        }
-    }
-
-    private func restoreEnvironmentValue(_ value: String?, forKey key: String) {
-        if let value {
-            setenv(key, value, 1)
-        } else {
-            unsetenv(key)
         }
     }
 

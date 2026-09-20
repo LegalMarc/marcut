@@ -10,6 +10,13 @@ struct SettingsView: View {
     @State private var pendingManageModels = false
     @State private var pendingDownloadModel: String? = nil
     @State private var showingMetadataEditor = false
+    /// The setting the metadata sheet should open focused on, taken from
+    /// `viewModel.pendingMetadataSettingFocus` (the Metadata Explorer's "Jump to
+    /// setting"). Held here for as long as the sheet is presented, so the view
+    /// model's hook can be cleared immediately and a second jump re-triggers --
+    /// including a repeat jump to the same setting, which the request's bumped
+    /// sequence number keeps distinct (N2).
+    @State private var metadataFocus: MetadataFocusRequest?
     @State private var showingLogViewer = false
     @State private var metadataSettings = MetadataCleaningSettings.load()
     @StateObject private var overridesController = SettingsOverridesController()
@@ -27,6 +34,23 @@ struct SettingsView: View {
         UnsavedReportQuitBehavior.warn.rawValue
     @AppStorage(DefaultsKey.appTheme.key) private var appThemeRaw = AppTheme.system.rawValue
     @ObservedObject private var permissionManager = PermissionManager.shared
+
+    /// Presents the metadata sheet focused on whatever the explorer asked for, then
+    /// clears the hook so the same jump does not re-fire on the next `onAppear`.
+    private func consumePendingMetadataFocus() {
+        let decision = MetadataFocusPresenter.decide(
+            pendingKey: viewModel.pendingMetadataSettingFocus,
+            isSheetPresented: showingMetadataEditor,
+            previous: metadataFocus
+        )
+        guard let request = decision.request else { return }
+        viewModel.pendingMetadataSettingFocus = nil
+        if decision.reloadSettings {
+            metadataSettings = MetadataCleaningSettings.load()
+        }
+        metadataFocus = request
+        showingMetadataEditor = decision.presentSheet
+    }
 
     private var outputSaveLocationBinding: Binding<OutputSaveLocation> {
         Binding(
@@ -235,7 +259,14 @@ struct SettingsView: View {
             )
         }
         .sheet(isPresented: $showingMetadataEditor) {
-            MetadataCleaningSheet(settings: $metadataSettings)
+            MetadataCleaningSheet(settings: $metadataSettings, initialFocus: metadataFocus)
+        }
+        .onChange(of: showingMetadataEditor) { _, isPresented in
+            if !isPresented { metadataFocus = nil }
+        }
+        .onAppear { consumePendingMetadataFocus() }
+        .onChange(of: viewModel.pendingMetadataSettingFocus) { _, _ in
+            consumePendingMetadataFocus()
         }
         .sheet(isPresented: $showingLogViewer) {
             LogViewerSheet()

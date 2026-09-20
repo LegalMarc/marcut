@@ -1083,6 +1083,12 @@ final class PythonBridgeService: ObservableObject {
             "MARCUT_METADATA_PRESET",
             "MARCUT_METADATA_SETTINGS_JSON",
             "MARCUT_SCRUB_REPORT_PATH",
+            // Mirrors `PythonKitRunner.pythonEnvKeys` -- the v2 inventory gate and
+            // the deep-explorer export gate must reach a spawned interpreter too
+            // (docs/design/metadata_inventory_v2.md, "Environment variables").
+            "MARCUT_INVENTORY_V2",
+            "MARCUT_ENABLE_DEEP_EXPLORER",
+            "MARCUT_DEEP_EXPLORER_MAX_BYTES",
         ]
         for key in embeddedRuntimeKeys {
             if let rawValue = getenv(key) {

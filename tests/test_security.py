@@ -89,3 +89,59 @@ def test_safe_fromstring_xxe():
     except Exception:
         # Failing to parse malicious XML is also a pass
         pass
+
+
+def test_comments_xml_is_parsed_with_entities_disabled():
+    """``word/comments.xml`` went through a bare ``etree.fromstring``.
+
+    Both comment paths in ``hardening.py`` -- the visibility map and the
+    entry removal -- parsed the comments part with lxml's default parser,
+    which resolves entities, so a crafted package's entity payload was
+    expanded into the part the scrub writes back (and an external one is
+    an XXE read). Every other XML surface in the package already went
+    through ``_safe_fromstring``; these two did not.
+    """
+    from marcut.docx_pkg.hardening import MetadataHardener
+
+    W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    blob = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        "<!DOCTYPE w:comments ["
+        '<!ENTITY a "AAAAAAAAAA">'
+        '<!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">'
+        '<!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">'
+        "]>"
+        f'<w:comments xmlns:w="{W}">'
+        '<w:comment w:id="1"><w:p><w:r><w:t>drop me</w:t></w:r></w:p></w:comment>'
+        '<w:comment w:id="2"><w:p><w:r><w:t>&c;</w:t></w:r></w:p></w:comment>'
+        "</w:comments>"
+    ).encode("utf-8")
+
+    class _Part:
+        partname = "/word/comments.xml"
+
+        def __init__(self, data):
+            self._blob = data
+
+    class _Package:
+        def __init__(self, parts):
+            self.parts = parts
+
+    class _DocPart:
+        def __init__(self, package):
+            self.package = package
+
+    class _Doc:
+        def __init__(self, package):
+            self.part = _DocPart(package)
+
+    part = _Part(blob)
+    hardener = MetadataHardener(_Doc(_Package([part])), [], lambda: iter(()))
+    hardener._remove_comment_entries({"1"})
+
+    # The removal ran (so the part really was re-parsed and rewritten) ...
+    assert b"drop me" not in part._blob
+    # ... and the entity stayed a reference instead of expanding to 1,000
+    # characters in the part the scrub saves.
+    assert b"AAAAAAAAAA" not in part._blob
+    assert b"&c;" in part._blob
