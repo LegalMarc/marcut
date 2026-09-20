@@ -148,6 +148,10 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     # opt-in trade of fidelity for certainty. Same naming caveat as the two
     # above -- ``positive_flag_for`` derives ``--replace-unparseable-media``.
     ("--no-replace-unparseable-media", "replace_unparseable_media"),
+    # Embedded objects (metadata inventory v2, phase P4). Same naming
+    # caveat as the three above: ``positive_flag_for`` derives
+    # ``--scrub-nested-packages``.
+    ("--no-scrub-nested-packages", "scrub_nested_packages"),
 ]
 
 
@@ -386,6 +390,18 @@ class MetadataCleaningSettings:
     #: leaves such an image untouched by default, which keeps the document
     #: intact at the cost of shipping that one image's metadata.
     replace_unparseable_media: bool = False
+
+    # Embedded objects (metadata inventory v2, phase P4)
+    #: Scrub *inside* a retained embedded object: the OLE property sets,
+    #: packaged-file paths and user type of a Compound File, an embedded
+    #: PDF's /Info dictionary and XMP packets, and a nested Office package
+    #: (a .docx/.xlsx/.pptx embedded whole), which is re-entered and run
+    #: through the same probe registry as the outer document. On in
+    #: ``maximum`` and ``balanced``: an embedded object that stays in the
+    #: document carries its own author, company and file paths, and
+    #: ``clean_ole_objects`` -- which removes the object outright -- is the
+    #: only thing that has ever addressed them.
+    scrub_nested_packages: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":

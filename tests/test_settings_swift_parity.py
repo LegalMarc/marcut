@@ -43,6 +43,7 @@ PENDING_SWIFT_MIRROR = {
     "normalize_container": "S6",
     "anonymize_revision_authors": "S6",
     "replace_unparseable_media": "S6",
+    "scrub_nested_packages": "S6",
 }
 
 #: Swift-only coding keys with no Python field, and why they exist.

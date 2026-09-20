@@ -69,12 +69,13 @@ class TestParity:
     def test_settings_count_matches_the_shipped_fields(self):
         """71 settings shipped before the metadata-inventory-v2 work, plus
         the two P2 added (``normalize_container``,
-        ``anonymize_revision_authors``) and the one P3 added
-        (``replace_unparseable_media``). A bare count is a weak test, but it
+        ``anonymize_revision_authors``), the one P3 added
+        (``replace_unparseable_media``) and the one P4 added
+        (``scrub_nested_packages``). A bare count is a weak test, but it
         is the one that catches a field added to the dataclass and nowhere
         else, so it is updated deliberately per phase rather than derived.
         """
-        assert len(SETTING_FIELDS) == 74
+        assert len(SETTING_FIELDS) == 75
 
 
 class TestParityFailsLoudly:

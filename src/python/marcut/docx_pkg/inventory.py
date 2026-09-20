@@ -1025,6 +1025,7 @@ def _build_observations(
                 locator=Locator(
                     kind=source.locator_kind,
                     value=source.locator_value or (source.part or spec.surface),
+                    nested_path=source.nested_path,
                 ),
                 before=before.before if before is not None else None,
                 after=after.before if after is not None else None,
