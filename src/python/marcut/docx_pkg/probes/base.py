@@ -101,6 +101,12 @@ class ProbeFinding:
     #: ``software_fingerprint.evidence`` (Q2), where a *nested* document's
     #: producer is as much a fingerprint as the outer document's.
     software_values: List[Tuple[str, str]] = field(default_factory=list)
+    #: ``(kind, excerpt, scanned_by_redaction)`` for text that ships in the
+    #: output but the redaction pipeline did not scan for PII -- hidden or
+    #: deleted text, a field cache, an altChunk, a web-video embed,
+    #: SmartArt. The inventory turns these into ``content_leakage``
+    #: entries (P5).
+    leak_values: List[Tuple[str, str, bool]] = field(default_factory=list)
     #: ``"outer/part!inner/path"`` when this finding came from inside a
     #: nested package (P4). It reaches the inventory as
     #: ``Locator.nested_path``, which the Swift explorer's Package tree
@@ -134,6 +140,9 @@ class InspectContext:
     warnings: List[Dict[str, Any]] = field(default_factory=list)
     max_samples: int = DEFAULT_MAX_SAMPLES
     max_string_chars: int = 20_000
+    #: ``MARCUT_INVENTORY_MAX_EXCERPT_CHARS``: how much of a leaked text a
+    #: ``leak_values`` excerpt may carry.
+    max_excerpt_chars: int = 2_000
 
     def warn(self, code: str, message: str, details: str = "") -> None:
         warning: Dict[str, Any] = {"code": code, "message": message}

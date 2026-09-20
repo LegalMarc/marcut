@@ -539,3 +539,174 @@ class TestParagraphIds:
     def test_output_package_stays_valid(self, perms_docx):
         scrub(perms_docx, clean_para_ids=True, clean_editor_permissions=True)
         assert not validate_package(perms_docx).errors
+
+
+# -- original filenames, paste provenance, proofing marks -----------------
+
+PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+V_NS = "urn:schemas-microsoft-com:vml"
+O_NS = "urn:schemas-microsoft-com:office:office"
+WP15_NS = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
+
+DRAWING_BODY = (
+    "<w:p><w:r><w:drawing><wp:inline>"
+    '<wp:docPr id="1" name="Screenshot 2025-01-02 at 3.42 PM.png"'
+    ' descr="a screenshot"/>'
+    "<a:graphic><a:graphicData>"
+    '<pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="C:\\Users\\jane\\photo.jpg"/>'
+    "</pic:nvPicPr>"
+    '<pic:blipFill><a:blip r:link="rIdExternal"/></pic:blipFill></pic:pic>'
+    "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    '<w:p><w:r><w:pict><v:shape><v:imagedata o:title="client-logo-final-v3.png"/>'
+    "</v:shape></w:pict></w:r></w:p>"
+)
+
+
+@pytest.fixture()
+def drawings_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "drawings.docx"), DRAWING_BODY)
+
+
+class TestOriginalFilenames:
+    def test_inspect_flags_names_that_are_filenames(self, drawings_docx):
+        from marcut.docx_pkg.probes.story import (
+            OriginalFilenamesProbe,
+            looks_like_a_filename,
+        )
+
+        assert looks_like_a_filename("Screenshot 2025-01-02 at 3.42 PM.png")
+        assert looks_like_a_filename("C:\\Users\\jane\\photo.jpg")
+        assert not looks_like_a_filename("Picture 3")
+        findings, _ctx = inspect_with(OriginalFilenamesProbe(), drawings_docx)
+        joined = " | ".join(findings[0].samples)
+        assert "Screenshot 2025-01-02" in joined
+        assert "title=client-logo-final-v3.png" in joined
+        assert "link=rIdExternal" in joined
+        assert findings[0].severity.value == "high"
+
+    def test_setting_on_renames_and_unlinks(self, drawings_docx):
+        scrub(drawings_docx, clean_original_filenames=True)
+        root = document_root(drawings_docx)
+        names = [el.get("name") for el in root.iter(f"{{{WP_NS}}}docPr")]
+        names += [el.get("name") for el in root.iter(f"{{{PIC_NS}}}cNvPr")]
+        assert sorted(names) == ["Picture 1", "Picture 2"]
+        assert next(root.iter(f"{{{V_NS}}}imagedata")).get(f"{{{O_NS}}}title") is None
+        assert next(root.iter(f"{{{A_NS}}}blip")).get(f"{{{R}}}link") is None
+
+    def test_setting_off_preserves_the_names(self, drawings_docx):
+        scrub(drawings_docx, clean_original_filenames=False)
+        docpr = next(document_root(drawings_docx).iter(f"{{{WP_NS}}}docPr"))
+        assert docpr.get("name").startswith("Screenshot")
+
+
+PASTE_BODY = (
+    '<w:p><w:smartTag w:uri="urn:schemas-microsoft-com:office:smarttags" w:element="PersonName">'
+    "<w:r><w:t>Jane Partner</w:t></w:r></w:smartTag></w:p>"
+    '<w:p><w:customXml w:uri="urn:matter" w:element="MatterNumber">'
+    "<w:r><w:t>2024-0199</w:t></w:r></w:customXml></w:p>"
+    "<w:sdt><w:sdtPr>"
+    '<w:alias w:val="Client name"/><w:tag w:val="crm_client_4471"/><w:id w:val="123456"/>'
+    "</w:sdtPr><w:sdtContent><w:p><w:r><w:t>Acme</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+    "<w:sdt><w:sdtPr>"
+    '<w:alias w:val="Bound field"/><w:tag w:val="bound"/>'
+    '<w:dataBinding w:xpath="/root/x"/>'
+    "</w:sdtPr><w:sdtContent><w:p><w:r><w:t>Bound</w:t></w:r></w:p></w:sdtContent></w:sdt>"
+    "<w:p><w:r><w:drawing><wp:inline>"
+    '<wp15:webVideoPr embeddedHtml="&lt;iframe src=\'https://video.example/x\'&gt;"/>'
+    "</wp:inline></w:drawing></w:r></w:p>"
+    '<w:p><w:proofErr w:type="spellStart"/><w:r><w:t>Kowalczyk</w:t></w:r>'
+    '<w:proofErr w:type="spellEnd"/><w:r><w:lastRenderedPageBreak/></w:r></w:p>'
+)
+
+WEB_SETTINGS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:webSettings xmlns:w="{W}"><w:divs><w:div w:id="1">'
+    '<w:marLeft w:val="0"/></w:div></w:divs></w:webSettings>'
+).encode("utf-8")
+
+
+@pytest.fixture()
+def paste_docx(tmp_path) -> str:
+    return build_docx(
+        str(tmp_path / "paste.docx"),
+        PASTE_BODY,
+        extra_entries={"word/webSettings.xml": WEB_SETTINGS},
+    )
+
+
+class TestPasteProvenance:
+    def test_inspect_finds_every_shape(self, paste_docx):
+        from marcut.docx_pkg.probes.story import PasteProvenanceProbe
+
+        findings, _ctx = inspect_with(PasteProvenanceProbe(), paste_docx)
+        by_part = {f.part: " | ".join(f.samples) for f in findings}
+        assert "w:divs" in by_part["word/webSettings.xml"]
+        body = by_part["word/document.xml"]
+        assert "smartTag=PersonName" in body
+        assert "customXml=MatterNumber" in body
+        assert "tag=crm_client_4471" in body
+        assert "webVideoPr" in body
+        # The data-bound control is left out: clean_data_bindings owns it.
+        assert "bound" not in body
+
+    def test_web_video_html_is_reported_as_a_leak(self, paste_docx):
+        from marcut.docx_pkg.probes.story import PasteProvenanceProbe
+
+        findings, _ctx = inspect_with(PasteProvenanceProbe(), paste_docx)
+        leaks = [leak for f in findings for leak in f.leak_values]
+        assert leaks and leaks[0][0] == "web_video_embedded_html"
+        assert "video.example" in leaks[0][1]
+        assert leaks[0][2] is False
+
+    def test_setting_on_unwraps_and_removes_keeping_the_runs(self, paste_docx):
+        scrub(paste_docx, clean_hidden_paste_provenance=True)
+        root = document_root(paste_docx)
+        text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        assert "Jane Partner" in text and "2024-0199" in text and "Acme" in text
+        assert not list(root.iter(f"{{{W}}}smartTag"))
+        assert not list(root.iter(f"{{{W}}}customXml"))
+        assert not [el.get(f"{{{W}}}val") for el in root.iter(f"{{{W}}}tag")
+                    if el.get(f"{{{W}}}val") == "crm_client_4471"]
+        # The data-bound control keeps its alias and tag.
+        assert any(
+            el.get(f"{{{W}}}val") == "bound" for el in root.iter(f"{{{W}}}tag")
+        )
+        video = next(root.iter(f"{{{WP15_NS}}}webVideoPr"))
+        assert video.get("embeddedHtml") is None
+        web = _safe_fromstring(entry(paste_docx, "word/webSettings.xml"))
+        assert not list(web.iter(f"{{{W}}}divs"))
+
+    def test_setting_off_preserves_everything(self, paste_docx):
+        scrub(paste_docx, clean_hidden_paste_provenance=False)
+        root = document_root(paste_docx)
+        assert list(root.iter(f"{{{W}}}smartTag"))
+        web = _safe_fromstring(entry(paste_docx, "word/webSettings.xml"))
+        assert list(web.iter(f"{{{W}}}divs"))
+
+    def test_output_package_stays_valid(self, paste_docx):
+        scrub(paste_docx, clean_hidden_paste_provenance=True)
+        assert not validate_package(paste_docx).errors
+
+
+class TestProofingMarks:
+    def test_inspect_and_removal(self, paste_docx):
+        from marcut.docx_pkg.probes.story import ProofErrorsProbe
+
+        findings, _ctx = inspect_with(ProofErrorsProbe(), paste_docx)
+        assert findings[0].count == 2
+        scrub(paste_docx, clean_spell_grammar_state=True)
+        assert not list(document_root(paste_docx).iter(f"{{{W}}}proofErr"))
+
+    def test_setting_off_preserves_the_marks(self, paste_docx):
+        scrub(paste_docx, clean_spell_grammar_state=False)
+        assert len(list(document_root(paste_docx).iter(f"{{{W}}}proofErr"))) == 2
+
+    def test_rendered_page_breaks_are_reported_not_removed(self, paste_docx):
+        from marcut.docx_pkg.probes.story import RenderedPageBreaksProbe
+
+        findings, _ctx = inspect_with(RenderedPageBreaksProbe(), paste_docx)
+        assert findings[0].count == 1
+        scrub(paste_docx, clean_spell_grammar_state=True)
+        assert list(document_root(paste_docx).iter(f"{{{W}}}lastRenderedPageBreak"))

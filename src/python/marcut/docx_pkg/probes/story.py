@@ -356,6 +356,10 @@ def _p5_probes() -> List[Any]:
         HyperlinkTargetsProbe(),
         EditorPermissionsProbe(),
         ParagraphIdsProbe(),
+        OriginalFilenamesProbe(),
+        PasteProvenanceProbe(),
+        ProofErrorsProbe(),
+        RenderedPageBreaksProbe(),
     ]
 
 
@@ -1182,3 +1186,412 @@ class ParagraphIdsProbe:
             locator_value="@w14:paraId | @w14:textId",
         )
         return True
+
+
+# -- original filenames and drawing names --------------------------------
+
+_PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+_A = NS["a"]
+_R_NS = NS["r"]
+_V = "urn:schemas-microsoft-com:vml"
+_O = "urn:schemas-microsoft-com:office:office"
+_WP15 = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
+
+_CNVPR = f"{{{_PIC}}}cNvPr"
+_DOCPR = f"{{{_WP}}}docPr"
+_IMAGEDATA = f"{{{_V}}}imagedata"
+_O_TITLE = f"{{{_O}}}title"
+_BLIP = f"{{{_A}}}blip"
+_R_LINK = f"{{{_R_NS}}}link"
+
+#: A drawing name that is really a filename: a path, an extension, or the
+#: "Screenshot 2025-01-02 at 3.42 PM" shape macOS and Windows both produce.
+_FILENAME_MARKERS = ("\\", "/", ":", "Screenshot", "Screen Shot", "IMG_", "DSC")
+_FILENAME_EXTENSIONS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".bmp", ".webp",
+    ".emf", ".wmf", ".pdf", ".svg", ".heic",
+)
+
+
+def looks_like_a_filename(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        lowered.endswith(_FILENAME_EXTENSIONS)
+        or any(marker in name for marker in _FILENAME_MARKERS)
+    )
+
+
+def _drawing_names(root) -> List[Tuple[Any, str, str]]:
+    """``(element, attribute, value)`` for every name-bearing drawing node."""
+    found: List[Tuple[Any, str, str]] = []
+    for tag, attribute in ((_CNVPR, "name"), (_DOCPR, "name")):
+        for element in root.iter(tag):
+            value = element.get(attribute)
+            if value:
+                found.append((element, attribute, value))
+    for element in root.iter(_IMAGEDATA):
+        value = element.get(_O_TITLE)
+        if value:
+            found.append((element, _O_TITLE, value))
+    for element in root.iter(_BLIP):
+        value = element.get(_R_LINK)
+        if value:
+            found.append((element, _R_LINK, value))
+    return found
+
+
+def _original_filenames_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in story_roots(pkg):
+        names = _drawing_names(root)
+        if not names:
+            continue
+        values = [f"{local_name(attribute)}={value}" for _el, attribute, value in names]
+        filenames = [value for _el, _attr, value in names if looks_like_a_filename(value)]
+        linked = [value for _el, attribute, value in names if attribute == _R_LINK]
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.ATTRIBUTE,
+            locator_value="pic:cNvPr/@name | wp:docPr/@name | v:imagedata/@o:title | a:blip/@r:link",
+            before=ctx.sample(values),
+            count=len(values),
+            samples=ctx.sample(values),
+            severity=Severity.HIGH if filenames else Severity.LOW,
+            category=Category.LOCATIONS_PATHS if filenames else Category.CONTENT_LEAKAGE,
+            location_values=[v for v in filenames if "/" in v or "\\" in v][: ctx.max_samples],
+            evidence=(
+                [f"{len(filenames)} name(s) that are really filenames"] if filenames else []
+            ) + ([f"{len(linked)} externally linked image(s)"] if linked else []),
+        ))
+    return findings
+
+
+class OriginalFilenamesProbe:
+    """What a picture was called before it was a picture.
+
+    Word stores the source file's own name in ``pic:cNvPr @name`` and
+    ``wp:docPr @name`` when an image is inserted, and VML keeps the same
+    thing in ``v:imagedata @o:title``. "Screenshot 2025-01-02 at 3.42
+    PM.png" dates a screenshot to the minute; a name carrying a path names
+    a directory on the author's machine. ``a:blip @r:link`` is worse than a
+    name: the image is not embedded at all, and the document fetches it
+    from wherever that relationship points every time it is opened.
+    """
+
+    id = "story.original_filenames"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Original image filenames in drawing and VML names",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_original_filenames",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Original Image Filenames",
+        parts=("word/document.xml", "word/header*.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "An inserted picture keeps the name of the file it came from, which "
+            "can date a screenshot to the minute or name a folder on the author's "
+            "machine."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _original_filenames_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_original_filenames or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        counter = ctx.state.setdefault("story.picture_counter", [0])
+        changed = 0
+        for element, attribute, _value in _drawing_names(root):
+            if attribute == "name":
+                counter[0] += 1
+                element.set(attribute, f"Picture {counter[0]}")
+            else:
+                # @o:title and @r:link have no neutral replacement: a title
+                # is optional, and an external image link is a reference
+                # Marcut cannot sanitize without keeping the address.
+                del element.attrib[attribute]
+            changed += 1
+        if not changed:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REPLACED,
+            part=editor.name,
+            detail=f"{changed} drawing name/title/link value(s)",
+            locator_value="pic:cNvPr/@name | wp:docPr/@name",
+        )
+        return True
+
+
+# -- paste provenance -----------------------------------------------------
+
+_DIVS = f"{{{_W}}}divs"
+_SMART_TAG = f"{{{_W}}}smartTag"
+_CUSTOM_XML = f"{{{_W}}}customXml"
+_SDT_PR = f"{{{_W}}}sdtPr"
+_DATA_BINDING = f"{{{_W}}}dataBinding"
+_SDT_ID_TAGS = (f"{{{_W}}}alias", f"{{{_W}}}tag", f"{{{_W}}}id")
+_WEB_VIDEO = f"{{{_WP15}}}webVideoPr"
+_EMBEDDED_HTML = "embeddedHtml"
+WEB_SETTINGS_PART = "word/websettings.xml"
+
+
+def _unwrap(element) -> bool:
+    """Replace an element with its own children, keeping run order."""
+    parent = element.getparent()
+    if parent is None:
+        return False
+    index = parent.index(element)
+    for offset, child in enumerate(list(element)):
+        parent.insert(index + offset, child)
+    parent.remove(element)
+    return True
+
+
+def _paste_provenance_scan(root) -> List[str]:
+    hits: List[str] = []
+    for element in root.iter(_DIVS):
+        hits.append(f"w:divs ({len(element)} HTML div(s))")
+    for tag in (_SMART_TAG, _CUSTOM_XML):
+        for element in root.iter(tag):
+            hits.append(
+                f"{local_name(tag)}="
+                + (element.get(f"{{{_W}}}element") or element.get(f"{{{_W}}}uri") or "")
+            )
+    for sdt_pr in root.iter(_SDT_PR):
+        if sdt_pr.find(_DATA_BINDING) is not None:
+            continue
+        for tag in _SDT_ID_TAGS:
+            for element in sdt_pr.findall(tag):
+                hits.append(f"w:sdtPr/{local_name(tag)}={element.get(f'{{{_W}}}val') or ''}")
+    for element in root.iter(_WEB_VIDEO):
+        if element.get(_EMBEDDED_HTML):
+            hits.append("wp15:webVideoPr/@embeddedHtml")
+    return hits
+
+
+def _paste_provenance_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+        if not (is_story_entry(part.name) or part.name.lower() == WEB_SETTINGS_PART):
+            continue
+        root = pkg.xml_of(part.name)
+        if root is None:
+            continue
+        hits = _paste_provenance_scan(root)
+        if not hits:
+            continue
+        videos = [
+            (element.get(_EMBEDDED_HTML) or "")
+            for element in root.iter(_WEB_VIDEO)
+            if element.get(_EMBEDDED_HTML)
+        ]
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="w:divs | w:smartTag | w:customXml | w:sdtPr | wp15:webVideoPr",
+            before=ctx.sample(hits),
+            count=len(hits),
+            samples=ctx.sample(hits),
+            severity=Severity.HIGH if videos else Severity.LOW,
+            category=Category.CONTENT_LEAKAGE,
+            leak_values=[
+                ("web_video_embedded_html", value[: ctx.max_excerpt_chars], False)
+                for value in videos[: ctx.max_samples]
+            ],
+        ))
+    return findings
+
+
+class PasteProvenanceProbe:
+    """What survives a paste: where the content came from.
+
+    ``webSettings.xml``'s ``w:divs`` is the HTML div tree of a web page
+    pasted into the document, complete with its CSS and often its source
+    markup. ``w:smartTag`` and ``w:customXml`` wrap runs in a schema the
+    pasting application recognized (a CRM's contact ids, a finance tool's
+    tickers). ``w:sdtPr``'s alias, tag and id name a content control's
+    template field. A ``wp15:webVideoPr`` carries the whole embed
+    ``<iframe>`` of an online video, third-party URL included.
+
+    Everything here is provenance, not content: the runs are kept, the
+    wrapper is unwrapped or dropped. A content control bound to custom XML
+    (``w:dataBinding``) is left alone -- its tag is a live join, and
+    ``clean_data_bindings`` is the setting that governs it.
+    """
+
+    id = "story.paste_provenance"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Paste provenance: HTML divs, smart tags, custom XML wrappers, "
+                "content-control tags, web-video embeds",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_hidden_paste_provenance",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Paste Provenance",
+        parts=("word/document.xml", "word/webSettings.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "Pasted content keeps its origin: the HTML div tree of the page it came "
+            "from, the schema a smart tag recognized it under, the template field a "
+            "content control was built from."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _paste_provenance_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_hidden_paste_provenance:
+            return False
+        name = editor.name.lower()
+        if not (is_story_entry(editor.name) or name == WEB_SETTINGS_PART):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        changed = 0
+        for element in list(root.iter(_DIVS)):
+            changed += 1 if _remove(element) else 0
+        # Unwrap innermost-first: a smart tag nested inside another is
+        # detached by its parent's unwrap otherwise.
+        for tag in (_SMART_TAG, _CUSTOM_XML):
+            for element in reversed(list(root.iter(tag))):
+                changed += 1 if _unwrap(element) else 0
+        for sdt_pr in root.iter(_SDT_PR):
+            if sdt_pr.find(_DATA_BINDING) is not None:
+                continue
+            for tag in _SDT_ID_TAGS:
+                for element in sdt_pr.findall(tag):
+                    changed += 1 if _remove(element) else 0
+        for element in root.iter(_WEB_VIDEO):
+            if element.get(_EMBEDDED_HTML):
+                del element.attrib[_EMBEDDED_HTML]
+                changed += 1
+        if not changed:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{changed} paste-provenance element(s)/attribute(s)",
+            locator_value="w:divs | w:smartTag | w:customXml | w:sdtPr | wp15:webVideoPr",
+        )
+        return True
+
+
+# -- spelling/grammar state and rendered page breaks ---------------------
+
+_PROOF_ERR = f"{{{_W}}}proofErr"
+_LAST_RENDERED = f"{{{_W}}}lastRenderedPageBreak"
+
+
+def _proof_errors_scan(root) -> List[str]:
+    return [
+        f"w:proofErr type={element.get(f'{{{_W}}}type') or ''}"
+        for element in root.iter(_PROOF_ERR)
+    ]
+
+
+def _rendered_breaks_scan(root) -> List[str]:
+    return ["w:lastRenderedPageBreak" for _ in root.iter(_LAST_RENDERED)]
+
+
+class ProofErrorsProbe:
+    """``w:proofErr`` -- where the spell checker flagged something.
+
+    A ``spellStart``/``spellEnd`` pair around a name says the authoring
+    machine's dictionary did not know it, which distinguishes an unusual
+    surname (or a codename) from ordinary prose, and the marks survive long
+    after the text around them is redacted. This is the story-part half of
+    ``clean_spell_grammar_state``, whose ``settings.xml`` half
+    (``w:proofState``) is owned by ``settings.proof_state``.
+    """
+
+    id = "story.proof_errors"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Spelling/grammar proofing marks in the text",
+        category=Category.SOFTWARE_DEVICE,
+        default_severity=Severity.LOW,
+        settings=("clean_spell_grammar_state",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Spell/Grammar State",
+        parts=("word/document.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "Proofing marks show which words the authoring machine's dictionary "
+            "did not recognize, which is itself a signal about the text."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _count_findings(_proof_errors_scan, locator="w:proofErr")(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_spell_grammar_state or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in list(root.iter(_PROOF_ERR)):
+            removed += 1 if _remove(element) else 0
+        if not removed:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} proofing mark(s)",
+            locator_value="w:proofErr",
+        )
+        return True
+
+
+class RenderedPageBreaksProbe:
+    """``w:lastRenderedPageBreak`` -- where the pages fell on one machine.
+
+    Word writes these when it lays the document out, so they record the
+    pagination produced by a particular printer driver, page size and font
+    set. Reported only here; removal belongs to ``clean_editor_state``
+    (phase P6), which owns the rest of the layout/editor state.
+    """
+
+    id = "story.rendered_page_breaks"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Rendered page breaks from the authoring machine's layout",
+        category=Category.SOFTWARE_DEVICE,
+        default_severity=Severity.INFO,
+        settings=(),
+        scope=Scope.REPORT_ONLY,
+        parts=("word/document.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "Word records where pages broke when it last laid the document out, "
+            "which reflects the authoring machine's printer driver and fonts."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _count_findings(
+            _rendered_breaks_scan, locator="w:lastRenderedPageBreak"
+        )(pkg, ctx)

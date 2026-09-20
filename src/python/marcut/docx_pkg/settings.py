@@ -158,6 +158,8 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-field-caches", "clean_field_caches"),
     ("--no-clean-editor-permissions", "clean_editor_permissions"),
     ("--no-clean-para-ids", "clean_para_ids"),
+    ("--no-clean-original-filenames", "clean_original_filenames"),
+    ("--no-clean-hidden-paste-provenance", "clean_hidden_paste_provenance"),
 ]
 
 
@@ -436,6 +438,15 @@ class MetadataCleaningSettings:
     #: outright when they are not. Either way the cross-copy correlation
     #: they provide is gone.
     clean_para_ids: bool = True
+    #: Blank the original filename a picture carries (``pic:cNvPr @name``,
+    #: ``wp:docPr @name``, ``v:imagedata @o:title``) and drop an external
+    #: image link (``a:blip @r:link``).
+    clean_original_filenames: bool = True
+    #: Remove what a paste left behind: ``webSettings.xml``'s HTML ``w:divs``
+    #: tree, inline ``w:smartTag``/``w:customXml`` wrappers (the runs are
+    #: kept), a content control's alias/tag/id when it is not data-bound,
+    #: and a web video's embedded ``<iframe>`` HTML.
+    clean_hidden_paste_provenance: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
