@@ -45,6 +45,10 @@ _R = NS["r"]
 NUMERIC_CACHE_TAGS = frozenset({"numCache", "numLit", "numRef"})
 #: The caches that hold *text*.
 STRING_CACHE_TAGS = frozenset({"strCache", "strLit", "strRef", "multiLvlStrCache", "multiLvlStrRef"})
+#: A chartEx part spells its category labels as ``cx:pt`` under a
+#: ``cx:strDim``; the same element under ``cx:numDim`` is a plotted number.
+CHARTEX_STRING_DIM_TAGS = frozenset({"strDim"})
+CHARTEX_NUMERIC_DIM_TAGS = frozenset({"numDim"})
 
 CHART_PART_PREFIX = "word/charts/"
 
@@ -73,13 +77,20 @@ def is_label_text(element) -> bool:
 
     ``a:t`` is always label text (a title's rich-text run). ``c:v`` is
     label text only inside a string cache; inside ``c:numCache`` it is one
-    of the plotted numbers.
+    of the plotted numbers. A modern chartEx part uses neither: its
+    category labels are ``cx:pt`` elements under a ``cx:strDim``, and the
+    same element under a ``cx:numDim`` is a plotted number.
     """
     if not isinstance(element.tag, str):
         return False
     name = local_name(element.tag)
     if name == "t":
         return True
+    if name == "pt":
+        ancestors = _ancestor_local_names(element)
+        if ancestors & CHARTEX_NUMERIC_DIM_TAGS:
+            return False
+        return bool(ancestors & CHARTEX_STRING_DIM_TAGS)
     if name != "v":
         return False
     ancestors = _ancestor_local_names(element)
@@ -327,6 +338,8 @@ def build_probes() -> List[Any]:
 
 __all__ = [
     "BLANK_LABEL",
+    "CHARTEX_NUMERIC_DIM_TAGS",
+    "CHARTEX_STRING_DIM_TAGS",
     "CHART_PART_PREFIX",
     "ChartCachesProbe",
     "ChartExMetadataProbe",

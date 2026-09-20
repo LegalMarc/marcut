@@ -198,12 +198,17 @@ class TestChartExIsContent:
             {"word/charts/chartEx1.xml": chart_ex},
         )
 
-        rewrite_docx_zip(str(path), MetadataCleaningSettings.from_preset(preset))
+        settings = MetadataCleaningSettings.from_preset(preset)
+        rewrite_docx_zip(str(path), settings)
 
         with zipfile.ZipFile(path) as zin:
             survived = zin.read("word/charts/chartEx1.xml").decode()
         assert "chartData" in survived
-        assert "North" in survived
+        assert "cx:pt" in survived
+        # The part survives either way; its category labels are a separate
+        # decision, and ``clean_chart_labels`` (on at ``maximum``) blanks
+        # them -- a cx:pt under a cx:strDim is label text (F3).
+        assert ("North" in survived) is not settings.clean_chart_labels
 
 
 class TestBuiltInStyleReferences:

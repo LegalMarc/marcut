@@ -187,3 +187,31 @@ class TestNumberingStyleLinks:
         issues = validate_package(str(path)).issues
         assert [i for i in issues if i.code == "STYLE_REF_DANGLING"
                 and i.part == "word/numbering.xml"]
+
+
+# -- F3: chartEx category labels -------------------------------------------
+
+_CX = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+
+_CHARTEX_XML = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<cx:chartSpace xmlns:cx="{_CX}"><cx:chartData><cx:data cx:id="0">'
+    f'<cx:strDim cx:type="cat"><cx:lvl cx:ptCount="2">'
+    f'<cx:pt cx:idx="0">Dana Reviewer</cx:pt>'
+    f'<cx:pt cx:idx="1">Acme LLP</cx:pt></cx:lvl></cx:strDim>'
+    f'<cx:numDim cx:type="val"><cx:lvl cx:ptCount="2">'
+    f'<cx:pt cx:idx="0">41</cx:pt><cx:pt cx:idx="1">17</cx:pt>'
+    f"</cx:lvl></cx:numDim>"
+    f"</cx:data></cx:chartData></cx:chartSpace>"
+).encode()
+
+
+class TestChartExLabels:
+    def test_chartex_category_labels_are_blanked_and_values_are_not(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "chartex.docx")
+        _patch_zip(path, {}, {"word/charts/chartEx1.xml": _CHARTEX_XML})
+        parts = _scrub(path, clean_chart_labels=True)
+        chart = parts["word/charts/chartEx1.xml"]
+        assert b"Dana Reviewer" not in chart
+        assert b"Acme LLP" not in chart
+        assert b">41<" in chart and b">17<" in chart

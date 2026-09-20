@@ -64,7 +64,7 @@
       "kind": "xml"
     },
     "word/charts/chartEx1.xml": {
-      "content": "<cx:chartSpace xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chartData><cx:data cx:id=\"0\"><cx:strDim cx:type=\"cat\"><cx:lvl cx:ptCount=\"2\"><cx:pt cx:idx=\"0\">London</cx:pt><cx:pt cx:idx=\"1\">New York</cx:pt></cx:lvl></cx:strDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>",
+      "content": "<cx:chartSpace xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chartData><cx:data cx:id=\"0\"><cx:strDim cx:type=\"cat\"><cx:lvl cx:ptCount=\"2\"><cx:pt cx:idx=\"0\"></cx:pt><cx:pt cx:idx=\"1\"></cx:pt></cx:lvl></cx:strDim></cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>",
       "kind": "xml"
     },
     "word/diagrams/data1.xml": {
