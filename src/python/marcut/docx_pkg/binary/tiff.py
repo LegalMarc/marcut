@@ -405,18 +405,47 @@ def _intersects(candidate: Tuple[int, int], index: _RangeIndex) -> bool:
     return position > 0 and index.ends[position - 1] > start
 
 
-def _verify_pixels(original: bytes, stripped: bytes) -> None:
+def _outside(start: int, end: int, index: _RangeIndex):
+    """The parts of ``[start, end)`` no range in ``index`` covers."""
+    position = bisect_right(index.starts, start)
+    if position and index.ends[position - 1] > start:
+        position -= 1
+    cursor = start
+    while position < len(index.starts) and index.starts[position] < end:
+        if index.starts[position] > cursor:
+            yield cursor, min(index.starts[position], end)
+        cursor = max(cursor, index.ends[position])
+        if cursor >= end:
+            return
+        position += 1
+    if cursor < end:
+        yield cursor, end
+
+
+def _verify_pixels(original: bytes, stripped: bytes, removals: _RangeIndex) -> None:
     """Re-parse the stripped bytes and prove the pixels are byte-identical.
 
     The strip walked the *original* directory table; this walks the one it
     actually wrote. Anything it cannot re-parse, or any pixel byte that
     moved, raises and the caller falls back to leaving the part alone.
+
+    Bytes the strip deliberately zeroed are excluded. Without that, a strip
+    extent with no ``StripByteCounts`` -- which runs to the next known
+    structure, deliberately generously -- swallows a removed tag's value
+    that happens to sit after it, and the verifier refuses a file that was
+    scrubbed correctly. The overlap check in `strip` has already proved
+    those ranges reach nothing the file keeps.
     """
     little, _fmt = _byte_order(stripped)
     directories = _walk(stripped, little)
     for start, length in _pixel_extents(stripped, directories, little):
-        if stripped[start:start + length] != original[start:start + length]:
-            raise BinaryParseError(f"pixel data at {start}+{length} changed")
+        if stripped[start:start + length] == original[start:start + length]:
+            continue
+        for piece, piece_end in _outside(start, start + length, removals):
+            if stripped[piece:piece_end] != original[piece:piece_end]:
+                raise BinaryParseError(
+                    f"pixel data at {piece}+{piece_end - piece} changed"
+                )
 
 
 def _zero(buffer: bytearray, start: int, length: int) -> None:
@@ -545,7 +574,7 @@ def strip(data: bytes) -> StripResult:
     if len(buffer) != len(data):  # pragma: no cover - defensive
         return StripResult.untouched(data, "tiff: in-place rewrite changed the length")
     try:
-        _verify_pixels(data, bytes(buffer))
+        _verify_pixels(data, bytes(buffer), _merge_ranges(removals))
     except (BinaryParseError, IndexError, ValueError, OverflowError) as exc:
         return StripResult.untouched(data, f"tiff: post-strip verification failed: {exc}")
     return StripResult(

@@ -484,6 +484,41 @@ class TestTiff:
         assert result.data == original
         assert fx.TIFF_OVERLAP_PIXELS in result.data
 
+    @pytest.mark.parametrize("artist_after_pixels", [True, False])
+    def test_an_uncounted_strip_next_to_a_removed_tag_still_strips(
+        self, artist_after_pixels
+    ):
+        """The verifier must not refuse the bytes the strip itself zeroed.
+
+        With no ``StripByteCounts`` the extent runs to the next known
+        structure; once ``Artist`` is removed that structure is gone, so on
+        the re-parse the extent covers the zeroed value.
+        """
+        original = fx.build_tiff_uncounted_strip(
+            artist_after_pixels=artist_after_pixels
+        )
+        result = tiff.strip(original)
+
+        assert result.unsupported is None and result.changed
+        assert fx.TIFF_ARTIST not in result.data
+        assert fx.TIFF_UNCOUNTED_PIXELS in result.data
+        assert len(result.data) == len(original)
+
+    @pytest.mark.parametrize(
+        "span, expected",
+        [
+            ((0, 40), [(0, 10), (15, 30), (35, 40)]),
+            ((10, 15), []),
+            ((12, 14), []),
+            ((14, 16), [(15, 16)]),
+            ((30, 35), []),
+            ((36, 40), [(36, 40)]),
+        ],
+    )
+    def test_outside_skips_the_covered_pieces(self, span, expected):
+        index = tiff._merge_ranges([(10, 5), (30, 5)])
+        assert list(tiff._outside(span[0], span[1], index)) == expected
+
     def test_post_strip_verification_rejects_moved_pixels(self, monkeypatch):
         """A strip whose own re-parse cannot find the pixels returns untouched."""
         original = fx.build_tiff(little=True)

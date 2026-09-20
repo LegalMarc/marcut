@@ -475,6 +475,43 @@ def build_tiff_many_strips(
     )
 
 
+TIFF_UNCOUNTED_PIXELS = b"PIXELDATAPIXELDATAPIXELDATAPIXEL"
+
+
+def build_tiff_uncounted_strip(*, artist_after_pixels: bool = True) -> bytes:
+    """``StripOffsets`` with no ``StripByteCounts``, next to a removable tag.
+
+    The strip extent has to be bounded by the next known structure. Once
+    ``Artist`` is gone that structure is gone with it, so the extent grows
+    over the bytes the strip legitimately zeroed -- which is the case the
+    post-strip verifier used to refuse.
+    """
+    order = "little"
+
+    def _entry(tag: int, field_type: int, count: int, raw: bytes) -> bytes:
+        return (
+            tag.to_bytes(2, order) + field_type.to_bytes(2, order)
+            + count.to_bytes(4, order) + raw
+        )
+
+    artist = TIFF_ARTIST + b"\x00" * (len(TIFF_UNCOUNTED_PIXELS) - len(TIFF_ARTIST))
+    base = 8 + 2 + 12 * 4 + 4
+    if artist_after_pixels:
+        pixel_offset, artist_offset = base, base + len(TIFF_UNCOUNTED_PIXELS)
+        tail = TIFF_UNCOUNTED_PIXELS + artist
+    else:
+        artist_offset, pixel_offset = base, base + len(artist)
+        tail = artist + TIFF_UNCOUNTED_PIXELS
+
+    body = (4).to_bytes(2, order)
+    body += _entry(256, _SHORT, 1, (8).to_bytes(2, order) + b"\x00\x00")
+    body += _entry(257, _SHORT, 1, (8).to_bytes(2, order) + b"\x00\x00")
+    body += _entry(273, _LONG, 1, pixel_offset.to_bytes(4, order))  # no 279
+    body += _entry(315, _ASCII, len(artist), artist_offset.to_bytes(4, order))
+    body += (0).to_bytes(4, order)
+    return b"II\x2a\x00" + (8).to_bytes(4, order) + body + tail
+
+
 def build_unscrubbable_icc_profile() -> bytes:
     """A profile that sniffs as ICC but whose tag table will not parse.
 
