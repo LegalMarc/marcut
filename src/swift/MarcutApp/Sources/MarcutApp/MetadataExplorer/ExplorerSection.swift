@@ -95,24 +95,6 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    /// True for every section since S5 landed Editing Sessions, the last one. Kept
-    /// (rather than deleted with its last `false`) because the sidebar reads it and
-    /// a future section added ahead of its view would otherwise have nowhere to say
-    /// so.
-    var isImplemented: Bool {
-        switch self {
-        case .overview, .observations, .identities, .timeline, .locations, .software,
-             .sessions, .contentLeakage, .correlation, .residualsIntegrity, .package, .warnings:
-            true
-        }
-    }
-
-    /// The phase that implements this section, for the sidebar's "coming later"
-    /// note. `nil` for every section now that S5 has landed.
-    var plannedPhase: String? {
-        nil
-    }
-
     static func sections(in group: ExplorerSectionGroup) -> [ExplorerSection] {
         allCases.filter { $0.group == group }
     }

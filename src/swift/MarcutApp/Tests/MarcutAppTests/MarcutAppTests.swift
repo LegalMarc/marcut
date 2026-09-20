@@ -4535,8 +4535,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.filteredObservations.count, card.count)
     }
 
-    /// Every sidebar section is reachable, and the unimplemented ones name the phase
-    /// that lands them rather than looking broken.
+    /// Every sidebar section is reachable from exactly one group.
     func testExplorerSidebarCoversEverySection() {
         for group in ExplorerSectionGroup.allCases {
             XCTAssertFalse(ExplorerSection.sections(in: group).isEmpty, "\(group.title) has no sections")
@@ -4545,9 +4544,6 @@ final class MarcutAppTests: XCTestCase {
             Set(ExplorerSection.allCases.flatMap { [$0] }),
             Set(ExplorerSectionGroup.allCases.flatMap(ExplorerSection.sections(in:)))
         )
-        for section in ExplorerSection.allCases where !section.isImplemented {
-            XCTAssertNotNil(section.plannedPhase, "\(section.title) must name the phase that implements it")
-        }
     }
 
     // MARK: - Metadata Explorer: settings field registry
@@ -5712,11 +5708,8 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
 
         // S5 landed Editing Sessions, the last placeholder section, so every
-        // sidebar destination now renders its real view.
-        for section in ExplorerSection.allCases {
-            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S5 or earlier")
-            XCTAssertNil(section.plannedPhase)
-        }
+        // sidebar destination now renders a real view and counts real rows.
+        XCTAssertEqual(viewModel.count(for: .sessions), viewModel.sessionModel.sessions.count)
     }
 
     /// `reveal(identityID:)` lands on Identities with that identity selected, and
