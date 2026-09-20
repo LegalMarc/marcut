@@ -95,8 +95,10 @@ extension DocumentRedactionViewModel {
                 guard let self, let item else { return }
                 Task { @MainActor in
                     // Persisting is the user's explicit checkbox, but it waits for the
-                    // run to actually start (F3, S7 review). It used to happen first, so
-                    // a scrub the busy gate refused outright still changed the user's
+                    // run to have completed -- `startMetadataScrub` awaits the scrub
+                    // itself, so this resumes once the run has started and finished,
+                    // failed or not (F3, S7 review). It used to happen first, so a
+                    // scrub the busy gate refused outright still changed the user's
                     // saved settings on their behalf -- a side effect from an action
                     // that did nothing. A run that started and then failed still
                     // persists: they asked to keep these settings, and the attempt was
