@@ -379,11 +379,30 @@ dictionary did not know.
 
 Two story surfaces are reported and never removed:
 `w:lastRenderedPageBreak` (removal belongs to `clean_editor_state`) and
-SmartArt text in `word/diagrams/data*.xml`, which the redaction pipeline
-does not scan at all -- it is flagged `SMARTART_NOT_SCANNED` and listed in
-the inventory's `content_leakage`, alongside hidden text, deleted text,
-field caches, altChunk content and web-video embeds. That list is capped
-by `MARCUT_INVENTORY_MAX_LEAKS` (500).
+SmartArt text in `word/diagrams/data*.xml`. The SmartArt entry is a
+reporting surface, not a gap: since phase P9 the redaction pipeline
+indexes and replaces that text (see "SmartArt" below), so its
+`content_leakage` entry carries `scanned_by_redaction: true` and the old
+`SMARTART_NOT_SCANNED` warning is gone. It is listed alongside hidden
+text, deleted text, field caches, altChunk content and web-video embeds.
+That list is capped by `MARCUT_INVENTORY_MAX_LEAKS` (500).
+
+### SmartArt (phase P9)
+
+`word/diagrams/data*.xml` (the diagram's own model, `dgm:pt//a:t`) and
+`word/diagrams/drawing*.xml` (Word's cached rendering of it,
+`dsp:txBody//a:t`) are both in the redaction index. Word keeps the same
+string in both parts, so both are scanned and both are replaced -- the
+audit report carries one span per part, each naming the part it came
+from.
+
+The replacement is written straight into the `a:t`: DrawingML has no
+`w:ins`/`w:del`, so a diagram edit cannot be a tracked change and is not
+reviewable in Word's review pane. Every run that edits a diagram says so
+once, through `SMARTART_REDACTED_WITHOUT_TRACKING`, whose details name
+the parts that were touched. A diagram part is rewritten only when a
+replacement actually landed in it; a scrub-only run ships it byte for
+byte.
 
 ## Residual Scan (phase P7)
 
@@ -692,10 +711,6 @@ Each of these is a surface Marcut *reports* and does not clean, or a
 capability it does not have yet. None of them is silent: where a gap can
 leak, the run raises the warning named.
 
-- **SmartArt text is not redacted.** `word/diagrams/data*.xml` is not in
-  the redaction index at all, so a person's name inside a SmartArt shape
-  ships unredacted. Reported in the inventory's `content_leakage` and
-  warned as `SMARTART_NOT_SCANNED`. Redacting it is phase P9.
 - **Imported content (`w:altChunk`) is not scanned** when
   `clean_alt_chunks` is off: the chunk is a whole foreign document
   (HTML/MHT/RTF) that the rules and LLM passes never see. Warned as

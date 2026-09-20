@@ -43,13 +43,6 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **SmartArt redaction (phase P9).** `word/diagrams/data*.xml` is not in
-  the redaction index at all, so a name inside a SmartArt shape ships
-  unredacted. Reported in the inventory's `content_leakage` and warned as
-  `SMARTART_NOT_SCANNED`. The plan's stretch phase covers `dgm:pt//a:t` and
-  `dsp:txBody//a:t` with a plain replace and a
-  `SMARTART_REDACTED_WITHOUT_TRACKING` warning -- plain, because those
-  parts have no track-changes representation.
 - **`w:subDoc` has no setting of its own.** A master document's
   sub-document link is reported by the story probes; the path it points at
   is removed only when `clean_external_links` classifies it as an external

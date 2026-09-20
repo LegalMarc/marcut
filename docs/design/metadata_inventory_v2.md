@@ -1,6 +1,6 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3, P4, P5, P6, P7 and P8 implemented; the P4 review
+Status: **Phases P1, S1, P2, P3, P4, P5, P6, P7, P8 and P9 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1), the P5 review closure
 (F1-F15), the P6 review closure (F1-F11, D1, Q1), the P7 review closure
 (F1-F11, below), the seven queued follow-ups (Q1-Q7) and the two P5
@@ -12,8 +12,10 @@ groups are derived from the one inventory
 docProps and `word/settings.xml` moving into stream probes byte-identically;
 and `docs/METADATA_HARDENING.md`'s probe table is generated from the registry
 (`scripts/gen_metadata_inventory_doc.py`). See "P8: the legacy capture, the
-delegate map, and the generated doc" below. What remains of the plan is S7
-(the Swift docs) and P9 (SmartArt redaction, a stretch phase). P7 closes the last three empty sections of the
+delegate map, and the generated doc" below. P9, the stretch phase, is
+implemented: SmartArt text is indexed and redacted (see "P9: SmartArt
+redaction coverage" below). What remains of the plan is S7 (the Swift
+docs). P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
 `correlation_ids` (a new `ProbeFinding.correlation_values` channel wired
@@ -942,12 +944,15 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
    ProgID reaches `software_fingerprint.evidence` through
    `software_values`. Recorded as open.
 
-6. **SmartArt text is a documented open leak surface.** The leak corpus
-   plants no token in `dgm:pt//a:t`, because nothing removes it: SmartArt
-   redaction is plan item P9, an explicit stretch goal. The surface is
-   reported (`story`'s report-only SmartArt probe puts it in
-   `content_leakage`), it is simply not closed, and planting a token there
-   would make the eval assert a failure the phase never promised to fix.
+6. **SmartArt text was a documented open leak surface.** *(Closed by P9.)*
+   At P7 the leak corpus planted no token in `dgm:pt//a:t`, because
+   nothing removed it: SmartArt redaction was plan item P9, an explicit
+   stretch goal, and planting a token there would have made the eval
+   assert a failure the phase never promised to fix. P9 closed it, and
+   the corpus now plants an email and a person's name in both the
+   diagram data and its cached drawing -- asserted by
+   `TestSmartArtRedaction`, which runs the redaction path rather than the
+   scrub path, since no metadata setting removes visible text.
 
 7. **An arbitrary custom property's value does not become a residual
    token.** `Matter Partner = <a name>` is reported as content leakage,
@@ -2345,6 +2350,109 @@ redaction index built over it, or the package's relationship collection.
 them: the delegate named must be a real `MetadataHardener` method whose
 source (or a private method it calls) actually loads the setting the probe
 claims.
+
+## P9: SmartArt redaction coverage
+
+SmartArt was the last surface the inventory reported as content the
+redaction never scanned. A name typed into an org chart shipped intact
+through a full run. P9 closes it.
+
+**What is indexed.** `DocumentIndex` gained one pass, `_scan_diagram_parts`,
+over every `word/diagrams/*.xml` part in the package: `dgm:pt//a:t` in a
+data part (the diagram's own model) and `dsp:txBody//a:t` in a drawing
+part (Word's cached rendering). Per-`a:t` granularity, one paragraph
+terminator per `a:p`, so offsets map back to the exact node they came
+from. Rules and LLM detection see the text like any other, and the
+consistency pass -- which runs over `dm.text` -- covers diagram parts for
+free.
+
+**How parts are found.** Off the package's own part list, sorted by part
+name, not off the document part's relationships: `drawing1.xml` is
+related to `data1.xml` rather than to `document.xml`, and a diagram
+anchored in a header hangs off the header part. Sorting keeps the
+character offsets independent of how a diagram happens to be anchored.
+
+**How replacement works.** DrawingML has no `w:ins`/`w:del`. There is no
+revision markup in the vocabulary at all, so a diagram span cannot be a
+tracked change. `RevisionWriter` replaces it in place instead, splitting
+the `a:t` exactly as the WordprocessingML path splits a `w:r`, and every
+run that touches a diagram emits one
+`SMARTART_REDACTED_WITHOUT_TRACKING` warning naming the parts it edited.
+The handling is per bucket, not per span, so the (pathological) span that
+straddles a diagram and a story part still gets real tracked changes on
+its WordprocessingML half.
+
+**R17, the data/drawing duplicate.** Word stores the same string twice:
+once in the data model, once in the cached drawing. A replacement in one
+that missed the other would leave the *visible* copy standing. Two
+approaches were possible -- index both parts and let the detector hit
+each copy, or index the data part only and propagate each replacement to
+the matching drawing text by `modelId`. **Indexing both** was chosen. It
+is exact rather than heuristic: `modelId` matching assumes the cached
+drawing's shapes correspond one-to-one to data points, which holds for
+diagrams Word wrote and not for ones it has re-laid-out or a third-party
+tool produced, and it would silently do nothing when the assumption
+fails. Indexing both has no such failure mode -- each copy is found by
+the same detector on its own merits -- and it is visible in the audit
+report, where each copy is a span naming its own part
+(`tests/test_docx_part_coverage.py::test_smartart_data_and_drawing_are_both_redacted`).
+The cost is one extra span per duplicated string in the report, which is
+the honest count of what was edited.
+
+**Blast radius.** A diagram part is re-serialized only when a replacement
+actually landed in it (`DiagramPart.dirty`), so a scrub-only run ships
+`word/diagrams/*.xml` byte for byte and the kitchen-sink v2 goldens moved
+only in the text/index snapshot, where the fixture's SmartArt string is
+now indexed. Diagram roots are deliberately *not* fed to
+`MetadataHardener`: hardening is WordprocessingML-specific and has
+nothing to say about DrawingML.
+
+**Reporting.** `story.smartart_text` keeps its `content_leakage` entry --
+the text ships in the output and a reader should look at it -- but now
+with `scanned_by_redaction: true`, and `SMARTART_NOT_SCANNED` is gone. A
+span inside a diagram carries a `part` key in the audit report; a span
+anywhere else does not, so a document without SmartArt has
+byte-identical audit entries.
+
+### Deviations from the plan (P9)
+
+1. **The diagram slice is appended after the body, not after the
+   endnotes.** The plan row says "appended after endnotes in the fixed
+   part order". The body is scanned *after* the endnotes today, so
+   "after the endnotes" literally would have inserted diagram text in the
+   middle of the index and moved every body offset in any document with a
+   diagram. Scanning diagrams last preserves the intent (a fixed position
+   at the end of the order) and leaves every pre-existing offset
+   untouched.
+
+2. **The leak corpus's SmartArt tokens are their own dict.** Every token
+   in `LEAK_TOKENS` is a metadata surface a *scrub* owns, and the
+   `maximum`/`balanced` evals assert the scrub removes them. SmartArt is
+   visible text: no setting removes it, and the redaction does. Putting a
+   SmartArt token in `LEAK_TOKENS` would have made those two evals fail
+   for the right behavior. `SMARTART_LEAK_TOKENS` and
+   `smartart_leak_tokens_present()` keep the same independent-grep
+   discipline on the redaction path instead.
+
+3. **The person-name case is proved through `DocxMap`, not the
+   pipeline.** The plan's note assumed a mock LLM backend the pipeline
+   exercises. There is none: `backend="mock"` is not dispatched anywhere
+   in `pipeline.py`, and the existing "mock" tests are rules-only runs. A
+   name is an LLM detection, so the name span is handed to
+   `apply_replacements` directly -- the same call the pipeline makes
+   after detection -- and the assertion is still the independent grep of
+   the output bytes. The email token covers the full pipeline path.
+
+4. **`dsp:` is a Microsoft extension namespace, so
+   `clean_microsoft_extension_xml` (on by default and under `maximum`)
+   prunes the drawing part's content at the ZIP layer.** That predates
+   P9 and is safe in the leak direction -- the cached copy is emptied
+   rather than shipped -- but it means the drawing part is the same class
+   of whole-part vocabulary as `cx:`/`cs:`, which `MS_CONTENT_PREFIXES`
+   already carves out. Not changed here: it is a scrub-layer decision
+   with its own golden coverage, and P9's tests isolate the redaction
+   with the `none` preset the way the rest of the part-coverage suite
+   does. Recorded as an open question for the scrub side.
 
 ## Verification
 

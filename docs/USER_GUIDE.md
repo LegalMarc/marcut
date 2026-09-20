@@ -240,10 +240,11 @@ category card jumps straight to the one that owns it.
 - **Correlation IDs** -- document GUIDs, revision-save ids and similar
   identifiers that would tie this document to another one. *Caveat:* Marcut
   lists them; comparing them across documents is a later release.
-- **Content Leakage** -- document text that lives where the redaction pass does
-  not reach (SmartArt and diagram text, chart caches, embedded `altChunk`
-  documents, nested packages), with a warning icon on every entry that was not
-  scanned for PII. *Caveat:* the engine phase that fills this section has not
+- **Content Leakage** -- document text that lives outside the main story parts
+  (chart caches, embedded `altChunk` documents, nested packages, SmartArt), with
+  a warning icon on every entry the redaction pass did not scan for PII.
+  SmartArt is listed without that icon: its text *is* redacted, in place --
+  see "SmartArt text" below. *Caveat:* the engine phase that fills this section has not
   shipped yet, so an empty list here does not yet mean a document is clear of
   it; the section says so on screen.
 
@@ -390,7 +391,19 @@ running text:
 | Endnotes | Yes | Yes |
 | Textboxes / drawings (legacy VML and modern DrawingML) | Yes | Yes |
 | Content controls / structured document tags (block-level and inline) | Yes | Yes |
+| SmartArt diagram text (`word/diagrams/data*.xml`, `drawing*.xml`) | Yes | No -- replaced in place (see below) |
 | Review comments (`word/comments.xml`) | No | No (see below) |
+
+**SmartArt text is redacted, but not with track changes.** Text inside a
+SmartArt diagram is scanned like any other text and replaced with the same
+`[NAME_1]`-style placeholders. The replacement is written straight into the
+diagram, because the diagram markup Word uses has no way to represent a
+tracked change -- so those edits do **not** appear in Word's review pane and
+cannot be accepted or rejected there. Word keeps the same text twice (the
+diagram's data and its cached drawing) and Marcut redacts both copies. Any run
+that edits a diagram says so in the JSON report with a
+`SMARTART_REDACTED_WITHOUT_TRACKING` warning naming the parts it changed;
+review those diagrams visually in the output before sending it.
 
 **Review comments are a documented exception.** Comment text itself (as
 opposed to the body text a comment is anchored to) is never scanned by the
