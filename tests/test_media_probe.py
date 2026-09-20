@@ -335,6 +335,26 @@ def _alternate_content_body(rel_id: str) -> bytes:
     ).encode()
 
 
+def _alternate_content_body_repeated(rel_id: str, count: int) -> bytes:
+    """``count`` shape pictures, each an ``mc:Choice``/``mc:Fallback`` pair."""
+    paragraph = (
+        f'<w:p><w:r><mc:AlternateContent>'
+        f'<mc:Choice Requires="wps"><w:drawing><a:blip r:embed="{rel_id}"/></w:drawing></mc:Choice>'
+        f'<mc:Fallback><w:pict><v:shape><v:imagedata r:id="{rel_id}"/></v:shape></w:pict></mc:Fallback>'
+        f'</mc:AlternateContent></w:r></w:p>'
+    )
+    return (
+        f'<w:body xmlns:w="{W_NS}" xmlns:r="{R_NS}" xmlns:mc="{_MC_NS}" xmlns:a="{A_NS}" '
+        f'xmlns:v="{V_NS}">{paragraph * count}</w:body>'
+    ).encode()
+
+
+def _serialize_xml(root) -> bytes:
+    from lxml import etree
+
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
 class TestAlternateContentQuarantine:
     """One picture becomes one placeholder, however Word spelled it."""
 
@@ -365,6 +385,41 @@ class TestAlternateContentQuarantine:
         for node in root.iter(_qn(W_NS, "t")):
             parent = node.getparent()
             assert parent is not None and parent.tag == _qn(W_NS, "r")
+
+    def test_every_picture_is_replaced_at_scale(self):
+        """Identity dedup must survive lxml recycling a freed proxy's id().
+
+        Keying ``seen`` on ``id(target)`` alone collided the moment a removed
+        element's proxy was freed and its address reused, so all but a handful
+        of the pictures were left in the document with their media gone.
+        """
+        from marcut.docx_pkg.probes.media import _replace_drawings
+
+        root = _safe_parse(_alternate_content_body_repeated("rIdBroken", 400))
+        count = _replace_drawings(root, {"rIdBroken"})
+        assert count == 400
+        assert list(root.iter(f"{{{_MC_NS}}}AlternateContent")) == []
+        assert list(root.iter(_qn(W_NS, "drawing"))) == []
+        placeholders = [
+            node for node in root.iter(_qn(W_NS, "t"))
+            if node.text == binary.PLACEHOLDER_IMAGE_TEXT
+        ]
+        assert len(placeholders) == 400
+
+    def test_a_package_full_of_them_quarantines_cleanly(self, media_docx):
+        header = _safe_parse(_read_zip_entry(media_docx, "word/header1.xml"))
+        body = _alternate_content_body_repeated("rIdBroken", 400)
+        for paragraph in _safe_parse(body):
+            header.append(paragraph)
+        _patch_zip(media_docx, {"word/header1.xml": _serialize_xml(header)})
+
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+
+        scrubbed = _read_zip_entry(media_docx, "word/header1.xml")
+        assert b"AlternateContent" not in scrubbed
+        assert b"rIdBroken" not in scrubbed
+        assert scrubbed.count(binary.PLACEHOLDER_IMAGE_TEXT.encode()) == 401
+        assert validate_package(media_docx).errors == []
 
 
 class TestPartialScrub:

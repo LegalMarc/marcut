@@ -287,6 +287,16 @@ def _references_quarantined(element, rel_ids: Set[str]) -> bool:
     return False
 
 
+def _still_attached(element, root) -> bool:
+    """``element`` is still in ``root``'s tree, not inside an already-removed one."""
+    node = element
+    while node is not None:
+        if node is root:
+            return True
+        node = node.getparent()
+    return False
+
+
 def _replace_drawings(root, rel_ids: Set[str]) -> int:
     """Swap every picture container referencing ``rel_ids`` for a text run.
 
@@ -294,23 +304,28 @@ def _replace_drawings(root, rel_ids: Set[str]) -> int:
     ``w:drawing`` or the ``mc:Choice``/``mc:Fallback`` pair Word writes for
     a shape.
     """
-    replaced = 0
-    seen = set()
+    #: Identity dedup has to hold a *reference* to every element it has seen:
+    #: an ``id()`` alone is a use-after-free waiting to happen, because lxml
+    #: frees the Python proxy of a detached element and CPython hands the same
+    #: address to the next one. With 400 pictures that collided on four ids
+    #: and left 396 drawings in the document with their media already gone.
+    targets = {}
     for tag in _DRAWING_TAGS:
         for element in list(root.iter(tag)):
             if not _references_quarantined(element, rel_ids):
                 continue
             target = _replacement_target(element)
-            if id(target) in seen:
-                continue
-            parent = target.getparent()
-            if parent is None:
-                continue
-            seen.add(id(target))
-            index = parent.index(target)
-            parent.insert(index, _placeholder_for(parent))
-            parent.remove(target)
-            replaced += 1
+            targets.setdefault(id(target), target)
+
+    replaced = 0
+    for target in targets.values():
+        parent = target.getparent()
+        if parent is None or not _still_attached(target, root):
+            continue
+        index = parent.index(target)
+        parent.insert(index, _placeholder_for(parent))
+        parent.remove(target)
+        replaced += 1
     return replaced
 
 
