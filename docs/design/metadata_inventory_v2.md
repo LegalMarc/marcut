@@ -142,6 +142,50 @@ against: a narrow, bytes-driven exception recognizes exactly the case
 where the new side correctly pruned a stale `Override` the old side still
 carries, verified against the rewritten package's actual part list rather
 than trusted on the setting name alone.
+**The P3 fix pass (F1-F15) is closed.** Five were correctness bugs in the
+raster parsers: `tiff.strip` zero-filled a removed entry's out-of-line
+value without checking what else lived there, so a file aiming `Artist` at
+the strip data had its pixels destroyed while the strip reported success
+-- removals are now checked against the retained IFDs, their kept values
+and the extents `StripOffsets`/`TileOffsets`/`JPEGInterchangeFormat` point
+at, and TIFF, ICC, PNG and WebP all re-parse what they wrote and compare
+the pixel payload before returning it (F1, F7, part of F14). `jpeg._walk`
+stopped at the first `FF D9`, so a premature EOI inside entropy data
+silently truncated the image; it now prefers the last one, while an
+appended second image still counts as a trailer (F11). `MAX_CHUNKS`
+counted `IDAT`/`fdAT` against the metadata cap, refusing an ordinary 20 MB
+PNG written in 4 KB chunks; pixel-carrying structures have their own
+`MAX_PIXEL_CHUNKS` (F6). `is_jpeg` sniffed on the two-byte SOI, reporting
+arbitrary bytes as a damaged JPEG rather than an unhandled format (F10).
+An already-clean `iCCP` was inflated, scrubbed to the same bytes and
+re-deflated, making `changed` lie (F9).
+
+Three were silent skips, which ADR 0003 exists to prevent: a media part
+over `MAX_MEDIA_BYTES` was dropped from both the scrub and the report path
+without a word (now `MEDIA_TOO_LARGE` plus an `unsupported` observation,
+F2), and an embedded ICC profile the scrubber refused was kept -- correctly
+-- but unreported (`StripResult.partial`, surfaced as
+`MEDIA_ICC_UNSUPPORTED`, F8). `probes/media.py`'s quarantine inserted a
+bare `w:t` into the drawing's parent and replaced each `mc:AlternateContent`
+branch separately, so one shape became two invalid placeholders; it now
+emits one `w:r`-wrapped placeholder per picture (F4).
+
+The rest were test and code hygiene: the differential gate's media
+exception iterated only the new side's chunk types, so a *dropped* `PLTE`,
+`DQT`, `SOF0`, JFIF `APP0` or Adobe `APP14` passed it -- it now compares
+over the union with a per-type allowance read from `binary/`'s own
+removable lists (F3); `media._prune_overrides` is deleted, since P3-Q1
+fixed the shared pass it duplicated, and the quarantine fixture now
+declares a real `Override` so that assertion is no longer vacuous (F5,
+F12); `tests/test_large_docx_performance.py` records the measured
+per-largest-part RSS constant (~6x the part plus ~15 MB fixed) and adds a
+single 30 MB part case with an absolute ceiling, where a per-file bound is
+vacuous (F13); four drifted excerpt helpers became one `text_excerpt`, and
+`webp._FLAG_ICC`, `InspectFn`/`StripFn` and `tiff._observe`'s unused
+argument are gone (F14); and `docs/METADATA_HARDENING.md` now records the
+two fields that carry author text and are deliberately kept -- PNG's
+`sPLT` palette name and the GIF Plain Text extension (F15).
+
 Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
