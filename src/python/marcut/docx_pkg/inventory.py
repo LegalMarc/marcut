@@ -7,9 +7,12 @@ the before/after comparison and the ``ScrubAction`` trail, and aggregates
 the cross-cutting views the explorer shows: identities, timeline, locations,
 the software fingerprint, the package part list and the package diff.
 
-Sessions, residuals, content leakage and correlation ids are later phases;
-their fields are present and empty here so the contract is frozen from the
-start (docs/design/metadata_inventory_v2.md). ``integrity`` is filled from
+Sessions, residuals, content leakage and correlation ids all ship: content
+leakage came in P5, correlation ids across P4-P7, and the rsid session map
+and the residual scan in P7 (docs/design/metadata_inventory_v2.md). The v2
+contract was frozen at P1 with every one of those fields declared and
+empty, which is why they are defined in one place and filled in several.
+``integrity`` is filled from
 the ``integrity=`` argument the pipeline passes after running
 ``opc.validate.validate_package`` against the input (baseline) and the
 output (P2).

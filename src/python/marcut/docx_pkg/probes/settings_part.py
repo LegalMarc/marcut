@@ -185,8 +185,15 @@ _SETTINGS_PROBES: Tuple[Tuple[str, str, str, str, Category, Severity, Callable],
 #
 # ``w:rsids``, ``w:docVars``, ``w:mailMerge``, ``w14:docId`` and the two
 # fast-save flags are single elements the hardener removed off the live
-# ``doc.settings.element``; ``w:proofState`` it normalized (or created).
-# Same decisions here, one row per probe, on the part's own bytes.
+# ``doc.settings.element``; ``w:proofState`` it normalized, creating the
+# element when the part had none. Same decisions here, one row per probe,
+# on the part's own bytes -- with one difference the move could not carry
+# (P8-F4): the hardener reached ``w:settings`` through
+# ``doc.settings.element``, which *materializes* a default
+# ``word/settings.xml`` in a package that has none, and the stream phase
+# only ever sees entries the package already has. The element is still
+# created inside an existing settings part; a package without one no
+# longer grows one.
 #
 # ``clean_mail_merge``'s *other* half -- converting the story parts'
 # MERGEFIELD codes to plain text -- stays in ``MetadataHardener``: that

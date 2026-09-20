@@ -30,10 +30,14 @@ from the same probe pass (`marcut/legacy_report.py`,
       v
   [ object graph ]                docx_pkg/hardening.py  (harden_document,
       |                                                    scrub_metadata)
-      |   the thirteen surfaces that need the redaction index: hidden text,
-      |   invisible objects, data bindings, watermarks, ink, alt text, form
-      |   defaults, language settings, comment visibility, hyperlink
-      |   relationships, VBA/glossary relationship removal
+      |   the ten delegated surfaces that need the redaction index or the
+      |   live relationship collection: hidden text, invisible objects,
+      |   data bindings, watermarks, ink, comment visibility and state,
+      |   hyperlink relationships, VBA/glossary relationship removal --
+      |   plus the in-document half of four settings whose part-level half
+      |   is a stream probe: the MERGEFIELD conversion (clean_mail_merge),
+      |   header/footer removal (clean_headers_footers), story rsid
+      |   attributes (clean_rsids) and the OLE/ActiveX placeholder
       v
   [ save ]                        docx_pkg/document.py   (DocxMap.save)
       |
@@ -698,7 +702,7 @@ silently; the same goes for the explorer (`DEEP_EXPLORER_DISABLED`).
 | `docx_pkg/probes/` | The registry and one module per surface family; `registry.assert_parity()` |
 | `docx_pkg/opc/` | The read-only package layer, finalize and validate |
 | `docx_pkg/binary/` | The fail-closed binary parsers |
-| `docx_pkg/hardening.py` | The thirteen object-graph surfaces that still need the redaction index |
+| `docx_pkg/hardening.py` | The ten delegated object-graph surfaces, plus the in-document half of mail merge, headers/footers, rsids and OLE/ActiveX placeholders |
 | `docx_pkg/zip_postprocess.py` | The plan/stream rewrite the probes are dispatched from |
 | `docx_pkg/inventory.py`, `inventory_schema.py` | The v2 inventory and its frozen contract |
 | `docx_pkg/residuals.py` | The residual scan |

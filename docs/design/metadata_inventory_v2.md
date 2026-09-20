@@ -2278,17 +2278,41 @@ appear for the first time. Of the legacy field names that no longer appear
 anywhere, each was checked against the fixture:
 
 - Most (`VBA Macros`, `Digital Signatures`, `Printer Settings`,
-  `Embedded Files`, `Ink Annotations`, `Document Versions`, `Watermarks`,
-  `Data Bindings`, `Document Variables`, the four `Nuclear Option:` rows)
-  name surfaces the document does not have. They come back the moment it
-  does; `tests/test_metadata_scrubbing.py` covers each against a document
-  that has it.
+  `Ink Annotations`, `Document Versions`, `Watermarks`, `Data Bindings`,
+  `Document Variables`, the four `Nuclear Option:` rows) name surfaces the
+  document does not have. They come back the moment it does;
+  `tests/test_metadata_scrubbing.py` covers each against a document that
+  has it. (P8-F2: this list said `Embedded Files` too, which was wrong --
+  see the collapses below. The audit is corrected here rather than
+  rewritten in place, because the wrong entry is the interesting part: a
+  collapse and an absence look identical from the row table alone, and
+  only the registry says which one happened.)
 - `Hyperlink List (HLinks)`, `Heading Pairs`, `Titles of Parts`,
   `Content Type`, the nine `Rights (Copyright)`/`Publisher`/`Type (DC)`/...
   rows, `Digital Signature Details` and `Printer Settings Details` were
   *second* rows on a surface another row already reported. They collapsed
   into the row whose probe owns the scrub (`Extended Dublin Core`,
   `Document Statistics`, `Digital Signatures`, `Printer Settings`).
+- `Embedded Files` is a collapse too, not an absence. It listed
+  `/word/embeddings/*` parts under `clean_ole_objects` -- which is exactly
+  what `container.embeddings` reports and scrubs under the `OLE Objects`
+  row. One surface, two rows, the same setting: the second row said
+  nothing the first did not.
+- `Document Protection` collapsed into `Document Security`.
+  `w:documentProtection` (`settings.document_protection`) and
+  `docProps/app.xml`'s `DocSecurity` (`docprops.app.doc_security`) are two
+  spellings of one surface governed by one setting, `clean_doc_security`,
+  and both probes carry the `Document Security` glossary key, so the row
+  reports whichever the document has.
+- `Audio/Video Media` named a setting that never removed it. It listed
+  `/word/media/*` parts with an audio or video extension under
+  `clean_ole_objects`, and `clean_ole_objects` removes `word/embeddings/`,
+  not `word/media/`: the row could only ever read "unchanged". An
+  unreferenced one is removed by `clean_orphaned_parts` and reported under
+  `Nuclear Option: Orphaned Package Parts`; a referenced one ships, and
+  ships in the package inventory (`package.parts`), where it is visible as
+  the part it is. Redacting the *contents* of an embedded audio or video
+  track is out of scope and always was.
 - `Attached Template Path` is the interesting one. `w:attachedTemplate`
   carries only an `r:id`; the path itself is the relationship target, and
   it is `clean_external_links` (`container.external.file_paths`, the
@@ -2296,6 +2320,17 @@ anywhere, each was checked against the fixture:
   the legacy row named and which never touched it. The surface is still
   reported and still scrubbed, under the row that actually does the work.
   That mismatch is the drift this phase exists to remove.
+- `Nuclear Option: Non-Standard XML Namespaces` and its Microsoft twin
+  keep their rows, but their *before* values are counted differently, and
+  the old count was inflated. The capture appended one entry per element
+  occurrence, each carrying that element's serialized XML -- which already
+  contains its descendants -- so a three-deep block in a foreign
+  vocabulary produced three entries quoting overlapping XML of the same
+  thing, and the row's list grew with nesting depth rather than with what
+  was found. (Its ten-namespace allow-list also classed most of ECMA-376
+  as non-standard, the P5 defect.) `story.nonstandard_namespaces` reports
+  one observation naming the distinct namespaces with an occurrence count
+  per namespace, which is the number a reader can act on.
 - `Package Encryption` is the one genuine loss: no probe reports package
   encryption. It is a backlog item; an unopenable package is reported by
   `validate_package` (`ZIP_UNREADABLE`) in the meantime.
@@ -2309,9 +2344,20 @@ the rows they already used for `inspect`). `FunctionProbe` takes an
 optional `apply_fn` so a family of one-row-per-setting probes does not
 need a class apiece.
 
-The move is byte-identical end to end -- the golden snapshots, which run
-the whole `DocxMap` path, did not move. Two details made that true and are
-deliberate: `cp:revision` is reset to "1" rather than removed (Word
+The move is byte-identical end to end on any package that has the parts --
+the golden snapshots, which run the whole `DocxMap` path, did not move.
+One case is *not* byte-identical, and is a deliberate accepted difference
+(P8-F4): the hardener reached `word/settings.xml` through python-docx's
+`doc.settings.element`, which materializes a default settings part in a
+package that has none, so a settings-less document used to come out of a
+scrub carrying a freshly minted `word/settings.xml` with a normalized
+`w:proofState` in it. The stream phase only visits entries the package
+already has, so such a document now keeps no settings part at all. That is
+the better outcome -- the scrub was adding a part the input did not have,
+and an added part is itself a tell -- but it is a real output change on
+that one input shape, and "byte-identical" does not cover it.
+
+Two further details made the rest true and are deliberate: `cp:revision` is reset to "1" rather than removed (Word
 expects the element), and `HeadingPairs`/`TitlesOfParts` are reported by
 `clean_statistics` but not scrubbed by it, exactly as before -- each is a
 `vt:vector` of part titles Word rebuilds on its next save, and removing

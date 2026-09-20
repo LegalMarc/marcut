@@ -239,11 +239,12 @@ A new field therefore needs: the Python field + preset values + a `CLI_ARG_PAIRS
 1. Python test suite (`pytest`)
 2. Swift test suite (`swift test`)
 3. Metadata settings parity fixture (`scripts/dump_metadata_settings_keys.py --check`)
-4. SBOM generate + check (`scripts/generate_python_sbom.py`)
-5. Dependency vulnerability audit (`scripts/check_dependency_vulnerabilities.py`)
-6. Markdown link check (`scripts/check_markdown_links.py`)
-7. Version-sync check (`build-scripts/config.json` vs. the last tagged release)
-8. Secrets check (`build-scripts/config.json` must not be tracked by git)
+4. Generated probe table in `docs/METADATA_HARDENING.md` (`scripts/gen_metadata_inventory_doc.py --check`)
+5. SBOM generate + check (`scripts/generate_python_sbom.py`)
+6. Dependency vulnerability audit (`scripts/check_dependency_vulnerabilities.py`)
+7. Markdown link check (`scripts/check_markdown_links.py`)
+8. Version-sync check (`build-scripts/config.json` vs. the last tagged release)
+9. Secrets check (`build-scripts/config.json` must not be tracked by git)
 
 Run it with `bash scripts/release_preflight.sh`. By default the SBOM step is derived from the staged repo checkout; set `RELEASE_PREFLIGHT_BUNDLE_ROOT=/path/to/MarcutApp.app` to instead derive the SBOM from an actual built `.app` (passed through as `--bundle-root`), matching the release checklist's guidance to validate against the real bundle before shipping.
 
@@ -297,7 +298,7 @@ If App Group entitlements are enabled (custom builds), these paths can be mirror
 ### Test Suite Notes
 - `python3 run_tests.py` uses the repo `venv/` interpreter if present; install pytest in the venv for full coverage: `venv/bin/python -m pip install pytest`.
 - Metadata scrubbing coverage now includes a redaction-path scrub report check via `MARCUT_SCRUB_REPORT_PATH`.
-- The metadata matrix script (`scripts/run_metadata_matrix.py`) auto-generates a minimal DOCX if `sample-files/Sample 123 Consent.docx` is missing; keep real sample files locally for higher-fidelity validation.
+- The metadata matrix script (`tests/scripts/run_metadata_matrix.py`) auto-generates a minimal DOCX if `sample-files/Sample 123 Consent.docx` is missing; keep real sample files locally for higher-fidelity validation.
 - The build TUI “Run Tests” menu delegates to `run_tests.py`, so the same behaviors apply there.
 
 ### PII Detection Accuracy (Precision/Recall) Eval
