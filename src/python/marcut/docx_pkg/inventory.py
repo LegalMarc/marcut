@@ -393,7 +393,106 @@ def _is_excerptable_text_part(part) -> bool:
     return part.is_xml or part.name.lower().endswith(".txt")
 
 
-def _package_side(pkg: OpcPackage, budgets: Budgets, warn, *, deep_explorer_enabled: bool = False) -> PackageSide:
+def _nested_parts(
+    pkg: OpcPackage,
+    budgets: Budgets,
+    warn,
+    *,
+    prefix: str = "",
+    depth: int = 1,
+    remaining: int,
+) -> List[PackagePart]:
+    """The parts *inside* every nested package, named ``outer!inner``.
+
+    ``nested_depth`` is the recursion level, so the Swift explorer's package
+    tree -- which already renders ``!`` as a nesting level -- can show an
+    embedded document's parts as its own subtree rather than as opaque
+    bytes. Bounded by ``MARCUT_NESTED_PACKAGE_MAX_DEPTH`` / ``_MAX_BYTES``
+    and by whatever is left of the inventory's part budget.
+    """
+    from .probes.embeddings import (  # local import: avoids an import cycle
+        container_kind, max_nested_bytes, max_nested_depth,
+    )
+
+    if depth > max_nested_depth() or remaining <= 0:
+        return []
+    found: List[PackagePart] = []
+    for candidate in pkg.nested_candidates():
+        if remaining <= 0:
+            break
+        if candidate.size > max_nested_bytes():
+            warn(
+                "NESTED_PACKAGE_TOO_LARGE",
+                "An embedded package was too large to list in the inventory.",
+                f"{prefix}{candidate.name}: {candidate.size} bytes",
+            )
+            continue
+        try:
+            data = pkg.read_part(candidate.name)
+        except Exception:
+            continue
+        kind = container_kind(data[:8], data)
+        package_bytes = data if kind == "opc" else (
+            _cfb_package_stream(data) if kind == "cfb" else None
+        )
+        if package_bytes is None:
+            continue
+        nested_prefix = f"{prefix}{candidate.name}!"
+        try:
+            with OpcPackage.from_bytes(package_bytes, source=nested_prefix) as nested:
+                for name in sorted(nested.parts):
+                    if remaining <= 0:
+                        warn(
+                            "INVENTORY_PARTS_TRUNCATED",
+                            "Nested package parts were truncated to keep the inventory "
+                            "within budget.",
+                            nested_prefix,
+                        )
+                        break
+                    part = nested.parts[name]
+                    found.append(PackagePart(
+                        name=f"{nested_prefix}{part.name}",
+                        content_type=part.content_type or None,
+                        size=part.size,
+                        sha256=part.sha256,
+                        kind=part.kind.value,
+                        nested_depth=depth,
+                        media_format=_media_format(part.name) if part.is_media else None,
+                    ))
+                    remaining -= 1
+                deeper = _nested_parts(
+                    nested, budgets, warn,
+                    prefix=nested_prefix, depth=depth + 1, remaining=remaining,
+                )
+                found.extend(deeper)
+                remaining -= len(deeper)
+        except Exception as exc:
+            warn(
+                "EMBEDDING_PARSE_FAILED",
+                "An embedded package could not be opened, so its parts are not listed.",
+                f"{nested_prefix}: {exc}",
+            )
+    return found
+
+
+def _cfb_package_stream(data: bytes) -> Optional[bytes]:
+    from .binary import cfb
+
+    try:
+        parsed = cfb.CfbFile(data)
+        return parsed.read_stream("Package") if parsed.has_stream("Package") else None
+    except Exception:
+        return None
+
+
+def _package_side(
+    pkg: OpcPackage,
+    budgets: Budgets,
+    warn,
+    *,
+    deep_explorer_enabled: bool = False,
+    export_paths: Optional[Dict[str, str]] = None,
+) -> PackageSide:
     parts: List[PackagePart] = []
     names = sorted(pkg.parts)
     truncated = False
@@ -428,7 +527,19 @@ def _package_side(pkg: OpcPackage, budgets: Budgets, warn, *, deep_explorer_enab
             media_format=_media_format(part.name) if part.is_media else None,
             zip=part.zip_meta.as_dict(),
             text_excerpt=text_excerpt,
+            # F-P4: the deep explorer already writes every part it copies
+            # under ``<report_dir>/forensic_explorer/<label>/``; this is
+            # the field that tells a reader (and the Swift explorer) where
+            # that copy is, instead of leaving it permanently null.
+            export_path=(export_paths or {}).get(part.name),
         ))
+    parts.extend(_nested_parts(
+        pkg, budgets, warn, remaining=max(0, budgets.max_parts - len(parts))
+        if budgets.max_parts else len(pkg.parts),
+    ))
+    for part in parts:
+        if part.nested_depth and export_paths:
+            part.export_path = export_paths.get(part.name)
     nested = [p.name for p in pkg.nested_candidates()]
     return PackageSide(
         parts=parts,
@@ -650,6 +761,7 @@ def build_inventory(
     marcut_version: Optional[str] = None,
     output_display_path: Optional[str] = None,
     integrity: Optional[Dict[str, Any]] = None,
+    export_index: Optional[Dict[str, Dict[str, str]]] = None,
 ) -> MetadataInventory:
     """Build the inventory for one document.
 
@@ -726,7 +838,11 @@ def build_inventory(
         # instead of re-decompressing and re-parsing it on every single
         # call once it exceeds the 2 MiB default part-cache cap.
         before_findings = _inspect_all(pre_pkg, registry, ctx)
-        package_pre = _package_side(pre_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled)
+        package_pre = _package_side(
+            pre_pkg, budgets, warn,
+            deep_explorer_enabled=deep_explorer_enabled,
+            export_paths=(export_index or {}).get("pre"),
+        )
         fingerprint = _software_fingerprint(pre_pkg)
         _warn_oversized_parts(pre_pkg, warn)
 
@@ -740,7 +856,9 @@ def build_inventory(
                 with post_pkg.pinned_parts(post_pkg.memoizable_parts()):
                     after_findings = _inspect_all(post_pkg, registry, ctx)
                     package_post = _package_side(
-                        post_pkg, budgets, warn, deep_explorer_enabled=deep_explorer_enabled
+                        post_pkg, budgets, warn,
+                        deep_explorer_enabled=deep_explorer_enabled,
+                        export_paths=(export_index or {}).get("post"),
                     )
                     diff = diff_packages(pre_pkg, post_pkg)
                     _warn_oversized_parts(post_pkg, warn)

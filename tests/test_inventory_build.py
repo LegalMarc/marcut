@@ -949,3 +949,75 @@ class TestExplanationsAndEvidence:
         # "nearly all" per F20 -- not literally every one (some probes have
         # neither a locator value nor a count to fall back on).
         assert len(with_evidence) / len(inventory.observations) > 0.8
+
+
+class TestNestedPackagesAndExports:
+    """P4: the two ``PackagePart`` fields that were always null, and why."""
+
+    @pytest.fixture()
+    def embedded(self, tmp_path) -> str:
+        from tests.test_embeddings_probe import build_embeddings_docx
+
+        path = str(tmp_path / "embedded.docx")
+        build_embeddings_docx(path)
+        return path
+
+    def test_nested_parts_are_listed_with_their_depth(self, embedded):
+        inventory = build_inventory(embedded, None, MetadataCleaningSettings(), mode="inspect")
+        nested = [p for p in inventory.package.pre.parts if p.nested_depth]
+        assert nested, [p.name for p in inventory.package.pre.parts]
+        assert all("!" in part.name for part in nested)
+        assert all(part.nested_depth >= 1 for part in nested)
+        assert any(part.name.endswith("!docProps/core.xml") for part in nested)
+
+    def test_nested_observations_carry_a_nested_path(self, embedded):
+        inventory = build_inventory(embedded, None, MetadataCleaningSettings(), mode="inspect")
+        nested = [o for o in inventory.observations if o.locator.nested_path]
+        assert nested
+        assert all("!" in o.locator.nested_path for o in nested)
+
+    def test_the_depth_cap_keeps_the_listing_shallow(self, embedded, monkeypatch):
+        monkeypatch.setenv("MARCUT_NESTED_PACKAGE_MAX_DEPTH", "0")
+        inventory = build_inventory(embedded, None, MetadataCleaningSettings(), mode="inspect")
+        assert not [p for p in inventory.package.pre.parts if p.nested_depth]
+
+    def test_export_path_is_populated_from_the_deep_explorer(self, embedded, tmp_path, monkeypatch):
+        """The field the Swift side found permanently null (P4 item 6a)."""
+        from marcut.pipeline import metadata_report_only
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        report_path = tmp_path / "report.json"
+        metadata_report_only(embedded, str(report_path), generate_html=False)
+        report = json.loads(report_path.read_text())
+        parts = report["inventory"]["package"]["pre"]["parts"]
+        exported = [p for p in parts if p.get("export_path")]
+        assert exported, [p["name"] for p in parts][:10]
+        for part in exported:
+            assert (tmp_path / part["export_path"]).exists(), part["export_path"]
+
+    def test_nested_parts_are_exported_too(self, embedded, tmp_path, monkeypatch):
+        from marcut.pipeline import metadata_report_only
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        report_path = tmp_path / "report.json"
+        metadata_report_only(embedded, str(report_path), generate_html=False)
+        report = json.loads(report_path.read_text())
+        explorer_parts = report["deep_explorer"]["pre"]["parts"]
+        nested = [p for p in explorer_parts if "!" in p["name"]]
+        assert nested, [p["name"] for p in explorer_parts][:10]
+        for part in nested:
+            assert (tmp_path / part["path"]).exists(), part["path"]
+
+    def test_export_path_is_absent_without_the_deep_explorer(self, embedded, tmp_path, monkeypatch):
+        from marcut.pipeline import metadata_report_only
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.delenv("MARCUT_ENABLE_DEEP_EXPLORER", raising=False)
+        monkeypatch.delenv("MARCUT_ENABLE_FORENSIC_EXPORTS", raising=False)
+        report_path = tmp_path / "report.json"
+        metadata_report_only(embedded, str(report_path), generate_html=False)
+        report = json.loads(report_path.read_text())
+        parts = report["inventory"]["package"]["pre"]["parts"]
+        assert not [p for p in parts if p.get("export_path")]

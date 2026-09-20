@@ -336,9 +336,9 @@ def _container_findings(
         findings.extend(_observation_findings(outer_part, "pdf", observations))
     elif kind == "opc":
         findings.extend(_nested_findings(data, nested_path, outer_part, ctx, depth + 1))
-    for finding in findings:
-        if finding.nested_path is None:
-            finding.nested_path = nested_path
+    # A container's *own* findings are not nested -- they are the part
+    # itself. Only what was found inside one carries a nested path, and
+    # ``_rehome`` has already set it.
     return findings
 
 

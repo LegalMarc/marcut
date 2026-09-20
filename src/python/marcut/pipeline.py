@@ -2911,6 +2911,28 @@ def _validate_output_package(
     return integrity, []
 
 
+def _export_index(report: dict) -> Dict[str, Dict[str, str]]:
+    """``{"pre"/"post": {part name -> path relative to the report dir}}``.
+
+    Built from the deep explorer's own result rather than re-derived, so
+    ``PackagePart.export_path`` names a file that was actually written --
+    budgets, skips and all -- instead of a path the explorer may never have
+    reached.
+    """
+    index: Dict[str, Dict[str, str]] = {}
+    explorer = report.get("deep_explorer") or {}
+    for side in ("pre", "post"):
+        parts = (explorer.get(side) or {}).get("parts") or []
+        mapping = {
+            part.get("name"): part.get("path")
+            for part in parts
+            if part.get("name") and part.get("path")
+        }
+        if mapping:
+            index[side] = mapping
+    return index
+
+
 def _attach_inventory(
     report: dict,
     *,
@@ -2961,6 +2983,7 @@ def _attach_inventory(
             output_display_path=output_display_path or output_path,
             integrity=integrity,
             forensic_findings=forensic_findings,
+            export_index=_export_index(report),
         )
         payload = inventory.model_dump(mode="json")
         # Re-validate the serialized form: the report writer only ever sees
@@ -4716,6 +4739,40 @@ def _build_scrub_report(
     max_explorer_part_bytes = _env_int("MARCUT_DEEP_EXPLORER_MAX_PART_BYTES", 512 * 1024)
     max_explorer_text_chars = _env_int("MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS", 20_000)
 
+    def _nested_entries(data: bytes):
+        """``(inner name, bytes)`` for one embedding's nested package.
+
+        Only one level down, and only what the embeddings probe already
+        recognizes as a package: a ZIP with content types, or the
+        ``Package`` stream inside an OLE Compound File.
+        """
+        try:
+            from .docx_pkg.inventory import _cfb_package_stream
+            from .docx_pkg.probes.embeddings import container_kind, max_nested_bytes
+        except Exception:
+            return []
+        if not data or len(data) > max_nested_bytes():
+            return []
+        kind = container_kind(data[:8], data)
+        package = data if kind == "opc" else (
+            _cfb_package_stream(data) if kind == "cfb" else None
+        )
+        if package is None:
+            return []
+        entries = []
+        try:
+            import io
+            import zipfile as _zipfile
+
+            with _zipfile.ZipFile(io.BytesIO(package)) as nested_zip:
+                for info in nested_zip.infolist():
+                    if info.is_dir():
+                        continue
+                    entries.append((info.filename, nested_zip.read(info.filename)))
+        except Exception:
+            return []
+        return entries
+
     def _build_deep_explorer(package_path: Optional[str], label: str) -> Optional[Dict[str, Any]]:
         if not deep_explorer_enabled:
             return None
@@ -4852,6 +4909,47 @@ def _build_scrub_report(
                             "is_text": is_text,
                             "text": text_content if is_text else "",
                         })
+
+                        # P4: a nested package is a document of its own, so
+                        # its parts are exported too, under
+                        # ``<outer>!<inner>`` -- the same naming the
+                        # inventory and the Swift explorer's package tree
+                        # already use for nesting. Counted against the same
+                        # part/byte budgets as everything else.
+                        for nested_name, nested_data in _nested_entries(data):
+                            if max_explorer_parts and copied_count >= max_explorer_parts:
+                                break
+                            nested_size = len(nested_data)
+                            if max_explorer_part_bytes and nested_size > max_explorer_part_bytes:
+                                continue
+                            if (
+                                max_explorer_total_bytes
+                                and copied_bytes + nested_size > max_explorer_total_bytes
+                            ):
+                                break
+                            full_name = f"{name}!{nested_name}"
+                            nested_path = _safe_output_path(explorer_root, full_name)
+                            if not nested_path:
+                                continue
+                            try:
+                                os.makedirs(os.path.dirname(nested_path), exist_ok=True)
+                                with open(nested_path, "wb") as fh:
+                                    fh.write(nested_data)
+                                make_private_file(nested_path)
+                            except Exception:
+                                continue
+                            copied_count += 1
+                            copied_bytes += nested_size
+                            parts.append({
+                                "name": full_name,
+                                "path": os.path.relpath(nested_path, report_dir),
+                                "size": nested_size,
+                                "content_type": "",
+                                "extension": os.path.splitext(nested_name)[1].lower(),
+                                "is_text": False,
+                                "text": "",
+                                "nested_depth": 1,
+                            })
         except Exception:
             return None
 
