@@ -214,7 +214,14 @@ class TestTextExcerpt:
 
 
 class TestPrematureEoi:
-    """An ``FF D9`` inside the scan must not truncate the image."""
+    """The image ends at the first ``EOI``; the rest is a reported trailer.
+
+    A marker-free gap between two ``EOI`` markers is undecidable: a scan cut
+    short by a planted ``FF D9`` and a payload appended after the real one
+    have the same shape. Extending the scan to the last ``EOI`` shipped
+    whatever sat in between, so the first one wins and the remainder is
+    dropped -- which costs no pixels, because a decoder stops there anyway.
+    """
 
     @staticmethod
     def _seg(marker: int, payload: bytes) -> bytes:
@@ -232,27 +239,48 @@ class TestPrematureEoi:
             + trailer
         )
 
-    def test_a_fake_eoi_in_the_scan_does_not_truncate(self):
-        """The bytes after the planted EOI are pixels, and must survive."""
+    def test_a_fake_eoi_ends_the_image_and_the_rest_is_reported(self):
+        """Bytes after the planted EOI are dropped, and never silently."""
         scan = b"\x11\x22" + b"\xff\xd9" + b"\x33\x44\x55\x66"
         original = self._jpeg_with_scan(scan)
         result = jpeg.strip(original)
 
         assert result.unsupported is None
-        assert scan in result.data, "the scan was cut at the planted EOI"
+        assert b"\x33\x44\x55\x66" not in result.data
         assert result.data.endswith(b"\xff\xd9")
-        assert not any("trailing bytes" in entry for entry in result.removed)
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1
+        assert "may have been cut short" in trailer[0]
 
-    def test_a_real_trailer_after_a_fake_eoi_is_named_distinctly(self):
-        scan = b"\x11\x22" + b"\xff\xd9" + b"\x33\x44"
-        original = self._jpeg_with_scan(scan, trailer=b"jane@example.com")
+    def test_a_trailer_hiding_behind_a_fake_eoi_is_dropped(self):
+        """The leak N1 named: a secret after a planted EOI rode through.
+
+        The gap between the two ``EOI`` markers is marker-free, so it is
+        indistinguishable from a cut-short scan -- and exactly that is why
+        it must not be shipped.
+        """
+        original = self._jpeg_with_scan(b"\x11\x22") + b"\x00jane@example.com\xff\xd9"
         result = jpeg.strip(original)
 
-        assert scan in result.data
         assert b"jane@example.com" not in result.data
         trailer = [entry for entry in result.removed if "trailing bytes" in entry]
         assert len(trailer) == 1
-        assert "an earlier EOI sat inside the scan" in trailer[0]
+        assert "may have been cut short" in trailer[0]
+        observed = [o for o in jpeg.inspect(original) if o.kind == "trailer"]
+        assert len(observed) == 1 and observed[0].length == len(b"\x00jane@example.com\xff\xd9")
+
+    def test_an_appended_image_behind_one_junk_byte_is_dropped(self):
+        """An SOI in the gap is a marker: appended content beyond doubt."""
+        appended = (
+            b"\xff\xd8" + self._seg(0xE1, b"Exif\x00\x00SECRETSECOND")
+            + self._seg(0xDA, b"\x01\x01\x00\x00\x3f\x00") + b"\x55" * 10 + b"\xff\xd9"
+        )
+        original = self._jpeg_with_scan(b"\x11\x22\x33", trailer=b"\x00" + appended)
+        result = jpeg.strip(original)
+
+        assert b"SECRETSECOND" not in result.data
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1 and "cut short" not in trailer[0]
 
     def test_an_appended_second_image_is_still_a_trailer(self):
         """A trailing JPEG carries its own metadata; it is not our scan."""

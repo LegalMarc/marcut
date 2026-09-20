@@ -116,46 +116,44 @@ def _next_marker_offset(data: bytes, start: int) -> int:
 _EOI_MARKER = b"\xff\xd9"
 
 
-def _resolve_end_of_image(
-    data: bytes, segments: List[_Segment], end: int
-) -> Tuple[List[_Segment], int, bool]:
-    """Prefer the *last* ``EOI`` when the one we stopped at was premature.
+def _classify_trailer(data: bytes, segments: List[_Segment], end: int) -> bool:
+    """Does a later ``EOI`` follow the one the walk stopped at?
 
     ``FF D9`` cannot legally occur inside entropy-coded data -- an ``FF``
     there is stuffed as ``FF 00`` -- but real encoders emit it anyway, and a
-    hostile file can plant one on purpose. Stopping at the first one and
-    calling everything after it "a trailer" silently discarded the rest of
-    the image: the strip returned a truncated JPEG and reported success.
+    hostile file can plant one on purpose. Which of the two a marker-free
+    gap between two ``EOI`` markers is cannot be decided from the bytes:
+    appended payload and a cut-short scan have exactly the same shape.
 
-    So when more ``EOI`` markers follow, the scan is extended to the last
-    one and only what comes after that is a trailer. The exception is an
-    appended *image*: bytes starting with ``SOI`` are a second JPEG (a
-    thumbnail, a preview) with metadata of its own, and those stay a
-    trailer to be dropped.
+    The image therefore ends at the *first* ``EOI``, which is where every
+    decoder ends it too, and everything after it is a trailer to be dropped.
+    Extending the scan to the last ``EOI`` instead shipped whatever sat in
+    between verbatim -- a secret appended after a planted ``FF D9`` rode
+    straight through the scrub. Dropping it costs no pixels: a decoder stops
+    at the first ``EOI`` whether or not those bytes are still attached.
 
-    Returns ``(segments, end_of_image, recovered)``.
+    The return value only labels the trailer, so a truncation at a premature
+    ``EOI`` is reported rather than silent.
     """
     if end >= len(data) or not segments or not segments[-1].is_scan:
-        return segments, end, False
+        return False
     if data[end:end + 2] == MAGIC:
-        return segments, end, False  # an appended image, not our scan
-    tail = data.rfind(_EOI_MARKER, end)
-    if tail < 0:
-        return segments, end, False
-    last = segments[-1]
-    #: FF + marker + 2-byte length + payload, then the entropy-coded run.
-    scan_start = last.offset + 4 + len(last.payload)
-    segments[-1] = _Segment(last.offset, last.marker, last.payload, data[scan_start:tail])
-    return segments, tail + 2, True
+        return False  # an appended image, plainly a trailer
+    if data.rfind(_EOI_MARKER, end) < 0:
+        return False
+    # A marker inside the gap (an SOI, a segment, another EOI) makes it
+    # appended content beyond doubt; without one it is merely undecidable.
+    return _next_marker_offset(data, end) >= data.rfind(_EOI_MARKER, end)
 
 
 def _walk(data: bytes) -> Tuple[List[_Segment], int, bool]:
-    """``([segments], end_of_image, recovered)``; ``end`` is just past ``EOI``.
+    """``([segments], end_of_image, cut_short)``; ``end`` is just past ``EOI``.
 
     Entropy-coded scans carry the pixels, so they are counted against
     ``MAX_PIXEL_CHUNKS`` rather than against the metadata segment cap.
-    ``recovered`` says the first ``EOI`` was inside the scan and a later one
-    is the real end of the image.
+    ``cut_short`` says another ``EOI`` follows this one with nothing but
+    entropy-shaped bytes in between, so the trailer about to be dropped may
+    have been the rest of the scan.
     """
     if not is_jpeg(data):
         raise BinaryParseError("not a JPEG SOI marker")
@@ -176,7 +174,7 @@ def _walk(data: bytes) -> Tuple[List[_Segment], int, bool]:
         while marker == 0xFF:  # fill bytes
             marker = reader.u8()
         if marker == _EOI:
-            return _resolve_end_of_image(data, segments, reader.pos)
+            return segments, reader.pos, _classify_trailer(data, segments, reader.pos)
         if marker in _STANDALONE or marker == _SOI:
             segments.append(_Segment(offset, marker, b""))
             continue
@@ -233,7 +231,7 @@ def _icc_segments(segments: List[_Segment]) -> List[_Segment]:
 def inspect(data: bytes) -> List[BinaryObservation]:
     """Every removable segment, the JFIF thumbnail, GPS, and any trailer."""
     try:
-        segments, end_of_image, recovered = _walk(data)
+        segments, end_of_image, cut_short = _walk(data)
     except BinaryParseError:
         return []
     found: List[BinaryObservation] = []
@@ -258,7 +256,7 @@ def inspect(data: bytes) -> List[BinaryObservation]:
             kind="trailer",
             offset=end_of_image,
             length=len(data) - end_of_image,
-            label=_trailer_label(recovered),
+            label=_trailer_label(cut_short),
             severity=Severity.MEDIUM,
         ))
     return found
@@ -308,10 +306,13 @@ def _inspect_segment(segment: _Segment) -> List[BinaryObservation]:
     return []
 
 
-def _trailer_label(recovered: bool) -> str:
+def _trailer_label(cut_short: bool) -> str:
     """Name the trailer so the two situations cannot be confused."""
-    if recovered:
-        return "JPEG trailing bytes after the final EOI (an earlier EOI sat inside the scan)"
+    if cut_short:
+        return (
+            "JPEG trailing bytes after EOI "
+            "(a later EOI follows: the image may have been cut short)"
+        )
     return "JPEG trailing bytes after EOI"
 
 
@@ -363,7 +364,7 @@ def _emit(out: bytearray, segment: _Segment, payload: bytes) -> None:
 def strip(data: bytes) -> StripResult:
     """Rebuild the JPEG without its metadata segments. Scan data is copied."""
     try:
-        segments, end_of_image, recovered = _walk(data)
+        segments, end_of_image, cut_short = _walk(data)
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"jpeg: {exc}")
 
@@ -394,7 +395,7 @@ def strip(data: bytes) -> StripResult:
 
     if end_of_image < len(data):
         removed.append(
-            f"{_trailer_label(recovered)} ({len(data) - end_of_image} bytes)"
+            f"{_trailer_label(cut_short)} ({len(data) - end_of_image} bytes)"
         )
 
     return StripResult(
