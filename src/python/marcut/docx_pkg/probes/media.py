@@ -239,6 +239,42 @@ def _placeholder_text():
     return text
 
 
+def _placeholder_for(parent):
+    """The placeholder, wrapped so it is legal where it is being inserted.
+
+    A ``w:t`` is only valid inside a ``w:r``. Dropping a bare one into a
+    ``w:p`` (or into an ``mc:Choice``) produces a document Word rejects, so
+    the run is built here unless the parent already is one -- the same shape
+    ``hardening.py`` uses for ``[REDACTED DATA OBJECT]``.
+    """
+    if parent.tag == qn("w", "r"):
+        return _placeholder_text()
+    run = etree.Element(qn("w", "r"))
+    run.append(_placeholder_text())
+    return run
+
+
+def _replacement_target(element):
+    """The node to swap out: the ``mc:AlternateContent`` ancestor, if any.
+
+    Word wraps one picture in ``mc:AlternateContent`` with a ``mc:Choice``
+    and a ``mc:Fallback`` that draw *the same image* two ways. Replacing
+    each branch turns one picture into two placeholders inside a container
+    whose branches no longer contain any alternative content at all, so the
+    whole ``mc:AlternateContent`` goes instead -- once.
+
+    The search stops at the enclosing paragraph: a picture is never the
+    alternative of something a whole ``w:p`` away, and climbing past it
+    would swallow unrelated content.
+    """
+    node = element
+    while node is not None and node.tag != qn("w", "p"):
+        if node.tag == qn("mc", "AlternateContent"):
+            return node
+        node = node.getparent()
+    return element
+
+
 def _references_quarantined(element, rel_ids: Set[str]) -> bool:
     for node in element.iter():
         attrib = getattr(node, "attrib", None)
@@ -251,16 +287,28 @@ def _references_quarantined(element, rel_ids: Set[str]) -> bool:
 
 
 def _replace_drawings(root, rel_ids: Set[str]) -> int:
-    """Swap every picture container referencing ``rel_ids`` for a text run."""
+    """Swap every picture container referencing ``rel_ids`` for a text run.
+
+    One picture becomes exactly one placeholder run, whether it is a bare
+    ``w:drawing`` or the ``mc:Choice``/``mc:Fallback`` pair Word writes for
+    a shape.
+    """
     replaced = 0
+    seen = set()
     for tag in _DRAWING_TAGS:
         for element in list(root.iter(tag)):
-            parent = element.getparent()
-            if parent is None or not _references_quarantined(element, rel_ids):
+            if not _references_quarantined(element, rel_ids):
                 continue
-            index = parent.index(element)
-            parent.insert(index, _placeholder_text())
-            parent.remove(element)
+            target = _replacement_target(element)
+            if id(target) in seen:
+                continue
+            parent = target.getparent()
+            if parent is None:
+                continue
+            seen.add(id(target))
+            index = parent.index(target)
+            parent.insert(index, _placeholder_for(parent))
+            parent.remove(target)
             replaced += 1
     return replaced
 

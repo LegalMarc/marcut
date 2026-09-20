@@ -16,6 +16,7 @@ from docx import Document
 
 from marcut.docx_pkg import binary
 from marcut.docx_pkg.opc.package import OpcPackage
+from marcut.docx_pkg.xml_utils import _safe_fromstring as _safe_parse
 from marcut.docx_pkg.opc.validate import validate_package
 from marcut.docx_pkg.probes.base import InspectContext, ScrubContext
 from marcut.docx_pkg.probes.base import PartEditor, RemovalPlan
@@ -264,6 +265,73 @@ class TestQuarantine:
     def test_setting_off_keeps_the_unparseable_part(self, media_docx):
         rewrite_docx_zip(media_docx, _scrub_settings())
         assert BROKEN_PART in _entry_names(media_docx)
+
+    def test_every_placeholder_sits_inside_a_run(self, media_docx):
+        """A bare ``w:t`` in a ``w:p`` is not valid WordprocessingML."""
+        rewrite_docx_zip(media_docx, _scrub_settings(replace_unparseable_media=True))
+        header = _safe_parse(_read_zip_entry(media_docx, "word/header1.xml"))
+        placeholders = [
+            node for node in header.iter(_qn(W_NS, "t"))
+            if node.text == binary.PLACEHOLDER_IMAGE_TEXT
+        ]
+        assert placeholders
+        for node in placeholders:
+            parent = node.getparent()
+            assert parent is not None and parent.tag == _qn(W_NS, "r")
+
+
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+
+
+def _alternate_content_body(rel_id: str) -> bytes:
+    """One picture written the way Word writes a shape, plus a plain one.
+
+    ``mc:AlternateContent`` holds a ``mc:Choice`` and a ``mc:Fallback`` that
+    draw *the same image* two ways. Replacing each branch would turn one
+    picture into two placeholders.
+    """
+    return (
+        f'<w:body xmlns:w="{W_NS}" xmlns:r="{R_NS}" xmlns:mc="{_MC_NS}" xmlns:a="{A_NS}" '
+        f'xmlns:v="{V_NS}">'
+        f'<w:p><w:r><mc:AlternateContent>'
+        f'<mc:Choice Requires="wps"><w:drawing><a:blip r:embed="{rel_id}"/></w:drawing></mc:Choice>'
+        f'<mc:Fallback><w:pict><v:shape><v:imagedata r:id="{rel_id}"/></v:shape></w:pict></mc:Fallback>'
+        f'</mc:AlternateContent></w:r></w:p>'
+        f'<w:p><w:drawing><a:blip r:embed="{rel_id}"/></w:drawing></w:p>'
+        f'</w:body>'
+    ).encode()
+
+
+class TestAlternateContentQuarantine:
+    """One picture becomes one placeholder, however Word spelled it."""
+
+    def _replaced(self, rel_id: str = "rIdBroken"):
+        from marcut.docx_pkg.probes.media import _replace_drawings
+
+        root = _safe_parse(_alternate_content_body(rel_id))
+        count = _replace_drawings(root, {rel_id})
+        return root, count
+
+    def test_one_placeholder_run_per_picture(self):
+        root, count = self._replaced()
+        assert count == 2, "two pictures, two placeholders -- not three"
+        texts = [
+            node for node in root.iter(_qn(W_NS, "t"))
+            if node.text == binary.PLACEHOLDER_IMAGE_TEXT
+        ]
+        assert len(texts) == 2
+
+    def test_the_alternate_content_container_is_gone(self):
+        root, _count = self._replaced()
+        assert list(root.iter(f"{{{_MC_NS}}}AlternateContent")) == []
+        assert list(root.iter(_qn(W_NS, "drawing"))) == []
+        assert list(root.iter(_qn(W_NS, "pict"))) == []
+
+    def test_every_placeholder_is_wrapped_in_a_run(self):
+        root, _count = self._replaced()
+        for node in root.iter(_qn(W_NS, "t")):
+            parent = node.getparent()
+            assert parent is not None and parent.tag == _qn(W_NS, "r")
 
 
 class TestOversizedMedia:
