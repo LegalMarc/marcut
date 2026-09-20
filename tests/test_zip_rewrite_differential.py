@@ -73,7 +73,7 @@ POST_P1_SETTINGS = frozenset({
     # the setting pinned here, like the rest of this list.
     "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
     "clean_editor_permissions", "clean_para_ids",
-    "clean_original_filenames", "clean_hidden_paste_provenance",
+    "clean_original_filenames", "clean_hidden_paste_provenance", "clean_alt_chunks",
 })
 
 FIELDS: Tuple[str, ...] = tuple(

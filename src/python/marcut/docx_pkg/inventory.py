@@ -28,6 +28,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..inventory_schema import (
+    ContentLeak,
     SEVERITY_ORDER,
     Action,
     DocumentInfo,
@@ -103,6 +104,7 @@ class Budgets:
         self.max_timeline = _env_int("MARCUT_INVENTORY_MAX_TIMELINE", 2000)
         self.max_parts = _env_int("MARCUT_INVENTORY_MAX_PARTS", 2000)
         self.max_excerpt_chars = _env_int("MARCUT_INVENTORY_MAX_EXCERPT_CHARS", 2000)
+        self.max_leaks = _env_int("MARCUT_INVENTORY_MAX_LEAKS", 500)
         self.max_bytes = _env_int("MARCUT_INVENTORY_MAX_BYTES", 4 * 1024 * 1024)
         # Shared with the legacy report budgets so one knob moves both.
         self.max_string_chars = _env_int("MARCUT_METADATA_REPORT_MAX_STRING_CHARS", 20_000)
@@ -116,6 +118,7 @@ class Budgets:
             "max_timeline": self.max_timeline,
             "max_parts": self.max_parts,
             "max_excerpt_chars": self.max_excerpt_chars,
+            "max_leaks": self.max_leaks,
             "max_bytes": self.max_bytes,
             "max_string_chars": self.max_string_chars,
             "max_list_items": self.max_list_items,
@@ -134,7 +137,9 @@ class _Collector:
         # instead of flooding the timeline with duplicates.
         self._timeline: Dict[Tuple[str, str, str, str], TimelineEvent] = {}
         self._locations: Dict[str, Location] = {}
+        self._leaks: List[ContentLeak] = []
         self.timeline_truncated = False
+        self.leaks_truncated = False
 
     # -- identities -------------------------------------------------------
 
@@ -225,6 +230,36 @@ class _Collector:
         if source and source not in existing.sources:
             existing.sources.append(source)
         return existing.id
+
+    # -- content leakage --------------------------------------------------
+
+    def add_leak(
+        self, kind: str, excerpt: str, *, part: Optional[str], source: str,
+        scanned: bool, action: Action,
+    ) -> None:
+        """Record text that ships in the output, and whether the redaction
+        pipeline ever scanned it (P5). Removed content is not a leak: a
+        chunk the scrub deleted is gone from the output entirely."""
+        if action in (Action.REMOVED, Action.NOT_PRESENT):
+            return
+        if self.budgets.max_leaks and len(self._leaks) >= self.budgets.max_leaks:
+            self.leaks_truncated = True
+            return
+        excerpt = excerpt or ""
+        self._leaks.append(ContentLeak(
+            id=f"leak_{len(self._leaks) + 1:04d}",
+            kind=kind,
+            part=part,
+            excerpt=excerpt[: self.budgets.max_excerpt_chars],
+            chars=len(excerpt),
+            scanned_by_redaction=scanned,
+            action=action,
+            source=source,
+        ))
+
+    @property
+    def content_leakage(self) -> List[ContentLeak]:
+        return list(self._leaks)
 
     # -- results ----------------------------------------------------------
 
@@ -837,6 +872,7 @@ def build_inventory(
         warnings=inventory_warnings,
         max_samples=budgets.max_samples,
         max_string_chars=budgets.max_string_chars,
+        max_excerpt_chars=budgets.max_excerpt_chars,
     )
     action_index: Dict[str, List[ScrubAction]] = {}
     for action in actions or ():
@@ -927,6 +963,13 @@ def build_inventory(
         observations = observations[: budgets.max_observations]
         observations_truncated = True
 
+    if collector.leaks_truncated:
+        warn(
+            "INVENTORY_LEAKS_TRUNCATED",
+            "The content-leakage list was truncated to keep the inventory within budget.",
+            f"limit {budgets.max_leaks} entries",
+        )
+
     if collector.timeline_truncated:
         warn(
             "INVENTORY_TIMELINE_TRUNCATED",
@@ -961,7 +1004,7 @@ def build_inventory(
         locations=collector.locations,
         software_fingerprint=fingerprint,
         sessions=None,
-        content_leakage=[],
+        content_leakage=collector.content_leakage,
         correlation_ids=[],
         package=PackageInventory(pre=package_pre, post=package_post),
         diff=diff,
@@ -1171,6 +1214,11 @@ def _build_observations(
                 ref for value in (before or source).location_values
                 if (ref := collector.add_location(value, spec.id))
             ]
+            for kind, excerpt, scanned in (before or source).leak_values:
+                collector.add_leak(
+                    kind, excerpt, part=source.part, source=spec.id,
+                    scanned=scanned, action=action,
+                )
 
             observations.append(Observation(
                 id=observation_id(len(observations) + 1),

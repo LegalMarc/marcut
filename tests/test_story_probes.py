@@ -710,3 +710,175 @@ class TestProofingMarks:
         assert findings[0].count == 1
         scrub(paste_docx, clean_spell_grammar_state=True)
         assert list(document_root(paste_docx).iter(f"{{{W}}}lastRenderedPageBreak"))
+
+
+# -- altChunks, subdocuments, SmartArt ------------------------------------
+
+REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+
+AFCHUNK = (
+    b"MIME-Version: 1.0\r\nFrom: jane.partner@example.com\r\n"
+    b"Subject: Draft terms\r\n\r\n<html><body>Imported paragraph.</body></html>"
+)
+
+SMARTART = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<dgm:dataModel xmlns:dgm="{DGM_NS}" xmlns:a="{A_NS}">'
+    '<dgm:ptLst><dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>Priya Raman</a:t></a:r>'
+    "</a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>"
+).encode("utf-8")
+
+ALT_CHUNK_BODY = (
+    '<w:altChunk r:id="rIdChunk"/>'
+    '<w:p><w:subDoc r:id="rIdSubDoc"/></w:p>'
+)
+
+
+def _with_alt_chunk_rels(path: str) -> None:
+    root = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
+    for rel_id, rel_type, target, mode in (
+        ("rIdChunk",
+         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk",
+         "afchunk.mht", None),
+        ("rIdSubDoc",
+         "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument",
+         "file:///Volumes/matters/sub.docx", "External"),
+    ):
+        attrs = {"Id": rel_id, "Type": rel_type, "Target": target}
+        if mode:
+            attrs["TargetMode"] = mode
+        etree.SubElement(root, f"{{{REL_NS}}}Relationship", attrs)
+    rels = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+    types = _safe_fromstring(entry(path, "[Content_Types].xml"))
+    etree.SubElement(types, f"{{{CT_NS}}}Override", {
+        "PartName": "/word/afchunk.mht", "ContentType": "message/rfc822",
+    })
+    content_types = etree.tostring(types, encoding="UTF-8", xml_declaration=True)
+
+    with zipfile.ZipFile(path) as zin:
+        entries = {i.filename: zin.read(i.filename) for i in zin.infolist()}
+    entries["word/_rels/document.xml.rels"] = rels
+    entries["[Content_Types].xml"] = content_types
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+
+
+@pytest.fixture()
+def alt_chunk_docx(tmp_path) -> str:
+    path = build_docx(
+        str(tmp_path / "altchunk.docx"),
+        ALT_CHUNK_BODY,
+        extra_entries={
+            "word/afchunk.mht": AFCHUNK,
+            "word/diagrams/data1.xml": SMARTART,
+        },
+    )
+    _with_alt_chunk_rels(path)
+    return path
+
+
+class TestAltChunks:
+    def test_inspect_reports_the_chunk_the_part_and_the_subdocument(self, alt_chunk_docx):
+        from marcut.docx_pkg.probes.story import AltChunksProbe
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        findings, ctx = inspect_with(AltChunksProbe(), alt_chunk_docx, settings)
+        locators = {f.locator_value for f in findings}
+        assert "w:altChunk" in locators and "w:subDoc" in locators
+        assert "word/afchunk.mht" in locators
+        leaks = [leak for f in findings for leak in f.leak_values]
+        assert leaks[0][0] == "alt_chunk"
+        assert "jane.partner@example.com" in leaks[0][1]
+        assert leaks[0][2] is False
+        assert any(w["code"] == "ALTCHUNK_NOT_SCANNED" for w in ctx.warnings)
+
+    def test_setting_off_warns_rather_than_passing_silently(self, alt_chunk_docx):
+        from marcut.docx_pkg.probes.story import AltChunksProbe
+
+        settings = MetadataCleaningSettings()
+        settings.clean_alt_chunks = True
+        _findings, ctx = inspect_with(AltChunksProbe(), alt_chunk_docx, settings)
+        assert not [w for w in ctx.warnings if w["code"] == "ALTCHUNK_NOT_SCANNED"]
+
+    def test_setting_on_removes_element_part_rel_and_override(self, alt_chunk_docx):
+        _actions, warnings = scrub_verbose(alt_chunk_docx, clean_alt_chunks=True)
+        assert not list(document_root(alt_chunk_docx).iter(f"{{{W}}}altChunk"))
+        with zipfile.ZipFile(alt_chunk_docx) as zf:
+            assert "word/afchunk.mht" not in zf.namelist()
+        rels = _safe_fromstring(entry(alt_chunk_docx, "word/_rels/document.xml.rels"))
+        assert not [r for r in rels if r.get("Id") == "rIdChunk"]
+        types = entry(alt_chunk_docx, "[Content_Types].xml").decode()
+        assert "afchunk.mht" not in types
+        assert any(w["code"] == "CONTENT_REMOVED_ALTCHUNK" for w in warnings)
+
+    def test_setting_off_keeps_the_chunk(self, alt_chunk_docx):
+        scrub(alt_chunk_docx, clean_alt_chunks=False)
+        assert list(document_root(alt_chunk_docx).iter(f"{{{W}}}altChunk"))
+        with zipfile.ZipFile(alt_chunk_docx) as zf:
+            assert "word/afchunk.mht" in zf.namelist()
+
+    def test_output_package_stays_valid(self, alt_chunk_docx):
+        scrub(alt_chunk_docx, clean_alt_chunks=True)
+        assert not validate_package(alt_chunk_docx).errors
+
+
+class TestSmartArtText:
+    def test_inspect_reports_unscanned_diagram_text(self, alt_chunk_docx):
+        from marcut.docx_pkg.probes.story import SmartArtTextProbe
+
+        findings, ctx = inspect_with(SmartArtTextProbe(), alt_chunk_docx)
+        assert findings[0].before == ["Priya Raman"]
+        assert findings[0].leak_values == [("smartart_text", "Priya Raman", False)]
+        assert any(w["code"] == "SMARTART_NOT_SCANNED" for w in ctx.warnings)
+
+
+class TestContentLeakageBudget:
+    def test_leaks_are_capped_and_the_truncation_is_announced(
+        self, alt_chunk_docx, monkeypatch
+    ):
+        from marcut.docx_pkg.inventory import build_inventory
+
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_LEAKS", "1")
+        inventory = build_inventory(
+            alt_chunk_docx, None, MetadataCleaningSettings.from_preset("none"),
+            mode="inspect",
+        )
+        assert len(inventory.content_leakage) == 1
+        assert any(
+            w["code"] == "INVENTORY_LEAKS_TRUNCATED" for w in inventory.warnings
+        )
+
+    def test_excerpts_respect_the_excerpt_budget(self, alt_chunk_docx, monkeypatch):
+        from marcut.docx_pkg.inventory import build_inventory
+
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_EXCERPT_CHARS", "10")
+        inventory = build_inventory(
+            alt_chunk_docx, None, MetadataCleaningSettings.from_preset("none"),
+            mode="inspect",
+        )
+        assert inventory.content_leakage
+        assert all(len(leak.excerpt) <= 10 for leak in inventory.content_leakage)
+
+    def test_removed_content_is_not_reported_as_a_leak(self, alt_chunk_docx, tmp_path):
+        """A chunk the scrub deleted is gone from the output; reporting it
+        as content that ships would be false."""
+        from marcut.docx_pkg.inventory import build_inventory
+
+        output = str(tmp_path / "out.docx")
+        import shutil
+
+        shutil.copy(alt_chunk_docx, output)
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_alt_chunks = True
+        actions: list = []
+        rewrite_docx_zip(output, settings, actions=actions)
+        inventory = build_inventory(
+            alt_chunk_docx, output, settings, mode="scrub", actions=actions
+        )
+        assert not [
+            leak for leak in inventory.content_leakage if leak.kind == "alt_chunk"
+        ]

@@ -129,8 +129,20 @@ class TestInspectMode:
         assert inventory.sessions is None
         assert inventory.residuals == []
         assert inventory.integrity is None
-        assert inventory.content_leakage == []
         assert inventory.correlation_ids == []
+
+    def test_content_leakage_is_populated_from_the_story_probes(self, kitchen_sink):
+        """P5: text that ships in the output, with whether the redaction
+        pipeline ever scanned it. The kitchen sink carries hidden text
+        (scanned -- a w:vanish run is still a run the index walks) and
+        deleted text (not scanned: DocumentIndex never walks a w:del)."""
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        by_kind = {leak.kind: leak for leak in inventory.content_leakage}
+        assert "hidden_text" in by_kind and by_kind["hidden_text"].scanned_by_redaction
+        assert "deleted_text" in by_kind
+        assert not by_kind["deleted_text"].scanned_by_redaction
+        assert by_kind["deleted_text"].chars
+        assert all(leak.id.startswith("leak_") for leak in inventory.content_leakage)
 
 
 class TestScrubMode:

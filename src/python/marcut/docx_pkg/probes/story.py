@@ -62,9 +62,18 @@ _HIDDEN_TAGS = ("vanish", "specVanish", "webHidden")
 
 
 def _count_findings(
-    scan: Callable[[Any], List[str]], *, locator: str
+    scan: Callable[[Any], List[str]],
+    *,
+    locator: str,
+    leak_kind: Optional[str] = None,
+    leak_scanned: bool = False,
 ) -> Callable[[Any, InspectContext], List[ProbeFinding]]:
-    """Build an inspect that runs ``scan(root)`` on every story part."""
+    """Build an inspect that runs ``scan(root)`` on every story part.
+
+    ``leak_kind`` routes the same hits into ``content_leakage`` as well as
+    into the observation -- hidden text is both "there is hidden text here"
+    and "this text ships in the output".
+    """
 
     def inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
         findings: List[ProbeFinding] = []
@@ -85,6 +94,10 @@ def _count_findings(
                 locator_value=locator,
                 before=sample,
                 count=len(hits),
+                leak_values=[
+                    (leak_kind, str(hit)[: ctx.max_excerpt_chars], leak_scanned)
+                    for hit in hits[: ctx.max_samples]
+                ] if leak_kind else [],
             ))
         return findings
 
@@ -113,6 +126,11 @@ def _track_changes_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
                 dated_events.append((date, author or None))
         if not total:
             continue
+        deleted = [
+            (node.text or "").strip()
+            for node in root.iter(f"{{{_W}}}delText")
+            if (node.text or "").strip()
+        ]
         unique_authors = sorted(set(authors))
         findings.append(ProbeFinding(
             part=part.name,
@@ -124,6 +142,13 @@ def _track_changes_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             identity_values=[("person", a) for a in unique_authors],
             timeline_values=[
                 ("revision", date, author) for date, author in dated_events[: ctx.max_samples]
+            ],
+            # Deleted text ships in the output whenever the changes are kept,
+            # and ``DocumentIndex`` never walks a ``w:del``, so the redaction
+            # did not scan a word of it.
+            leak_values=[
+                ("deleted_text", text[: ctx.max_excerpt_chars], False)
+                for text in deleted[: ctx.max_samples]
             ],
         ))
     return findings
@@ -261,10 +286,13 @@ def _namespace_inspect(microsoft: bool) -> Callable[[Any, InspectContext], List[
     return inspect
 
 
-#: ``(probe id, setting, surface, glossary, category, severity, locator, scan)``
-_SCAN_PROBES: Tuple[Tuple[str, str, str, str, Category, Severity, str, Callable], ...] = (
+#: ``(probe id, setting, surface, glossary, category, severity, locator, scan)``,
+#: optionally followed by ``(leak kind, scanned_by_redaction)`` for a scan
+#: whose hits are also content that ships in the output.
+_SCAN_PROBES: Tuple[Tuple[Any, ...], ...] = (
     ("story.hidden_text", "clean_hidden_text", "Runs marked hidden", "Hidden Text",
-     Category.CONTENT_LEAKAGE, Severity.HIGH, "w:r/w:rPr/w:vanish", _hidden_text_scan),
+     Category.CONTENT_LEAKAGE, Severity.HIGH, "w:r/w:rPr/w:vanish", _hidden_text_scan,
+     "hidden_text", True),
     ("story.invisible_objects", "clean_invisible_objects", "Shapes hidden by style",
      "Invisible Objects", Category.CONTENT_LEAKAGE, Severity.MEDIUM, "@style", _invisible_objects_scan),
     ("story.alt_text", "clean_alt_text", "Drawing alt text and names", "Alt Text on Images",
@@ -286,6 +314,11 @@ _SCAN_PROBES: Tuple[Tuple[str, str, str, str, Category, Severity, str, Callable]
 )
 
 
+def _scan_row(row: Tuple[Any, ...]) -> Tuple[Any, ...]:
+    """Pad a ``_SCAN_PROBES`` row to its full width (leak kind, scanned)."""
+    return row if len(row) == 10 else row + (None, False)
+
+
 def build_probes() -> List[FunctionProbe]:
     probes = [
         FunctionProbe(
@@ -300,9 +333,12 @@ def build_probes() -> List[FunctionProbe]:
                 parts=("word/document.xml",),
                 scanned_by_redaction=True,
             ),
-            _count_findings(scan, locator=locator),
+            _count_findings(
+                scan, locator=locator, leak_kind=leak_kind, leak_scanned=leak_scanned,
+            ),
         )
-        for probe_id, setting, surface, glossary, category, severity, locator, scan in _SCAN_PROBES
+        for probe_id, setting, surface, glossary, category, severity, locator, scan,
+            leak_kind, leak_scanned in (_scan_row(row) for row in _SCAN_PROBES)
     ]
     probes.append(FunctionProbe(
         ProbeSpec(
@@ -360,6 +396,8 @@ def _p5_probes() -> List[Any]:
         PasteProvenanceProbe(),
         ProofErrorsProbe(),
         RenderedPageBreaksProbe(),
+        AltChunksProbe(),
+        SmartArtTextProbe(),
     ]
 
 
@@ -778,6 +816,10 @@ def _field_caches_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             samples=ctx.sample(summaries),
             severity=Severity.MEDIUM,
             category=Category.TIMESTAMPS,
+            leak_values=[
+                ("field_cache", i.cached_text.strip()[: ctx.max_excerpt_chars], True)
+                for i in instances[: ctx.max_samples]
+            ],
         ))
     return findings
 
@@ -1595,3 +1637,255 @@ class RenderedPageBreaksProbe:
         return _count_findings(
             _rendered_breaks_scan, locator="w:lastRenderedPageBreak"
         )(pkg, ctx)
+
+
+# -- altChunks, subdocuments and SmartArt --------------------------------
+
+_ALT_CHUNK = f"{{{_W}}}altChunk"
+_SUB_DOC = f"{{{_W}}}subDoc"
+_R_ID = f"{{{_R_NS}}}id"
+_DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+_DGM_PT = f"{{{_DGM}}}pt"
+_A_T = f"{{{_A}}}t"
+
+#: The relationship type of an embedded chunk of foreign content, matched
+#: on the URI's last segment like every other relationship predicate.
+ALT_CHUNK_REL_NAME = "afchunk"
+SUB_DOC_REL_NAME = "subdocument"
+
+
+def _alt_chunk_targets(zin, items) -> Dict[str, str]:
+    """``{part name -> owning story part}`` for every altChunk part.
+
+    Resolved from the ``.rels`` parts alone, which is what the plan phase
+    is allowed to read.
+    """
+    from ..opc.names import resolve_target
+    from ..opc.reltypes import relationship_name
+
+    targets: Dict[str, str] = {}
+    for item in items:
+        name = item.filename
+        if not name.endswith(".rels"):
+            continue
+        try:
+            root = _safe_fromstring(zin.read(name))
+        except Exception:
+            continue
+        for rel in list(root):
+            if relationship_name(rel.get("Type") or "") != ALT_CHUNK_REL_NAME:
+                continue
+            if (rel.get("TargetMode") or "") == "External":
+                continue
+            resolved = resolve_target(name, rel.get("Target") or "")
+            if resolved:
+                targets[resolved] = name
+    return targets
+
+
+def _alt_chunks_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    chunk_parts = [
+        part for part in sorted(pkg.parts.values(), key=lambda p: p.name)
+        if "afchunk" in part.name.lower()
+    ]
+    for part, root in story_roots(pkg):
+        references = [
+            element.get(_R_ID) or "(no r:id)" for element in root.iter(_ALT_CHUNK)
+        ]
+        sub_docs = [
+            element.get(_R_ID) or "(no r:id)" for element in root.iter(_SUB_DOC)
+        ]
+        if not references and not sub_docs:
+            continue
+        if sub_docs:
+            findings.append(ProbeFinding(
+                part=part.name,
+                locator_kind=LocatorKind.XPATH,
+                locator_value="w:subDoc",
+                before=sub_docs,
+                count=len(sub_docs),
+                severity=Severity.MEDIUM,
+                category=Category.LOCATIONS_PATHS,
+                explanation=(
+                    "This document includes a subdocument by reference: the text "
+                    "lives in another file, at an address this document carries."
+                ),
+            ))
+        if references:
+            findings.append(ProbeFinding(
+                part=part.name,
+                locator_kind=LocatorKind.XPATH,
+                locator_value="w:altChunk",
+                before=references,
+                count=len(references),
+                severity=Severity.HIGH,
+                category=Category.CONTENT_LEAKAGE,
+            ))
+    for part in chunk_parts:
+        excerpt = ""
+        try:
+            excerpt = pkg.read_head(part.name, ctx.max_excerpt_chars * 2).decode(
+                "utf-8", "replace"
+            )[: ctx.max_excerpt_chars]
+        except Exception:
+            excerpt = ""
+        if not ctx.settings.clean_alt_chunks:
+            ctx.warn(
+                "ALTCHUNK_NOT_SCANNED",
+                "Imported content travels with this document and was never scanned "
+                "for the identifiers the redaction removes.",
+                f"{part.name}: {part.size} bytes",
+            )
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.ZIP_ENTRY,
+            locator_value=part.name,
+            before=f"{part.size} bytes of imported content ({part.content_type or 'unknown type'})",
+            count=1,
+            severity=Severity.HIGH,
+            category=Category.CONTENT_LEAKAGE,
+            leak_values=[("alt_chunk", excerpt, False)] if excerpt else [],
+            evidence=[part.content_type] if part.content_type else [],
+        ))
+    return findings
+
+
+class AltChunksProbe:
+    """``w:altChunk`` -- a whole foreign document carried inside this one.
+
+    An altChunk is an HTML, MHT or RTF file embedded as a part and spliced
+    into the body when Word opens the document. Marcut's redaction never
+    sees it: the pipeline walks WordprocessingML runs, and an ``afchunk.mht``
+    is none. So it ships with every name, address and header its source had.
+
+    With ``clean_alt_chunks`` on the element, the part, its relationship
+    and its content-type ``Override`` all go, and the removal is announced
+    -- this deletes visible content, which no other metadata setting does.
+    With it off the content is reported as a leak that the redaction did
+    not cover, rather than passing silently.
+    """
+
+    id = "story.alt_chunks"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Imported content parts (w:altChunk / afchunk.mht) and subdocuments",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.HIGH,
+        settings=("clean_alt_chunks",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Imported Content (altChunk)",
+        parts=("word/document.xml", "word/afchunk*.mht"),
+        scanned_by_redaction=False,
+        explanation=(
+            "An imported HTML/MHT/RTF chunk is spliced into the document when Word "
+            "opens it, and the redaction pipeline never scanned a word of it."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _alt_chunks_inspect(pkg, ctx)
+
+    def plan(self, zin, items, settings) -> RemovalPlan:
+        plan = RemovalPlan()
+        if not settings.clean_alt_chunks:
+            return plan
+        targets = _alt_chunk_targets(zin, items)
+        present = {item.filename for item in items}
+        plan.removed_parts.update(name for name in targets if name in present)
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_alt_chunks or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in list(root.iter(_ALT_CHUNK)):
+            removed += 1 if _remove(element) else 0
+        if not removed:
+            return False
+        editor.data = _serialize(root)
+        ctx.warnings.append({
+            "code": "CONTENT_REMOVED_ALTCHUNK",
+            "message": (
+                "Imported content was removed from the document along with its "
+                "unscanned text."
+            ),
+            "details": f"{editor.name}: {removed} w:altChunk reference(s)",
+        })
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} imported content chunk(s)",
+            locator_value="w:altChunk",
+        )
+        return True
+
+
+class SmartArtTextProbe:
+    """Text inside a SmartArt diagram, which the redaction does not scan.
+
+    ``word/diagrams/data*.xml`` holds the diagram's own model: each
+    ``dgm:pt`` carries ``a:t`` runs that render as visible text in the
+    document. ``DocumentIndex`` walks WordprocessingML story parts, so
+    none of it is indexed and none of it is redacted -- a name typed into
+    an org chart survives the run intact. Reported here; the redaction
+    coverage itself is phase P9.
+    """
+
+    id = "story.smartart_text"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Text inside SmartArt diagrams",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.HIGH,
+        settings=(),
+        scope=Scope.REPORT_ONLY,
+        parts=("word/diagrams/data1.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "SmartArt text lives in the diagram's own data part, which the "
+            "redaction pipeline does not scan, so names in an org chart survive."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        findings: List[ProbeFinding] = []
+        for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+            lowered = part.name.lower()
+            if not (lowered.startswith("word/diagrams/") and "data" in lowered):
+                continue
+            root = pkg.xml_of(part.name)
+            if root is None:
+                continue
+            texts: List[str] = []
+            for point in root.iter(_DGM_PT):
+                text = "".join(node.text or "" for node in point.iter(_A_T)).strip()
+                if text:
+                    texts.append(text)
+            if not texts:
+                continue
+            ctx.warn(
+                "SMARTART_NOT_SCANNED",
+                "A SmartArt diagram carries text the redaction pipeline does not scan.",
+                f"{part.name}: {len(texts)} text item(s)",
+            )
+            findings.append(ProbeFinding(
+                part=part.name,
+                locator_kind=LocatorKind.XPATH,
+                locator_value="dgm:pt//a:t",
+                before=ctx.sample(texts),
+                count=len(texts),
+                samples=ctx.sample(texts),
+                leak_values=[
+                    ("smartart_text", text[: ctx.max_excerpt_chars], False)
+                    for text in texts[: ctx.max_samples]
+                ],
+            ))
+        return findings

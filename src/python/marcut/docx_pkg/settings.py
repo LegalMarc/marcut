@@ -160,6 +160,7 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-para-ids", "clean_para_ids"),
     ("--no-clean-original-filenames", "clean_original_filenames"),
     ("--no-clean-hidden-paste-provenance", "clean_hidden_paste_provenance"),
+    ("--no-clean-alt-chunks", "clean_alt_chunks"),
 ]
 
 
@@ -447,6 +448,12 @@ class MetadataCleaningSettings:
     #: kept), a content control's alias/tag/id when it is not data-bound,
     #: and a web video's embedded ``<iframe>`` HTML.
     clean_hidden_paste_provenance: bool = True
+    #: Remove ``w:altChunk`` imported content -- the element, the
+    #: ``afchunk`` part, its relationship and its content-type override.
+    #: Off in ``balanced``: this deletes text the reader can see, which no
+    #: other metadata setting does. Off, the content is reported as a leak
+    #: the redaction never scanned.
+    clean_alt_chunks: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
@@ -483,6 +490,7 @@ class MetadataCleaningSettings:
             settings.clean_orphaned_parts = False
             settings.clean_alternate_content = False
             settings.clean_field_caches = False
+            settings.clean_alt_chunks = False
             settings.clean_review_comments_visible = False
             settings.clean_review_comments_hidden = True
             settings.clean_track_changes = False
