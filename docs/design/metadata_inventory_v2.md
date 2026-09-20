@@ -905,6 +905,125 @@ streams the document controls.
   characterization goldens. A verification pass must leave both alone: what it
   produces is a store record and nothing else.
 
+## S4 review closure (2026-09-19)
+
+Every finding from the S4 code review fixed, each in its own commit with its own
+test:
+
+- **F1 -- the package tree's expansion was write-only.** The section rendered a
+  bare `OutlineGroup`, which keeps expansion privately, so `reveal(part:)`
+  filled `expandedPackageNodeIDs` and the tree never opened: a reveal from an
+  observation or an Overview card selected a part inside a collapsed folder.
+  Rows are `DisclosureGroup`s bound to that same set through
+  `packageExpansionBinding(forNodeID:)`, and the list sits in a
+  `ScrollViewReader` keyed on `selectedPartName`. The recursion lives in a named
+  `PackageNodeRow` struct (a recursive `@ViewBuilder` method cannot infer an
+  opaque return type in terms of itself).
+- **F2 -- re-inspect succeeded silently.** Its Verification record was reachable
+  only by returning to the document row and pressing Explore again. The launcher
+  closure opens (or re-fronts) the explorer for `(item, .postScrubInspect)` on
+  success, through a new injectable `presentInventoryWindow` seam so the
+  decision is testable without an `NSApplication`.
+- **F3 -- re-inspect ignored the app's busy state.** Every Python call goes
+  through one FIFO worker thread, so a re-inspection queued behind a batch sat
+  there until the 120 s bridge watchdog reported a failure that was really a
+  queue. The shared half of `ContentView`'s Extract Metadata predicate moved onto
+  `DocumentRedactionViewModel.isBusyForPythonWork`; `ContentView` reads it and
+  keeps its view-local `isPreparing`/`isStopping`/`currentProcessingTask` on top,
+  and the explorer reaches it through `ExplorerActions.isAppBusy`. Re-checked at
+  the click, since a batch can start between the menu opening and the click.
+- **F4 / F6 -- both reads asked for exactly the cap.** `loadExportedBytes` read
+  `upToCount: maximumImageBytes`, so the decider's oversize guard could never
+  fire and a 40 MB PNG came back as 25 MB of truncated PNG reported as
+  "could not be decoded as an image"; `loadExportedText` called a file of exactly
+  2 MB truncated with nothing left behind. Both read `cap + 1`.
+  `loadExportedBytes` returns `BytesLoadResult` (`.bytes`/`.oversize`/
+  `.unavailable`) and the inspector renders oversize as its own state.
+- **F5 -- `!` was treated as a nesting separator on sight.** It is a legal
+  character in a ZIP entry name, so `word/media/image!1.png` became a folder
+  `image` holding a part `1.png`. It is a boundary only when the text to its left
+  is itself a part of the package, or the part is already flagged
+  `nested_depth > 0`.
+- **F7 -- image properties showed key names, not values.** A nested `{Exif}` /
+  `{GPS}` dictionary was flattened to its keys, so the camera, the capture date
+  and the coordinates never reached the screen. One level of values is flattened
+  instead (`Exif.Make`, `GPS.Latitude`), sorted by displayed label; deeper
+  dictionaries are summarized rather than recursed so the table stays bounded.
+- **F8 -- a repeated re-inspection orphaned its predecessor.** The previous run's
+  temporary report JSON and HTML were left in the temp directory with nothing
+  pointing at them. `ReportBurner.removeSupersededReport` is a plain delete, not
+  the secure erase: a burn is the user saying destroy this, this is housekeeping
+  of a file the app wrote seconds ago and replaced.
+- **F9 / F10 -- whitespace debris and a doc comment that lied.** Double blank
+  lines from the S4 commit, a statement split across a line break in
+  `ProcessRunnerCompletionTaskTests`, and `sizeSummary(forPart:)` promising
+  grouped digits while printing raw ones. Grouping uses a fixed comma, not a
+  locale-aware formatter: every other value the inspector shows is byte-exact and
+  locale-independent.
+- Plus a dedicated test that an `export_path` symlink inside the report
+  directory pointing outside it is refused -- an escape needs no `..`.
+
+## Swift explorer (S5)
+
+The Editing Sessions section, replacing the last placeholder.
+
+| File | Owns |
+|---|---|
+| `Analysis/SessionMapModel.swift` | The pure reducer: `paragraph_sessions_rle` -> runs, `paragraph_parts` -> tick boundaries, the 12-hue cycling palette, the largest-session share, the narrow-run merge, and `SessionMetric` (what the bar chart plots) |
+| `Components/SessionStripView.swift` | The `Canvas` strip: one column per paragraph, hover -> paragraph -> popover, click to pin, hatched grey for unattributed text, part ticks |
+| `Sections/SessionsSectionView.swift` | The summary (count, root rsid, largest share, sessions with tracked changes, ordering caveat, truncation/unlisted notices), the strip, the Swift Charts `BarMark` legend with its metric toggle, and the ten-column session `Table` |
+
+What the section is careful about, throughout: an rsid identifies **a save, not a
+person**. Two people editing the same copy share sessions, one person's two
+sittings do not, and text pasted from another document keeps that document's
+ids. `settings_rsids_order_heuristic` means the numbering comes from the order
+`settings.xml` happens to list the rsids in, which Word does not promise is
+chronological -- so the section labels the ordering and states the caveat rather
+than letting session 1 read as "first".
+
+The session map describes the **input document**: rsids are written by the
+producing application and Marcut's scrub does not rewrite them, so the map is
+built once and shown in both snapshots, labelled "(input document)".
+
+## Deviations from the plan (S5)
+
+- **The contract has no `samples[]`.** `inventory_schema.SessionMap` carries
+  `ordering`, `rsid_root`, `sessions[]`, `paragraph_sessions_rle`,
+  `paragraph_parts`, `unlisted_rsids` and `truncated` -- and no per-paragraph
+  excerpts. The plan's paragraph popover calls for one. The Swift mirror declares
+  `InventorySessionSample` and decodes `samples` with the same
+  `decodeIfPresent ?? []` every other list uses, so the popover lights up the day
+  P7 emits it; until then it says "no sample" and explains why. **P7 should add
+  `samples: List[SessionSample]` (`paragraph_index`, `session_index`, `excerpt`)
+  to `SessionMap`**, budgeted like every other sample list.
+- **Hover state lives in `SessionStripView`, not on the view model.** The plan
+  names `vm.hoveredParagraphIndex`. `onContinuousHover` fires on every mouse
+  move, and hover state on the section would re-evaluate the bar chart and the
+  session table on every pixel of movement -- the S3 F8 finding, one section
+  later. Only the *pinned* paragraph (a deliberate click, which must survive a
+  re-render) and the selected session reach the view model.
+- **Ten table columns for twelve contract fields.** SwiftUI's `Table` tops out at
+  ten. `is_root`/`listed_in_settings` are badges on the rsid they describe and
+  `rpr_change_count` is a secondary value in the Runs column, so nothing is
+  dropped; the paragraph popover and the summary carry the same facts again.
+  The table is its own `SessionTable` view because ten columns in the section's
+  own body do not type-check in reasonable time.
+- **The narrow-run merge is a drawing concern, not a data one.** `Model.runs` is
+  always the full RLE; `drawableRuns(width:)` merges only for painting, so a
+  hover still resolves to the true session for that paragraph even where the
+  strip drew a merged block.
+- **`largest-session share` is measured in characters.** A session that touched
+  one character in each of forty paragraphs did not write the document. Falls
+  back to paragraph coverage only when every `char_count` is zero, and the label
+  says which basis it used.
+- **`PlaceholderSectionView` is deleted.** Every sidebar destination now renders
+  a real view. `ExplorerSection.isImplemented`/`plannedPhase` survive (returning
+  `true`/`nil` for every case) as the hook a future section would use to say it
+  has no view yet.
+- **Sessions do not follow the Before/After picker.** There is no After side to
+  measure: the scrub does not rewrite rsids. The search box does filter the
+  table (by rsid and author) the way it filters every other insight section.
+
 ## S3 review closure (2026-09-19)
 
 Every finding from the S3 code review fixed, each with its own test:
