@@ -4702,6 +4702,240 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    // MARK: - Metadata Explorer: recommended settings
+
+    /// The rule in full: only `preserved`/`report_only` at medium or above, only
+    /// settings this build mirrors, and only ever turning things on.
+    func testRecommendedDeriverEnablesOnlyQualifyingObservations() throws {
+        let observations = try [
+            // Qualifies.
+            makeObservation(id: "a", severity: .critical, action: .preserved, setting: "clean_people_identities"),
+            makeObservation(id: "b", severity: .medium, action: .reportOnly, setting: "clean_editor_state"),
+            // Too mild.
+            makeObservation(id: "c", severity: .low, action: .preserved, setting: "clean_chart_caches"),
+            makeObservation(id: "d", severity: .info, action: .reportOnly, setting: "clean_font_fingerprint"),
+            // Already dealt with, or nothing a setting can change.
+            makeObservation(id: "e", severity: .critical, action: .removed, setting: "clean_alt_chunks"),
+            makeObservation(id: "f", severity: .critical, action: .anonymized, setting: "clean_style_fingerprint"),
+            makeObservation(id: "g", severity: .critical, action: .unsupported, setting: "clean_field_caches"),
+            makeObservation(id: "h", severity: .critical, action: .failed, setting: "clean_numbering_ids"),
+            makeObservation(id: "i", severity: .high, action: .notPresent, setting: "clean_theme_identity"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(derivation.enabledKeys, ["clean_editor_state"], "people identities is already on at Balanced")
+        XCTAssertTrue(derivation.settings.cleanEditorState)
+        XCTAssertFalse(derivation.settings.cleanChartCaches, "a low-severity finding must not flip a setting")
+        XCTAssertFalse(derivation.settings.cleanFontFingerprint)
+        XCTAssertFalse(derivation.settings.cleanFieldCaches, "unsupported is a parser outcome, not a setting")
+        XCTAssertTrue(derivation.unmapped.isEmpty)
+    }
+
+    /// It never turns a setting off, whatever the report says. Starting from
+    /// Maximum, nothing may come back off.
+    func testRecommendedDeriverNeverDisablesASetting() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .critical, action: .preserved, setting: "clean_author"),
+            makeObservation(id: "b", severity: .high, action: .reportOnly, setting: "clean_chart_caches"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .maximumPrivacy)
+
+        XCTAssertEqual(derivation.settings, .maximumPrivacy, "nothing to add, and nothing removed")
+        XCTAssertTrue(derivation.enabledKeys.isEmpty)
+    }
+
+    /// R4: the sensitivity label is reported but held back, and only the explicit
+    /// opt-in turns it on.
+    func testRecommendedDeriverHoldsBackSensitivityLabelsUntilOptIn() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_sensitivity_labels"),
+        ]
+
+        let held = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+        XCTAssertFalse(held.settings.cleanSensitivityLabels)
+        XCTAssertTrue(held.enabledKeys.isEmpty)
+        XCTAssertEqual(held.optInOnlyKeys, ["clean_sensitivity_labels"])
+
+        let optedIn = RecommendedSettingsDeriver.derive(
+            from: observations, base: .balanced, includingSensitivityLabels: true
+        )
+        XCTAssertTrue(optedIn.settings.cleanSensitivityLabels)
+        XCTAssertEqual(optedIn.enabledKeys, ["clean_sensitivity_labels"])
+        XCTAssertTrue(optedIn.optInOnlyKeys.isEmpty)
+    }
+
+    /// A setting from a newer engine than this app mirrors is reported, not dropped.
+    func testRecommendedDeriverReportsUnmappedSettings() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_future_probe"),
+            makeObservation(id: "b", severity: .high, action: .preserved, setting: nil),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(derivation.unmapped.map(\.id), ["a"], "an observation with no setting is not 'unmapped'")
+        XCTAssertTrue(derivation.enabledKeys.isEmpty)
+    }
+
+    /// The confirmation model: the sheet re-derives from the same observations as
+    /// its checkboxes change, and only `confirmRecommendedScrub()` runs anything.
+    func testRecommendedScrubConfirmationModel() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_editor_state"),
+            makeObservation(id: "b", severity: .high, action: .preserved, setting: "clean_sensitivity_labels"),
+        ]
+        var proposal = MetadataExplorerViewModel.RecommendedScrubProposal(
+            observations: observations, base: .balanced
+        )
+
+        XCTAssertEqual(proposal.derivation.enabledKeys, ["clean_editor_state"])
+        XCTAssertFalse(proposal.derivation.settings.cleanSensitivityLabels)
+        XCTAssertTrue(proposal.derivationMentionsSensitivityLabels)
+        XCTAssertFalse(proposal.saveAsMySettings, "persisting is opt-in")
+
+        proposal.includeSensitivityLabels = true
+        XCTAssertTrue(proposal.derivation.settings.cleanSensitivityLabels)
+        XCTAssertEqual(
+            Set(proposal.derivation.enabledKeys), ["clean_editor_state", "clean_sensitivity_labels"]
+        )
+    }
+
+    /// The menu item is gated on the same busy predicate the re-inspect action is
+    /// (F3), and on there being a document to scrub at all.
+    func testRecommendedScrubIsGatedOnTheBusyPredicate() {
+        var actions = ExplorerActions()
+        actions.scrubWithRecommendedSettings = { _, _ in }
+        actions.isAppBusy = { true }
+        let busy = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+        XCTAssertFalse(busy.canScrubWithRecommendedSettings)
+        busy.requestRecommendedScrub()
+        XCTAssertNil(busy.recommendedScrub, "a busy app must not open the sheet")
+
+        var idleActions = actions
+        idleActions.isAppBusy = { false }
+        let idle = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: idleActions
+        )
+        XCTAssertTrue(idle.canScrubWithRecommendedSettings)
+
+        var unavailable = idleActions
+        unavailable.scrubWithRecommendedSettings = nil
+        let noDocument = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: unavailable
+        )
+        XCTAssertFalse(noDocument.canScrubWithRecommendedSettings)
+    }
+
+    /// Confirming hands the resolved settings and the persist flag outward exactly
+    /// once, and closes the sheet.
+    func testConfirmRecommendedScrubPassesTheResolvedSettingsOnce() throws {
+        var received: [(MetadataCleaningSettings, Bool)] = []
+        var actions = ExplorerActions()
+        actions.isAppBusy = { false }
+        actions.scrubWithRecommendedSettings = { settings, persist in received.append((settings, persist)) }
+        let viewModel = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_editor_state"),
+        ]
+        viewModel.recommendedScrub = .init(
+            observations: observations,
+            base: .balanced,
+            includeSensitivityLabels: false,
+            saveAsMySettings: true
+        )
+
+        viewModel.confirmRecommendedScrub()
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertTrue(try XCTUnwrap(received.first?.0.cleanEditorState))
+        XCTAssertTrue(try XCTUnwrap(received.first?.1))
+        XCTAssertNil(viewModel.recommendedScrub, "the sheet closes on confirm")
+
+        viewModel.confirmRecommendedScrub()
+        XCTAssertEqual(received.count, 1, "a second confirm with no proposal runs nothing")
+    }
+
+    /// The non-persisting run: `startMetadataScrub(for:overridingSettings:)` must put
+    /// the recommended settings on the bridge call's environment and leave the saved
+    /// settings alone. The fake runner records `MARCUT_METADATA_SETTINGS_JSON` as it
+    /// was at the moment of the call, which is the only place that can be checked --
+    /// the view model clears nothing afterwards, so reading `getenv` at the end would
+    /// not distinguish "sent" from "left over".
+    @MainActor
+    func testStartMetadataScrubAppliesOverridingSettingsWithoutPersisting() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        // Same folder as the original: no save panel, no Downloads permission prompt.
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+        let saved = MetadataCleaningSettings.balanced
+        saved.save(defaults: defaults)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        // `isPythonInitializing` is seeded from `AppDelegate.pythonRunner`, which is
+        // nil under `swift test`; without this the busy gate refuses the run.
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        var recommended = saved
+        recommended.cleanEditorState = true
+        recommended.cleanChartCaches = true
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: recommended)
+        XCTAssertTrue(ran)
+
+        let call = try XCTUnwrap(runner.recorder.events.first { $0.method == "scrubMetadataOnlyAsync" })
+        let json = try XCTUnwrap(call.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        let sent = try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(sent, recommended, "the run must carry the recommended settings, not the saved ones")
+        XCTAssertTrue(sent.cleanEditorState)
+
+        XCTAssertEqual(
+            MetadataCleaningSettings.load(defaults: defaults), saved,
+            "a recommended run must not rewrite the user's saved settings"
+        )
+    }
+
+    /// The explorer's action persists only when the checkbox asked it to, and
+    /// persists before the run rather than after it.
+    @MainActor
+    func testRecommendedScrubActionPersistsOnlyWhenAsked() {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        MetadataCleaningSettings.balanced.save(defaults: defaults)
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+
+        var recommended = MetadataCleaningSettings.balanced
+        recommended.cleanEditorState = true
+
+        let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
+        XCTAssertEqual(actions.currentMetadataSettings(), .balanced)
+
+        // The runner is unavailable in this test, so the scrub itself is a no-op;
+        // the persistence decision is made before it and is what this pins.
+        actions.scrubWithRecommendedSettings?(recommended, false)
+        XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), .balanced)
+
+        actions.scrubWithRecommendedSettings?(recommended, true)
+        XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), recommended)
+    }
+
     // MARK: - Metadata settings: Python parity fixture
 
     /// The Python contract, dumped by `scripts/dump_metadata_settings_keys.py
@@ -4719,7 +4953,8 @@ final class MarcutAppTests: XCTestCase {
             ),
             "the Python settings fixture is missing; run scripts/dump_metadata_settings_keys.py --write"
         )
-        return try JSONDecoder().decode(PythonSettingsFixture.self, from: try Data(contentsOf: url))
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(PythonSettingsFixture.self, from: data)
     }
 
     /// The registry must be the Python contract, name for name and preset value for

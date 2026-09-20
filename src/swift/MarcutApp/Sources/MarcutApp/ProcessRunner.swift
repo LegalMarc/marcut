@@ -354,8 +354,18 @@ final class ProcessRunner {
 
     // MARK: - Metadata scrub
 
-    /// Process a single document for metadata-only scrubbing
-    func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
+    /// Process a single document for metadata-only scrubbing.
+    ///
+    /// `overridingSettings` runs this one scrub with settings that are not the
+    /// user's saved ones and are not written back to them -- the Metadata
+    /// Explorer's "Scrub with Recommended Settings" (S6). It travels the same
+    /// `MARCUT_METADATA_SETTINGS_JSON`/`MARCUT_METADATA_ARGS` path as any other
+    /// settings value; only where it came from differs.
+    func scrubDocumentMetadataOnly(
+        _ item: DocumentItem,
+        destination: URL,
+        overridingSettings: MetadataCleaningSettings? = nil
+    ) async {
         defer {
             item.releaseSecurityScope()
         }
@@ -401,8 +411,11 @@ final class ProcessRunner {
         }
 
         // Load metadata settings and set environment variable
-        let metadataSettings = MetadataCleaningSettings.load(defaults: defaults)
-        applyMetadataSettingsEnvironment(metadataSettings, context: "metadata scrub")
+        let metadataSettings = overridingSettings ?? MetadataCleaningSettings.load(defaults: defaults)
+        applyMetadataSettingsEnvironment(
+            metadataSettings,
+            context: overridingSettings == nil ? "metadata scrub" : "metadata scrub (recommended settings)"
+        )
 
         // Metadata-scrub-only is the other entry point that wants the v2 inventory and its
         // deep-explorer part exports, plus the skip-rules-and-LLM flag (F1) -- N1: all three
