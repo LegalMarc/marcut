@@ -607,10 +607,22 @@ def _element_path(element) -> str:
 #: Elements whose text is the document's *visible content*. A metadata
 #: scrub deliberately never edits these -- removing the author's name from
 #: a sentence is the redaction pipeline's job, not the scrub's -- so a
-#: token found here is content, not a metadata residual. Attributes on the
+#: name found here is content, not a metadata residual. Attributes on the
 #: same elements are still scanned: ``w:author`` on a ``w:ins`` wrapping a
 #: run is metadata even though the run's text is not.
-_VISIBLE_TEXT_TAGS = frozenset({"t", "delText", "instrText", "delInstrText"})
+#:
+#: F2: ``w:instrText``/``w:delInstrText`` are deliberately *not* here. A
+#: field code is an instruction, not visible content -- an ``INCLUDETEXT``
+#: pointing at a UNC share or a ``FILENAME`` path is exactly the kind of
+#: metadata the scrub claims to remove, and the user never sees it.
+_VISIBLE_TEXT_TAGS = frozenset({"t", "delText"})
+
+#: The token classes the exclusion above covers. A person, an organization
+#: or an account name in a sentence is content the scrub must not touch; a
+#: path, a URL, an email address or a guid sitting in body text is a
+#: machine-written value, and a field cache that still names the author's
+#: home directory is a leak whichever element holds it (F2).
+_CONTENT_TOKEN_CLASSES = frozenset({"person", "org", "username"})
 
 
 def _scan_xml(root, tokens: TokenSet, state: _ScanState, *, part: str,
@@ -618,12 +630,14 @@ def _scan_xml(root, tokens: TokenSet, state: _ScanState, *, part: str,
     for element in root.iter():
         if not isinstance(element.tag, str):
             continue
-        skip_text = (
+        content_text = (
             not visible_text
             and element.tag.rpartition("}")[2] in _VISIBLE_TEXT_TAGS
         )
-        for text in ((element.tail,) if skip_text else (element.text, element.tail)):
+        for is_body, text in ((content_text, element.text), (False, element.tail)):
             for token, _offset in tokens.find(text or ""):
+                if is_body and token.token_class in _CONTENT_TOKEN_CLASSES:
+                    continue
                 state.record(
                     token, part=part, encoding="xml_text",
                     locator_kind=LocatorKind.XPATH,

@@ -304,6 +304,48 @@ class TestXmlScanning:
             residuals, _stats = scan_residuals(pkg, tokens)
         assert not [r for r in residuals if r.encoding == "xml_text"]
 
+    def test_a_machine_written_value_in_body_text_is_still_reported(self, tmp_path):
+        """F2: the visible-text exclusion is about *names*. A path, a URL,
+        an email address or a guid in a ``w:t`` was written by Word, not
+        typed into a sentence, so it stays in scope."""
+        path = tmp_path / "bodyvalues.docx"
+        Document().save(str(path))
+        body = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{W}"><w:body><w:p>'
+            f'<w:r><w:t>Quinn Delacroix wrote this</w:t></w:r>'
+            f'<w:r><w:t>C:\\Users\\LEAKUSER\\draft.docx</w:t></w:r>'
+            f'</w:p></w:body></w:document>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"word/document.xml": body})
+        tokens = _token_set(
+            Token(text="Delacroix", token_class="person"),
+            Token(text="C:\\Users\\LEAKUSER\\draft.docx", token_class="path"),
+        )
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        reported = {r.token_class for r in residuals}
+        assert "path" in reported
+        assert "person" not in reported
+
+    def test_a_field_code_instruction_is_not_visible_content(self, tmp_path):
+        """F2: ``w:instrText`` is an instruction Word executes, not a
+        sentence -- even a name in one is metadata."""
+        path = tmp_path / "field.docx"
+        Document().save(str(path))
+        body = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{W}"><w:body><w:p>'
+            f'<w:r><w:instrText> AUTHOR Delacroix </w:instrText></w:r>'
+            f'</w:p></w:body></w:document>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"word/document.xml": body})
+        tokens = _token_set(Token(text="Delacroix", token_class="person"))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        assert [r.locator.value for r in residuals]
+        assert all(r.locator.value.endswith("instrText") for r in residuals)
+
     def test_xml_text_outside_a_story_part_is_scanned(self, tmp_path):
         path = tmp_path / "props.docx"
         Document().save(str(path))

@@ -169,3 +169,48 @@ class TestBalanced:
     def test_the_output_is_still_a_valid_package(self, result):
         assert result["integrity"].ok
         docx.Document(result["output"])
+
+
+class TestFieldSurfacesLeftOn:
+    """F2: field codes and field caches are metadata, not visible content.
+
+    With ``clean_field_caches``/``clean_identity_fields`` off the values
+    stay in the output on purpose, and the scan has to *say so* -- a
+    ``FILENAME`` cache naming the author's home directory sits in a
+    ``w:t``, and an ``INCLUDETEXT`` share sits in a ``w:instrText``.
+    Before the fix both elements were excluded outright and neither was
+    ever reported.
+    """
+
+    @pytest.fixture(scope="class")
+    def result(self, tmp_path_factory, corpus):
+        output = tmp_path_factory.mktemp("fields") / "scrubbed.docx"
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        settings.clean_sensitivity_labels = True
+        settings.clean_field_caches = False
+        settings.clean_identity_fields = False
+        return {"output": str(output), **_scrub(corpus, str(output), settings)}
+
+    def test_the_filename_cache_path_is_reported(self, result):
+        token = fx.LEAK_TOKENS["user_path"]
+        matches = [r for r in result["inventory"].residuals if r.token == token]
+        assert matches, "the surviving FILENAME cache was not reported"
+        assert all(r.locator.value.endswith(":t") or r.locator.value.endswith("t")
+                   for r in matches)
+        # The settings that govern it are off, so it is preserved on
+        # purpose rather than a scrub failure.
+        assert all(r.expected_preserved for r in matches)
+        assert all(r.token_class == "path" for r in matches)
+
+    def test_a_field_code_instruction_is_reported(self, result):
+        """The ``INCLUDETEXT`` share, in ``w:instrText``."""
+        matches = [
+            r for r in result["inventory"].residuals
+            if r.locator.value.endswith("instrText")
+        ]
+        assert matches, "no field-code instruction was scanned"
+        assert all(r.expected_preserved for r in matches)
+
+    def test_the_output_is_still_a_valid_package(self, result):
+        assert result["integrity"].ok
+        docx.Document(result["output"])
