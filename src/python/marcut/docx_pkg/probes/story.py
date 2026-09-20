@@ -1096,7 +1096,24 @@ _PARA_ID = f"{{{_W14}}}paraId"
 _TEXT_ID = f"{{{_W14}}}textId"
 _W15_PARA_ID = f"{{{_W15}}}paraId"
 _W15_PARA_ID_PARENT = f"{{{_W15}}}paraIdParent"
+_W16CID = "http://schemas.microsoft.com/office/word/2016/wordml/cid"
+_W16CID_PARA_ID = f"{{{_W16CID}}}paraId"
 _COMMENTS_EXTENDED = "word/commentsextended.xml"
+_COMMENTS_IDS = "word/commentsids.xml"
+
+#: Every attribute that names a paragraph id, wherever it lives. ``w15:``
+#: (commentsExtended) and ``w16cid:`` (commentsIds) carry the *same* value
+#: ``w14:paraId`` does on the paragraph itself, so all of them share one
+#: map -- renumbering a subset is what half-rewrites the comments family
+#: and leaves the correlation id readable in the part that was skipped.
+_PARA_ID_ATTRIBUTES = (
+    _PARA_ID, _TEXT_ID, _W15_PARA_ID, _W15_PARA_ID_PARENT, _W16CID_PARA_ID,
+)
+
+
+def _is_para_id_part(name: str) -> bool:
+    lowered = name.lower()
+    return is_story_entry(name) or lowered in (_COMMENTS_EXTENDED, _COMMENTS_IDS)
 
 
 def _comments_retained(settings) -> bool:
@@ -1122,14 +1139,14 @@ def _mapped_para_id(state: Dict[str, Any], attribute: str, original: str) -> str
 def _para_ids_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     findings: List[ProbeFinding] = []
     for part in sorted(pkg.parts.values(), key=lambda p: p.name):
-        if not (is_story_entry(part.name) or part.name.lower() == _COMMENTS_EXTENDED):
+        if not _is_para_id_part(part.name):
             continue
         root = pkg.xml_of(part.name)
         if root is None:
             continue
         values: List[str] = []
         for element in root.iter():
-            for attribute in (_PARA_ID, _TEXT_ID, _W15_PARA_ID, _W15_PARA_ID_PARENT):
+            for attribute in _PARA_ID_ATTRIBUTES:
                 value = element.get(attribute)
                 if value:
                     values.append(f"{local_name(attribute)}={value}")
@@ -1156,7 +1173,9 @@ class ParagraphIdsProbe:
 
     They cannot simply be deleted when comments survive:
     ``commentsExtended.xml`` joins each comment to its paragraph *by*
-    ``paraId``, so dropping the attribute would orphan the comment thread.
+    ``paraId``, and ``commentsIds.xml`` does the same through
+    ``w16cid:paraId``, so dropping the attribute would orphan the comment
+    thread.
     With comments retained the ids are renumbered sequentially through one
     map shared by every part (the same approach ``probes/revisions.py``
     takes for ``durableId``), which destroys the correlation while keeping
@@ -1173,7 +1192,9 @@ class ParagraphIdsProbe:
         settings=("clean_para_ids",),
         scope=Scope.ZIP_STREAM,
         glossary_key="Paragraph Identifiers",
-        parts=("word/document.xml", "word/commentsExtended.xml"),
+        parts=(
+            "word/document.xml", "word/commentsExtended.xml", "word/commentsIds.xml",
+        ),
         scanned_by_redaction=False,
         explanation=(
             "Every paragraph carries an id Word keeps across saves, so the same "
@@ -1188,8 +1209,7 @@ class ParagraphIdsProbe:
         del plan
         if not settings.clean_para_ids:
             return False
-        name = editor.name.lower()
-        if not (is_story_entry(editor.name) or name == _COMMENTS_EXTENDED):
+        if not _is_para_id_part(editor.name):
             return False
         root = editor.parse()
         if root is None:
@@ -1199,13 +1219,14 @@ class ParagraphIdsProbe:
         for element in root.iter():
             if not isinstance(element.tag, str):
                 continue
-            for attribute in (_PARA_ID, _TEXT_ID, _W15_PARA_ID, _W15_PARA_ID_PARENT):
+            for attribute in _PARA_ID_ATTRIBUTES:
                 value = element.get(attribute)
                 if not value:
                     continue
                 if renumber:
-                    # w15:paraId/@w15:paraIdParent name the *same* paragraph
-                    # ids w14:paraId does, so they share its map.
+                    # w15:paraId/@w15:paraIdParent and w16cid:paraId name the
+                    # *same* paragraph ids w14:paraId does, so they share its
+                    # map.
                     key = _TEXT_ID if attribute == _TEXT_ID else _PARA_ID
                     element.set(attribute, _mapped_para_id(ctx.state, key, value))
                 else:

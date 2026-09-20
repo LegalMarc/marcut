@@ -427,6 +427,7 @@ class TestHyperlinkTargets:
 
 W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
 W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+W16CID = "http://schemas.microsoft.com/office/word/2016/wordml/cid"
 
 PERMS_BODY = (
     '<w:permStart w:id="10" w:ed="jane.partner@example.com"/>'
@@ -447,6 +448,14 @@ COMMENTS = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     f'<w:comments xmlns:w="{W}"><w:comment w:id="1" w:author="Tester">'
     "<w:p><w:r><w:t>A comment.</w:t></w:r></w:p></w:comment></w:comments>"
+).encode("utf-8")
+
+
+COMMENTS_IDS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w16cid:commentsIds xmlns:w16cid="{W16CID}">'
+    '<w16cid:commentId w16cid:paraId="1A2B3C4D" w16cid:durableId="6F1A0C42"/>'
+    "</w16cid:commentsIds>"
 ).encode("utf-8")
 
 
@@ -539,6 +548,67 @@ class TestParagraphIds:
     def test_output_package_stays_valid(self, perms_docx):
         scrub(perms_docx, clean_para_ids=True, clean_editor_permissions=True)
         assert not validate_package(perms_docx).errors
+
+
+@pytest.fixture()
+def comments_family_docx(tmp_path) -> str:
+    """The whole comments family: the join lives in three parts at once."""
+    return build_docx(
+        str(tmp_path / "comments_family.docx"),
+        PERMS_BODY,
+        extra_entries={
+            "word/comments.xml": COMMENTS,
+            "word/commentsExtended.xml": COMMENTS_EXTENDED,
+            "word/commentsIds.xml": COMMENTS_IDS,
+        },
+    )
+
+
+class TestCommentsIdsParagraphIds:
+    """``commentsIds.xml`` joins by ``w16cid:paraId`` exactly as
+    ``commentsExtended`` joins by ``w15:paraId``. Renumbering one and not
+    the other half-rewrites the family and leaves the correlation id
+    readable in the part that was skipped."""
+
+    def _scrub_retaining_comments(self, path: str) -> None:
+        scrub(
+            path,
+            clean_para_ids=True,
+            clean_review_comments_visible=False,
+            clean_review_comments_hidden=False,
+        )
+
+    def test_inspect_covers_comments_ids(self, comments_family_docx):
+        from marcut.docx_pkg.probes.story import ParagraphIdsProbe
+
+        findings, _ctx = inspect_with(ParagraphIdsProbe(), comments_family_docx)
+        assert {f.part for f in findings} == {
+            "word/document.xml", "word/commentsExtended.xml", "word/commentsIds.xml",
+        }
+
+    def test_all_three_parts_agree_after_renumbering(self, comments_family_docx):
+        self._scrub_retaining_comments(comments_family_docx)
+        ids = _para_ids(comments_family_docx)
+        extended = _safe_fromstring(
+            entry(comments_family_docx, "word/commentsExtended.xml")
+        )
+        comment_ex = next(extended.iter(f"{{{W15}}}commentEx"))
+        comment_ids = _safe_fromstring(
+            entry(comments_family_docx, "word/commentsIds.xml")
+        )
+        comment_id = next(comment_ids.iter(f"{{{W16CID}}}commentId"))
+        assert comment_ex.get(f"{{{W15}}}paraId") == ids[0]
+        assert comment_id.get(f"{{{W16CID}}}paraId") == ids[0]
+
+    def test_the_original_id_survives_nowhere(self, comments_family_docx):
+        self._scrub_retaining_comments(comments_family_docx)
+        with zipfile.ZipFile(comments_family_docx) as zf:
+            for name in zf.namelist():
+                assert b"1A2B3C4D" not in zf.read(name), name
+
+    def test_setting_off_leaves_comments_ids_alone(self, comments_family_docx):
+        scrub(comments_family_docx, clean_para_ids=False)
+        assert b"1A2B3C4D" in entry(comments_family_docx, "word/commentsIds.xml")
 
 
 # -- original filenames, paste provenance, proofing marks -----------------
