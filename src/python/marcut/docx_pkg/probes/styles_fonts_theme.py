@@ -44,6 +44,7 @@ _A = NS["a"]
 _THM15 = "http://schemas.microsoft.com/office/thememl/2012/main"
 
 STYLES_WITH_EFFECTS_PART = "word/stylesWithEffects.xml"
+GLOSSARY_STYLES_PART = "word/glossary/styles.xml"
 THEME_PART_PREFIX = "word/theme/"
 
 #: Per-part budget for the plan phase's reference scan. Same bound and same
@@ -62,6 +63,16 @@ _STYLE_REFERENCE_TAGS = ("pStyle", "rStyle", "tblStyle")
 _STYLE_LINK_TAGS = ("basedOn", "link", "next")
 _THEME_FONT_TAGS = ("latin", "ea", "cs", "font")
 
+#: Every ``w:rFonts`` attribute that names a font. The four direct ones name
+#: a ``w:font`` in ``word/fontTable.xml``; the ``*Theme`` four name a theme
+#: typeface, which ``a:latin``/``a:ea``/``a:cs`` in ``word/theme/theme1.xml``
+#: resolve -- and that part is scanned too, so the typeface behind
+#: ``w:asciiTheme="minorHAnsi"`` is counted where it is spelled out.
+_RFONTS_ATTRIBUTES = (
+    "ascii", "hAnsi", "eastAsia", "cs",
+    "asciiTheme", "hAnsiTheme", "eastAsiaTheme", "cstheme",
+)
+
 #: The default names Word writes, which carry no template identity.
 DEFAULT_THEME_NAME = "Office Theme"
 DEFAULT_SCHEME_NAME = "Office"
@@ -70,6 +81,14 @@ DEFAULT_SCHEME_NAME = "Office"
 def _is_theme_part(name: str) -> bool:
     lowered = name.lower()
     return lowered.startswith(THEME_PART_PREFIX) and lowered.endswith(".xml")
+
+
+def _is_style_definition_part(name: str) -> bool:
+    """``word/styles.xml`` and its glossary/compatibility twins."""
+    lowered = name.lower()
+    return lowered in (
+        STYLES_PART.lower(), GLOSSARY_STYLES_PART, STYLES_WITH_EFFECTS_PART.lower(),
+    )
 
 
 def _is_scannable_part(name: str) -> bool:
@@ -96,7 +115,7 @@ def _collect_references(root) -> Tuple[Set[str], Set[str]]:
             if value:
                 styles.add(value)
         elif name == "rFonts":
-            for attribute in ("ascii", "hAnsi", "eastAsia", "cs"):
+            for attribute in _RFONTS_ATTRIBUTES:
                 value = element.get(f"{{{_W}}}{attribute}")
                 if value:
                     fonts.add(value)
@@ -115,7 +134,7 @@ def _reference_scan(zin, items, settings) -> Tuple[Set[str], Set[str], bool]:
     complete = True
     for item in items:
         name = item.filename
-        if not _is_scannable_part(name) or name == STYLES_PART:
+        if not _is_scannable_part(name):
             continue
         if part_is_removed_by_settings(name, settings):
             continue
@@ -128,8 +147,17 @@ def _reference_scan(zin, items, settings) -> Tuple[Set[str], Set[str], bool]:
             complete = False
             continue
         part_styles, part_fonts = _collect_references(root)
-        styles.update(part_styles)
         fonts.update(part_fonts)
+        if _is_style_definition_part(name):
+            # A style table *defines* styles; a ``w:basedOn`` inside it is
+            # handled transitively by ``_styles_own_references`` at prune
+            # time, and counting its ``w:pStyle`` here would make every
+            # style its own referrer and prune nothing. Its fonts are a
+            # different matter: ``w:docDefaults/w:rPr/w:rFonts`` and a
+            # style's own ``w:rFonts`` are often the *only* thing naming a
+            # font, and skipping the part pruned it out of the font table.
+            continue
+        styles.update(part_styles)
     return styles, fonts, complete
 
 
