@@ -5,12 +5,19 @@
 # ("Pre-Release Checks") into a single command that fails fast on the first
 # broken step and prints a clear PASS/FAIL summary line per step:
 #   1. Python test suite (pytest)
-#   2. Swift test suite (swift test) + the metadata-settings parity fixture
-#   3. SBOM generate + check
-#   4. Dependency vulnerability audit
-#   5. Markdown link check
-#   6. Version-sync check (build-scripts/config.json vs last tagged release)
-#   7. Secrets check (build-scripts/config.json must not be tracked by git)
+#   2. Swift test suite (swift test)
+#   3. Metadata settings parity fixture (dump_metadata_settings_keys.py --check)
+#   4. Metadata hardening doc table (gen_metadata_inventory_doc.py --check)
+#   5. SBOM generate + check
+#   6. Dependency vulnerability audit
+#   7. Markdown link check
+#   8. Version-sync check (build-scripts/config.json vs last tagged release)
+#   9. Secrets check (build-scripts/config.json must not be tracked by git)
+#
+# This list is the run_step sequence in main(), and
+# tests/test_developer_guide_preflight.py pins it against that sequence the
+# same way it pins docs/DEVELOPER_GUIDE.md's numbered list: the header had
+# drifted to seven entries while the script ran nine.
 #
 # A release must not proceed if any step is silently skipped, so this script
 # does not continue past the first failing step. It does not modify any
