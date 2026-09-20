@@ -100,7 +100,7 @@ struct RecommendedScrubSheet: View {
 
                     if !derivation.unmapped.isEmpty {
                         Divider()
-                        Text("\(derivation.unmapped.count) finding(s) name a setting this version does not have.")
+                        Text("\(derivation.unmapped.count) finding(s) this version cannot turn into a setting change.")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .accessibilityIdentifier("explorer.recommended.unmapped")

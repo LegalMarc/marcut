@@ -20,9 +20,12 @@ import Foundation
 ///   classification, which downstream DLP may be enforcing -- a policy decision,
 ///   not a privacy default (R4). It is reported separately so the confirmation
 ///   sheet can offer it as its own checkbox.
-/// * An observation naming a setting this build has no mirror for is reported as
+/// * An observation this build cannot turn into a setting change is reported as
 ///   `unmapped` rather than dropped: an inventory written by a newer engine than
-///   this app mirrors would otherwise silently recommend nothing for it.
+///   this app mirrors would otherwise silently recommend nothing for it. That
+///   covers both a `setting` name with no Swift mirror and a `severity` string this
+///   build does not recognize, which decodes as `.unknown` and sorts *below*
+///   `.info`, so the severity gate would quietly discard it (S6 review F3).
 enum RecommendedSettingsDeriver {
     /// The minimum severity an observation needs before it may turn a setting on.
     static let minimumSeverity: InventorySeverity = .medium
@@ -38,7 +41,9 @@ enum RecommendedSettingsDeriver {
         /// order the inventory reported them (most severe first). A setting the
         /// base already has on is not listed: there is nothing to change.
         var enabledKeys: [String]
-        /// Qualifying observations whose `setting` this build does not mirror.
+        /// Qualifying observations this build cannot turn into a setting change:
+        /// their `setting` has no Swift mirror, or their `severity` decoded as
+        /// `.unknown` so no severity gate can judge them (S6 review F3).
         var unmapped: [InventoryObservation]
         /// Qualifying observations that named the opt-in-only setting while it was
         /// not opted into. Non-empty means the sheet should offer the checkbox.
@@ -88,8 +93,20 @@ enum RecommendedSettingsDeriver {
             // Deliberately not `action.leavesDataInPlace`, which is the Overview's
             // wider "what remains" question and also covers `unsupported`/`failed`/
             // `introduced` -- outcomes no setting can change.
-            guard observation.action == .preserved || observation.action == .reportOnly,
-                  observation.severity >= minimumSeverity,
+            guard observation.action == .preserved || observation.action == .reportOnly
+            else { continue }
+
+            // A severity string this build does not know decodes as `.unknown`, which
+            // sorts after `.info` and so fails `>= minimumSeverity` -- the one case
+            // where the gate discards a finding because the app is older than the
+            // engine, not because the finding is minor. Report it as unmapped so the
+            // sheet says the recommendation does not cover it (S6 review F3).
+            guard observation.severity != .unknown else {
+                unmapped.append(observation)
+                continue
+            }
+
+            guard observation.severity >= minimumSeverity,
                   let key = observation.setting, !key.isEmpty
             else { continue }
 

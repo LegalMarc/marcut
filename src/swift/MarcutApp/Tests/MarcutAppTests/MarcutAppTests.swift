@@ -4794,6 +4794,35 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(derivation.unmapped.isEmpty)
     }
 
+    /// S6 review F3: a severity string this build does not know decodes as
+    /// `.unknown`, which sorts below `.info` and so fails the `>= .medium` gate --
+    /// the one case where a finding is dropped because the app is older than the
+    /// engine that wrote the report, not because it is minor. It must be reported as
+    /// unmapped, the same as a setting name with no Swift mirror, so the sheet tells
+    /// the reader the recommendation does not cover it.
+    func testRecommendedDeriverReportsUnknownSeverityAsUnmapped() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .unknown, action: .preserved, setting: "clean_editor_state"),
+            makeObservation(id: "b", severity: .unknown, action: .reportOnly, setting: "clean_future_thing"),
+            // Still dropped silently: known-but-mild, and an action no setting changes.
+            makeObservation(id: "c", severity: .low, action: .preserved, setting: "clean_chart_caches"),
+            makeObservation(id: "d", severity: .unknown, action: .removed, setting: "clean_alt_chunks"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(
+            derivation.unmapped.map(\.id), ["a", "b"],
+            "both unknown-severity findings with an actionable action must survive as unmapped"
+        )
+        XCTAssertTrue(derivation.enabledKeys.isEmpty, "an unknown severity must not flip a setting either")
+        XCTAssertFalse(
+            derivation.settings.cleanEditorState,
+            "the severity gate still governs what gets turned on"
+        )
+        XCTAssertEqual(derivation.settings, .balanced)
+    }
+
     /// It never turns a setting off, whatever the report says. Starting from
     /// Maximum, nothing may come back off.
     func testRecommendedDeriverNeverDisablesASetting() throws {
