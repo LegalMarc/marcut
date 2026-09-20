@@ -2174,6 +2174,48 @@ slice, each with its own commit and behavior test
   moved into `plan_scan` (`collect_surviving_comment_ids`) and the probe
   reads the result, so there is no second reader to disagree with the
   first. The parse counter covers the comments part now.
+- **Q7 golden cover for four P6 review fixes.** Each of P6-F7 (the
+  glossary's own headers and footers), P6-F8 (custom theme colour names on
+  `a:custClr`), the comment-marker stream pass and the nested-field parser
+  shipped with a unit test, but none of them was reachable from the
+  kitchen-sink v2 fixture -- so the goldens, which are what catch a
+  regression nobody wrote a test for, looked straight past them.
+  `build_kitchen_sink_v2_docx` now also injects
+  `word/glossary/header1.xml`/`footer1.xml` with the `w:sectPr` that
+  references them, an `a:custClr` carrying a brand-guide colour name, a
+  comment (`w:id="4"`) anchored two levels down inside a table cell, and
+  an `IF` field whose instruction contains a `MERGEFIELD`
+  (`inject_q7_surfaces`, `V2_Q7_VALUES`).
+
+  Two fixture details are deliberate. The colour name is *not* "Acme":
+  a custom colour name is reported as an organization identity, and
+  reusing the fixture's own pervasive firm name made the leak corpus flag
+  its own scenery (the `Acme_Matter_2024` bookmark, the "Acme schedule
+  list" numbering name) as residuals. And comment 4 is spliced into
+  `word/comments.xml` as bytes rather than re-serialized, because the leak
+  corpus substitutes on the literal `w:author="Tester"` and an
+  ElementTree round-trip would rebind the prefix to `ns0`.
+
+  **The v2 goldens were re-baselined.** The delta, per variant:
+
+  - `default` and `maximum`: `word/document.xml` (the table and the `IF`
+    field) and `word/theme/theme1.xml` (the `a:custClrLst`, whose `@name`
+    the scrub removes and whose `a:srgbClr` value it keeps -- exactly what
+    P6-F8 fixed). The glossary and the comments are removed wholesale by
+    both presets, so the new glossary parts and comment 4 leave no trace.
+  - `balanced`: the same two parts, plus
+    `word/glossary/header1.xml`/`footer1.xml` as new retained parts, the
+    `w:headerReference`/`w:footerReference` in
+    `word/glossary/document.xml`, the new `.rels` entries and content-type
+    overrides, comment 4 in `word/comments.xml`, and
+    `REVIEW_COMMENTS_NOT_SCANNED` counting two retained comments instead
+    of one.
+
+  No shipped preset combines a *retained* glossary with header/footer
+  cleaning (`balanced` turns both off, `default`/`maximum` turn both on),
+  so the goldens pin the glossary header/footer as parts rather than
+  pinning F7's `w:headerReference` pruning; that stays covered by its unit
+  test in `tests/test_p6_review_followups.py`.
 
 ## Verification
 

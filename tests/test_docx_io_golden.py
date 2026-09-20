@@ -122,6 +122,31 @@ def test_v2_fixture_carries_every_p5_surface(kitchen_sink_v2_path):
         assert marker in document, marker
 
 
+def test_v2_fixture_carries_the_q7_surfaces(kitchen_sink_v2_path):
+    """The four P6 review fixes the goldens never reached (Q7): the
+    glossary's own header/footer, a custom theme colour's name, a comment
+    marker nested in a table cell, and a nested IF field."""
+    import zipfile
+
+    with zipfile.ZipFile(kitchen_sink_v2_path) as zf:
+        names = set(zf.namelist())
+        document = zf.read("word/document.xml").decode("utf-8", "replace")
+        glossary = zf.read("word/glossary/document.xml").decode("utf-8", "replace")
+        theme = zf.read("word/theme/theme1.xml").decode("utf-8", "replace")
+        comments = zf.read("word/comments.xml").decode("utf-8", "replace")
+
+    assert {"word/glossary/header1.xml", "word/glossary/footer1.xml"} <= names
+    assert "headerReference" in glossary and "footerReference" in glossary
+    assert fx.V2_Q7_VALUES["custom_colour_name"] in theme
+    assert ":id=\"4\"" in comments
+    # The table-cell marker, two levels below w:body.
+    assert fx.V2_Q7_VALUES["table_comment_anchor"] in document
+    assert "<w:tbl>" in document or ":tbl" in document
+    # The nested field: the inner MERGEFIELD inside the outer IF.
+    assert " IF " in document
+    assert fx.V2_Q7_VALUES["if_field_merge_field"] in document
+
+
 def test_fixture_is_byte_deterministic(tmp_path):
     """The fixture builder itself must be deterministic, or the harness
     above is meaningless (a "diff" could just be fixture jitter)."""

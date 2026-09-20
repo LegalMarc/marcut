@@ -546,6 +546,7 @@ def build_kitchen_sink_v2_docx(path: str) -> None:
     _inject_sub_doc(path)
     _inject_proof_err_and_last_rendered_page_break(path)
     inject_p6_surfaces(path)
+    inject_q7_surfaces(path)
 
 
 def _body_of(path: str):
@@ -1667,3 +1668,205 @@ def leak_tokens_present(path: str) -> dict:
     with open(path, "rb") as handle:
         _walk(handle.read(), "", 2)
     return found
+
+
+# -- Q7: golden cover for four P6 review fixes -----------------------------
+#
+# P6-F7 (the glossary's own headers and footers), P6-F8 (custom theme
+# colour names on ``a:custClr``), the comment-marker stream pass inside a
+# table cell, and a nested ``IF`` field -- each fixed with a unit test but
+# none of them reachable from the golden snapshots, so a regression would
+# have shown up nowhere the goldens look.
+
+#: Same contract as ``V2_P6_VALUES``: one distinct greppable literal per
+#: surface, so a test asserts on exactly one.
+V2_Q7_VALUES = {
+    "glossary_header_text": "Acme LLP - glossary header",
+    "glossary_footer_text": "Acme LLP - glossary footer",
+    # Deliberately *not* "Acme": a custom colour name is reported as an
+    # organization identity, and reusing the fixture's own pervasive firm
+    # name would make the leak corpus flag its own scenery as a residual.
+    "custom_colour_name": "Thornbury Brand Navy",
+    "custom_colour_value": "1F3864",
+    "table_comment_anchor": "Table cell under review",
+    "if_field_merge_field": "ClientMatterNumber",
+    "if_field_cache": "TBY-2025-000441",
+}
+
+
+def inject_q7_surfaces(path: str) -> None:
+    """The four surfaces the P6 goldens never reached, in one call."""
+    _inject_glossary_header_footer(path)
+    _inject_custom_theme_colours(path)
+    _inject_table_cell_comment(path)
+    _inject_if_wrapper_field(path)
+
+
+def _inject_glossary_header_footer(path: str) -> None:
+    """``word/glossary/header1.xml``/``footer1.xml`` and the ``w:sectPr``
+    that references them (P6-F7).
+
+    ``clean_headers_footers`` was documented as covering the glossary's
+    own headers and footers but every prefix test matched ``word/header*``
+    only; the fix put both prefixes in one shared constant. Nothing in the
+    goldens had a glossary header for the fix to act on.
+    """
+    def _story(tag: str, text: str) -> bytes:
+        return (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<w:' + tag.encode() + b' xmlns:w="' + W_NS.encode() + b'">'
+            b'<w:p><w:r><w:t>' + text.encode() + b'</w:t></w:r></w:p>'
+            b'</w:' + tag.encode() + b'>'
+        )
+
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    for part, tag in (
+        ("/word/glossary/header1.xml", "header"),
+        ("/word/glossary/footer1.xml", "footer"),
+    ):
+        content_types = _add_override_content_type(
+            content_types, part,
+            "application/vnd.openxmlformats-officedocument."
+            f"wordprocessingml.{tag}+xml",
+        )
+    glossary_rels = _read_zip_entry(path, "word/glossary/_rels/document.xml.rels")
+    for rel_id, tag in (("rIdGlossaryHeader", "header"), ("rIdGlossaryFooter", "footer")):
+        glossary_rels = _add_relationship(
+            glossary_rels, rel_id,
+            "http://schemas.openxmlformats.org/officeDocument/2006/"
+            f"relationships/{tag}",
+            f"{tag}1.xml",
+        )
+
+    glossary = ET.fromstring(_read_zip_entry(path, "word/glossary/document.xml"))
+    body = glossary.find(f".//{_qn(W_NS, 'docPartBody')}")
+    sect_pr = ET.SubElement(body, _qn(W_NS, "sectPr"))
+    ET.SubElement(sect_pr, _qn(W_NS, "headerReference"), {
+        _qn(W_NS, "type"): "default", _qn(R_NS, "id"): "rIdGlossaryHeader",
+    })
+    ET.SubElement(sect_pr, _qn(W_NS, "footerReference"), {
+        _qn(W_NS, "type"): "default", _qn(R_NS, "id"): "rIdGlossaryFooter",
+    })
+
+    _patch_zip(
+        path,
+        {
+            "[Content_Types].xml": content_types,
+            "word/glossary/_rels/document.xml.rels": glossary_rels,
+            "word/glossary/document.xml": ET.tostring(
+                glossary, encoding="utf-8", xml_declaration=True
+            ),
+        },
+        {
+            "word/glossary/header1.xml": _story(
+                "hdr", V2_Q7_VALUES["glossary_header_text"]
+            ),
+            "word/glossary/footer1.xml": _story(
+                "ftr", V2_Q7_VALUES["glossary_footer_text"]
+            ),
+        },
+    )
+
+
+def _inject_custom_theme_colours(path: str) -> None:
+    """``a:custClrLst``, where a firm's brand-guide colour names live.
+
+    P6-F8: ``clean_theme_identity`` used to delete ``@name`` from
+    ``a:srgbClr``, which never carries one. The names are on ``a:custClr``,
+    and no fixture had one. Inserted before ``a:extLst``, which the theme
+    injector appended, because the schema fixes that order.
+    """
+    theme = ET.fromstring(_read_zip_entry(path, "word/theme/theme1.xml"))
+    custom_list = ET.Element(_qn(A_NS, "custClrLst"))
+    custom = ET.SubElement(custom_list, _qn(A_NS, "custClr"), {
+        "name": V2_Q7_VALUES["custom_colour_name"],
+    })
+    ET.SubElement(custom, _qn(A_NS, "srgbClr"), {
+        "val": V2_Q7_VALUES["custom_colour_value"],
+    })
+    children = list(theme)
+    ext_list = theme.find(_qn(A_NS, "extLst"))
+    index = children.index(ext_list) if ext_list is not None else len(children)
+    theme.insert(index, custom_list)
+    _patch_zip(path, {"word/theme/theme1.xml": ET.tostring(
+        theme, encoding="utf-8", xml_declaration=True
+    )})
+
+
+def _inject_table_cell_comment(path: str) -> None:
+    """Comment 4, anchored inside a table cell.
+
+    Every marker in the fixture sat directly under ``w:body``, so the
+    stream pass's ``root.iter()`` walk was never exercised against a
+    marker nested two levels down in a table.
+    """
+    # Spliced as bytes, not re-serialized: the leak corpus substitutes on
+    # the literal ``w:author="Tester"``, and an ElementTree round-trip
+    # would rebind the prefix to ``ns0`` and lose the match.
+    comments = _read_zip_entry(path, "word/comments.xml")
+    comment = (
+        b'<w:comment w:id="4" w:author="Tester" w:date="'
+        + PRIOR_REVISION_DATE.encode() + b'">'
+        b'<w:p><w:r><w:t>Comment anchored in a table cell.</w:t></w:r></w:p>'
+        b'</w:comment>'
+    )
+    assert b"</w:comments>" in comments
+    comments = comments.replace(b"</w:comments>", comment + b"</w:comments>", 1)
+    _patch_zip(path, {"word/comments.xml": comments})
+
+    root, body = _body_of(path)
+    table = ET.SubElement(body, _qn(W_NS, "tbl"))
+    row = ET.SubElement(table, _qn(W_NS, "tr"))
+    cell = ET.SubElement(row, _qn(W_NS, "tc"))
+    ET.SubElement(cell, _qn(W_NS, "commentRangeStart"), {_qn(W_NS, "id"): "4"})
+    cell_para = ET.SubElement(cell, _qn(W_NS, "p"))
+    cell_run = ET.SubElement(cell_para, _qn(W_NS, "r"))
+    ET.SubElement(cell_run, _qn(W_NS, "t")).text = V2_Q7_VALUES[
+        "table_comment_anchor"
+    ]
+    ET.SubElement(cell, _qn(W_NS, "commentRangeEnd"), {_qn(W_NS, "id"): "4"})
+    ref_para = ET.SubElement(cell, _qn(W_NS, "p"))
+    ref_run = ET.SubElement(ref_para, _qn(W_NS, "r"))
+    ET.SubElement(ref_run, _qn(W_NS, "commentReference"), {_qn(W_NS, "id"): "4"})
+    _write_document_xml(path, root)
+
+
+def _inject_if_wrapper_field(path: str) -> None:
+    """``IF { MERGEFIELD ... } = "..." "..." ""`` -- a field whose
+    instruction contains another field.
+
+    The shared field parser (``docx_pkg/fields.py``) walks a stack for
+    exactly this shape, and the mail-merge conversion has to find the
+    inner ``MERGEFIELD`` through the outer instruction. No fixture nested
+    one, so the goldens pinned only flat fields.
+    """
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+
+    def _fld_char(kind: str) -> None:
+        run = ET.SubElement(para, _qn(W_NS, "r"))
+        ET.SubElement(run, _qn(W_NS, "fldChar"), {_qn(W_NS, "fldCharType"): kind})
+
+    def _instr(text: str) -> None:
+        run = ET.SubElement(para, _qn(W_NS, "r"))
+        instr = ET.SubElement(run, _qn(W_NS, "instrText"))
+        instr.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        instr.text = text
+
+    def _result(text: str) -> None:
+        run = ET.SubElement(para, _qn(W_NS, "r"))
+        ET.SubElement(run, _qn(W_NS, "t")).text = text
+
+    _fld_char("begin")
+    _instr(" IF ")
+    _fld_char("begin")
+    _instr(f' MERGEFIELD {V2_Q7_VALUES["if_field_merge_field"]} ')
+    _fld_char("separate")
+    _result(V2_Q7_VALUES["if_field_cache"])
+    _fld_char("end")
+    _instr(' <> "" "on file" "missing" ')
+    _fld_char("separate")
+    _result("on file")
+    _fld_char("end")
+    _write_document_xml(path, root)
+
