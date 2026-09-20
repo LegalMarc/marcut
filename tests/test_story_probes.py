@@ -670,6 +670,44 @@ def hyperlink_docx(tmp_path) -> str:
     return build_docx(str(tmp_path / "hyperlinks.docx"), HYPERLINK_BODY)
 
 
+class TestHyperlinkInstructionRewrite:
+    """``strip_hyperlink_target`` drops the address and keeps the rest.
+
+    An unknown switch used to be re-emitted alone while its argument fell
+    through to the address branch and was dropped -- a dangling switch,
+    and a format string silently lost."""
+
+    @pytest.mark.parametrize("instruction,expected", [
+        (' HYPERLINK "https://h/d" \\l "_Toc1" \\* MERGEFORMAT ',
+         ' HYPERLINK \\l "_Toc1" \\* MERGEFORMAT '),
+        (' HYPERLINK "https://h" \\@ "d MMMM yyyy" ',
+         ' HYPERLINK \\@ "d MMMM yyyy" '),
+        # A flag keeps no argument, and the anchor after it still survives.
+        (' HYPERLINK "https://h" \\n \\l "_T2" ', ' HYPERLINK \\n \\l "_T2" '),
+        # Tooltip and target frame go with their arguments.
+        (' HYPERLINK "https://h" \\o "tip" \\t "_blank" ', " HYPERLINK "),
+        # Not a HYPERLINK: untouched.
+        (" REF _Toc1 \\h ", " REF _Toc1 \\h "),
+    ])
+    def test_switch_and_argument_stay_together(self, instruction, expected):
+        from marcut.docx_pkg.fields import strip_hyperlink_target
+
+        assert strip_hyperlink_target(instruction) == expected
+
+    def test_the_rewritten_instruction_reparses_the_same_way(self):
+        from marcut.docx_pkg.fields import iter_fields, strip_hyperlink_target
+
+        rewritten = strip_hyperlink_target(
+            ' HYPERLINK "https://h/d" \\@ "d MMMM yyyy" \\l "_Toc1" '
+        )
+        found = iter_fields(_fragment(
+            f'<w:p><w:fldSimple w:instr=\'{rewritten}\'>'
+            "<w:r><w:t/></w:r></w:fldSimple></w:p>"
+        ))
+        assert found[0].arguments == []
+        assert found[0].switches == ["\\@", "\\l"]
+
+
 class TestHyperlinkTargets:
     def test_inspect_reports_tooltip_and_doc_location(self, hyperlink_docx):
         from marcut.docx_pkg.probes.story import HyperlinkTargetsProbe

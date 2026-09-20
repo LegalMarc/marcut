@@ -296,18 +296,31 @@ def strip_hyperlink_target(instruction: str) -> str:
         if is_switch(token):
             switch = token.lower()
             index += 1
-            if switch == "\\l" and index < len(tokens) and not is_switch(tokens[index]):
+            has_argument = index < len(tokens) and not is_switch(tokens[index])
+            if switch == "\\l" and has_argument:
                 rebuilt.extend([token, f'"{tokens[index]}"'])
                 index += 1
-            elif switch in ("\\o", "\\t") and index < len(tokens) and not is_switch(tokens[index]):
+            elif switch in ("\\o", "\\t") and has_argument:
                 # \o is the tooltip and \t the target frame: both are dropped
                 # with their argument rather than kept with a dangling one.
+                index += 1
+            elif switch_takes_argument(token) and has_argument:
+                # Any other switch that takes an argument keeps it. Emitting
+                # the switch alone and letting the argument fall through to
+                # the address branch below produced a dangling switch and
+                # silently dropped whatever it governed.
+                rebuilt.extend([token, _requote(tokens[index])])
                 index += 1
             else:
                 rebuilt.append(token)
             continue
         index += 1  # the address itself
     return " " + " ".join(rebuilt) + " "
+
+
+def _requote(token: str) -> str:
+    """Re-quote a token only if it needs quoting to survive tokenizing."""
+    return f'"{token}"' if (not token or any(c.isspace() for c in token)) else token
 
 
 def _new_run(text: str, template: Optional[Any], *, deleted: bool = False):
