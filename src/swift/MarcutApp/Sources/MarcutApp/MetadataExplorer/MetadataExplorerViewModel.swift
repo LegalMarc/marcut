@@ -989,8 +989,9 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     /// The Residuals table's empty state. An empty table is not one statement:
     /// the post-scrub scan can have run and found nothing, can never have run at
-    /// all (an inspection report has no scrubbed output to scan), or can have
-    /// failed outright. Saying "the scan searched the output and found none" in
+    /// all (an inspection report has no scrubbed output to scan), can have been
+    /// skipped because a scrub run's output package was missing on disk, or can
+    /// have failed outright. Saying "the scan searched the output and found none" in
     /// all three cases claims a verification that did not happen (F1, S7 review).
     var residualEmptyState: ExplorerEmptyStateContent {
         guard let inventory else {
@@ -1018,6 +1019,17 @@ final class MetadataExplorerViewModel: ObservableObject {
                 title: "The residual scan did not complete",
                 message: "The scan failed, so this empty table is not a clean result. "
                     + "See Warnings for the failure."
+            )
+        case .some(false) where inventory.mode == .scrub
+            && inventory.residualScanReason == "no output package":
+            // A scrub run whose output package was missing on disk when the scan
+            // went looking. Nothing was verified, and the reason is not "this
+            // report never had an output" -- it is "the output went missing".
+            return ExplorerEmptyStateContent(
+                systemImage: "exclamationmark.triangle",
+                title: "The residual scan did not complete",
+                message: "The scrubbed output could not be found, so no residual scan ran; "
+                    + "see Warnings."
             )
         case .some(false):
             return ExplorerEmptyStateContent(

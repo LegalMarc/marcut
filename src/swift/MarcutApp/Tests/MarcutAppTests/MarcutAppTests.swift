@@ -4336,6 +4336,35 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(viewModel.residualEmptyState.message.contains("Warnings"))
     }
 
+    /// N1: "performed: false, reason: no output package" is not only the inspection-report
+    /// shape -- a SCRUB run whose output package was missing on disk when the scan went
+    /// looking writes exactly the same object. Calling that an inspection report tells the
+    /// user nothing ran because nothing was meant to run, which is the opposite of the truth.
+    func testResidualEmptyStateDistinguishesAScrubWithAMissingOutputPackage() throws {
+        let missingOutput = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": false, "reason": "no output package"],
+            warnings: [["code": "RESIDUAL_SCAN_NO_OUTPUT", "message": "output missing"]]
+        )
+        XCTAssertEqual(missingOutput.mode, .scrub)
+        XCTAssertEqual(missingOutput.residualScanPerformed, false)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(missingOutput)
+        let state = viewModel.residualEmptyState
+        XCTAssertEqual(state.title, "The residual scan did not complete")
+        XCTAssertTrue(state.message.contains("could not be found"))
+        XCTAssertTrue(state.message.contains("Warnings"))
+        XCTAssertFalse(
+            state.message.contains("inspection report"),
+            "a scrub run whose output went missing is not an inspection report"
+        )
+        XCTAssertFalse(
+            state.message.contains("found none"),
+            "no scan ran, so nothing may claim a clean result"
+        )
+    }
+
     /// F1 (S7 review): a scan that ran but skipped a part, or ran out of byte budget,
     /// found none *of what it looked at* -- the empty state has to qualify itself and
     /// point at the warning that says what was skipped.
