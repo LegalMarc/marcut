@@ -25,13 +25,18 @@ struct MetadataCleaningSheet: View {
     /// re-open does not leave a stale highlight.
     @State private var highlightedAnchorID: String?
 
-    private let groupNames = [
+    /// Every group key the sheet renders, in sheet order. The last two are built
+    /// from `MetadataCleaningSettings.fieldRegistry` rather than hand-listed here
+    /// (S6); the six before them are still hand-built.
+    static let groupKeys = [
         "appProperties",
         "coreProperties",
         "customProperties",
         "documentStructure",
         "embeddedContent",
         "advancedHardening",
+        "fingerprintsIdentifiers",
+        "containerNestedContent",
     ]
 
     init(settings: Binding<MetadataCleaningSettings>, initialFocus: MetadataFocusRequest? = nil) {
@@ -43,14 +48,7 @@ struct MetadataCleaningSheet: View {
 
         // Initialize default collapsed states (all expanded)
         var defaultStates: [String: [MetadataCleaningPreset: Bool]] = [:]
-        for name in [
-            "appProperties",
-            "coreProperties",
-            "customProperties",
-            "documentStructure",
-            "embeddedContent",
-            "advancedHardening",
-        ] {
+        for name in MetadataCleaningSheet.groupKeys {
             defaultStates[name] = [:]
             for preset in MetadataCleaningPreset.allCases {
                 defaultStates[name]?[preset] = false // false = expanded
@@ -561,6 +559,37 @@ struct MetadataCleaningSheet: View {
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(advancedHardening: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(advancedHardening: true) } }
                     )
+
+                    // Groups 7 and 8 (metadata inventory v2, S6) are built from
+                    // `MetadataCleaningSettings.fieldRegistry` -- one table carrying the
+                    // Python key, the keyPath, the label, the description and the warning
+                    // -- rather than a second hand-written copy of all of that here. The
+                    // six groups above keep their hand-built rows until they migrate.
+                    MetadataGroupView(
+                        title: "Fingerprints & Identifiers",
+                        subtitle: "people.xml, settings, styles, fonts, theme, fields",
+                        groupKey: "fingerprintsIdentifiers",
+                        collapsedStates: $collapsedStates,
+                        currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
+                        items: registryItems(inGroup: "fingerprintsIdentifiers"),
+                        onSelectAll: registryGroupAction("fingerprintsIdentifiers", .all),
+                        onClearAll: registryGroupAction("fingerprintsIdentifiers", .none),
+                        onInvert: registryGroupAction("fingerprintsIdentifiers", .invert)
+                    )
+
+                    MetadataGroupView(
+                        title: "Container & Nested Content",
+                        subtitle: "ZIP container, charts, add-ins, embedded packages",
+                        groupKey: "containerNestedContent",
+                        collapsedStates: $collapsedStates,
+                        currentPreset: selectedPreset,
+                        highlightedAnchorID: highlightedAnchorID,
+                        items: registryItems(inGroup: "containerNestedContent"),
+                        onSelectAll: registryGroupAction("containerNestedContent", .all),
+                        onClearAll: registryGroupAction("containerNestedContent", .none),
+                        onInvert: registryGroupAction("containerNestedContent", .invert)
+                    )
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
@@ -665,6 +694,53 @@ struct MetadataCleaningSheet: View {
             selectedPreset = .custom
         }
         action()
+    }
+
+    /// The rows for a group the `fieldRegistry` owns, in registry order.
+    private func registryItems(inGroup group: String) -> [MetadataItem] {
+        MetadataCleaningSettings.fieldRegistry
+            .filter { $0.group == group }
+            .map { field in
+                MetadataItem(
+                    label: field.label,
+                    description: field.fieldDescription,
+                    warning: field.warning,
+                    binding: makeCustomBinding(binding(for: field.keyPath))
+                )
+            }
+    }
+
+    /// A binding onto one settings field, addressed by the registry's keyPath.
+    private func binding(for keyPath: WritableKeyPath<MetadataCleaningSettings, Bool>) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { settings[keyPath: keyPath] },
+            set: { settings[keyPath: keyPath] = $0 }
+        )
+    }
+
+    /// The All/None/Invert header buttons of a registry-built group.
+    enum RegistryGroupAction {
+        case all
+        case none
+        case invert
+    }
+
+    /// One header button, as the closure `MetadataGroupView` takes. A method rather
+    /// than three inline closures per group: the hand-built groups need a
+    /// per-group `selectAllInGroup(...)` call because their membership lives in the
+    /// view, and these do not -- the registry knows which fields are in the group.
+    private func registryGroupAction(_ group: String, _ action: RegistryGroupAction) -> () -> Void {
+        {
+            switchToCustomAndApply {
+                for field in MetadataCleaningSettings.fieldRegistry where field.group == group {
+                    switch action {
+                    case .all: settings[keyPath: field.keyPath] = true
+                    case .none: settings[keyPath: field.keyPath] = false
+                    case .invert: settings[keyPath: field.keyPath].toggle()
+                    }
+                }
+            }
+        }
     }
 
     /// Creates a binding that switches to Custom when modified

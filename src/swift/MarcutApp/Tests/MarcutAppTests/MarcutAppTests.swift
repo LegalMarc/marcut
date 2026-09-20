@@ -4664,6 +4664,44 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// The sheet renders every group the registry names, and the two S6 groups hold
+    /// exactly the fields the plan assigns them. A registry entry in a group the
+    /// sheet does not render would be a setting with an anchor id nothing scrolls to.
+    func testSheetRendersEveryRegistryGroup() {
+        let sheetGroups = Set(MetadataCleaningSheet.groupKeys)
+        let registryGroups = Set(MetadataCleaningSettings.fieldRegistry.map(\.group))
+        XCTAssertEqual(registryGroups, sheetGroups)
+
+        let fingerprints = MetadataCleaningSettings.fieldRegistry
+            .filter { $0.group == "fingerprintsIdentifiers" }
+        let container = MetadataCleaningSettings.fieldRegistry
+            .filter { $0.group == "containerNestedContent" }
+        XCTAssertEqual(fingerprints.count, 16)
+        XCTAssertEqual(container.count, 6)
+        XCTAssertEqual(
+            container.map(\.pythonKey),
+            [
+                "normalize_container", "scrub_nested_packages", "clean_chart_caches",
+                "clean_web_extensions", "clean_alt_chunks", "replace_unparseable_media",
+            ]
+        )
+
+        // Every registry-built row carries its own description; a blank one would
+        // render as an empty second line under the label.
+        for field in fingerprints + container {
+            XCTAssertFalse(field.fieldDescription.isEmpty, "\(field.pythonKey) has no description")
+        }
+
+        // The one row whose warning is a policy statement rather than a formatting
+        // consequence (R4).
+        let labels = MetadataCleaningSettings.field(forPythonKey: "clean_sensitivity_labels")
+        XCTAssertEqual(
+            labels?.warning,
+            "Removing sensitivity labels may violate your organization's information-protection policy. "
+                + "Off in every preset."
+        )
+    }
+
     // MARK: - Metadata settings: the P5/P6 mirror and the R2 upgrade rule
 
     /// The 22 inventory-v2 fields, and the presets they take. Python's
