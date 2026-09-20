@@ -3,12 +3,19 @@
 Status: **Phases P1, S1, P2, P3, P4, P5, P6, P7, P8 and P9 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1), the P5 review closure
 (F1-F15), the P6 review closure (F1-F11, D1, Q1), the P7 review closure
-(F1-F11, below), the seven queued follow-ups (Q1-Q7) and the two P5
-follow-ups (NF1, NF2) are closed**. P8 is the last Python phase: the
+(F1-F11, below), the seven queued follow-ups (Q1-Q7), the two P5
+follow-ups (NF1, NF2) and the final Python fix pass (the P7 and P8 review
+items P7-N1/N2/N3, P8-F1 through P8-F8, and the P9 review items) are
+closed**. The final pass also fixed one shipped defect of its own, in the
+same family as the P5/P6 namespace bugs: `dsp:`, the whole body of
+`word/diagrams/drawing*.xml`, was classed as a Microsoft extension, so
+`clean_microsoft_extension_xml` deleted the visible half of every SmartArt
+graphic from a scrubbed document. P8 is the last Python phase: the
 legacy metadata capture (`pipeline._read_metadata_values` and the
 eighty-eight-row report table it fed) is deleted and the scrub report's
 groups are derived from the one inventory
-(`marcut/legacy_report.py`); `OBJECT_GRAPH_DELEGATES` shrinks 47 -> 13, with
+(`marcut/legacy_report.py`); `OBJECT_GRAPH_DELEGATES` shrinks 47 -> 10 (13 at P8, three more in the
+final fix pass), with
 docProps and `word/settings.xml` moving into stream probes byte-identically;
 and `docs/METADATA_HARDENING.md`'s probe table is generated from the registry
 (`scripts/gen_metadata_inventory_doc.py`). See "P8: the legacy capture, the
