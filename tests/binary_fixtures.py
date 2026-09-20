@@ -429,6 +429,52 @@ def build_tiff_overlapping(*, mode: str = "pixels") -> bytes:
     raise ValueError(f"unknown overlap mode {mode!r}")
 
 
+def build_tiff_many_strips(
+    strips: int, *, fillers: int = 0, declared_strips: int | None = None
+) -> bytes:
+    """A TIFF with ``strips`` ``StripOffsets`` entries and no ``StripByteCounts``.
+
+    Every strip extent then has to be bounded by the next known structure,
+    which is the path that used to scan the whole offset list per strip.
+    ``fillers`` adds out-of-line kept tags so that list is long too, and
+    ``declared_strips`` lets the header claim more strips than the file has
+    bytes for, to exercise the extent cap.
+    """
+    order = "little"
+
+    def _entry(tag: int, field_type: int, count: int, raw: bytes) -> bytes:
+        return (
+            tag.to_bytes(2, order) + field_type.to_bytes(2, order)
+            + count.to_bytes(4, order) + raw
+        )
+
+    entries = 3 + fillers
+    base = 8 + 2 + 12 * entries + 4
+    strip_table = base
+    offsets = bytearray()
+    for index in range(strips):
+        offsets += (base + 4 * strips + 64 + (index % 1000)).to_bytes(4, order)
+    artist_offset = strip_table + len(offsets)
+    artist = TIFF_ARTIST + b"\x00" * 16
+    filler_offset = artist_offset + len(artist)
+
+    body = entries.to_bytes(2, order)
+    body += _entry(256, _SHORT, 1, (8).to_bytes(2, order) + b"\x00\x00")
+    body += _entry(
+        273, _LONG, declared_strips or strips, strip_table.to_bytes(4, order)
+    )
+    body += _entry(315, _ASCII, len(artist), artist_offset.to_bytes(4, order))
+    for index in range(fillers):
+        body += _entry(
+            40000 + index, _UNDEFINED, 8, (filler_offset + 8 * index).to_bytes(4, order)
+        )
+    body += (0).to_bytes(4, order)
+    return (
+        b"II\x2a\x00" + (8).to_bytes(4, order) + bytes(body)
+        + bytes(offsets) + artist + b"\x01\x02\x03\x04\x05\x06\x07\x08" * fillers
+    )
+
+
 def build_unscrubbable_icc_profile() -> bytes:
     """A profile that sniffs as ICC but whose tag table will not parse.
 

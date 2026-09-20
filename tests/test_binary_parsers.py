@@ -11,6 +11,7 @@ unchanged with a reason -- that is the fail-closed contract of
 from __future__ import annotations
 
 import struct
+import time
 import zlib
 
 import pytest
@@ -452,6 +453,68 @@ class TestTiff:
         result = tiff.strip(original)
         assert result.unsupported and "post-strip verification failed" in result.unsupported
         assert result.data == original
+
+    def test_a_strip_table_is_walked_in_linear_time(self):
+        """Bounding every strip by scanning the offset list is quadratic.
+
+        300k strips with no ``StripByteCounts`` took ~7s before the extents
+        were bisected; a 32 MB TIFF can declare a million of them and hang
+        the scrub outright.
+        """
+        original = fx.build_tiff_many_strips(300_000, fillers=500)
+        started = time.perf_counter()
+        result = tiff.strip(original)
+        elapsed = time.perf_counter() - started
+        assert result.changed and result.unsupported is None
+        assert fx.TIFF_ARTIST not in result.data
+        assert len(result.data) == len(original)
+        assert elapsed < 3.0, f"strip took {elapsed:.1f}s"
+
+    def test_more_pixel_extents_than_the_cap_is_unsupported(self, monkeypatch):
+        """Past the cap the file is refused, not walked.
+
+        The cap is checked against the declared count before the offsets are
+        materialised, so a header claiming millions of strips costs nothing.
+        """
+        original = fx.build_tiff_many_strips(8)
+        monkeypatch.setattr(tiff, "MAX_PIXEL_EXTENTS", 4)
+        result = tiff.strip(original)
+        assert result.unsupported == "tiff: more than 4 pixel extents"
+        assert result.data == original and not result.changed
+
+    def test_under_the_cap_the_same_file_strips(self):
+        original = fx.build_tiff_many_strips(8)
+        result = tiff.strip(original)
+        assert result.changed and result.unsupported is None
+
+    @pytest.mark.parametrize(
+        "ranges, expected",
+        [
+            ([], []),
+            ([(10, 5), (12, 4)], [(10, 16)]),
+            ([(12, 4), (10, 5)], [(10, 16)]),
+            ([(10, 5), (15, 5)], [(10, 20)]),
+            ([(10, 5), (20, 5), (0, 0)], [(10, 15), (20, 25)]),
+        ],
+    )
+    def test_merge_ranges_sorts_and_coalesces(self, ranges, expected):
+        merged = tiff._merge_ranges(ranges)
+        assert list(zip(merged.starts, merged.ends)) == expected
+
+    @pytest.mark.parametrize(
+        "candidate, expected",
+        [
+            ((0, 10), False),
+            ((0, 11), True),
+            ((14, 1), True),
+            ((15, 5), False),
+            ((20, 0), False),
+            ((5, 100), True),
+        ],
+    )
+    def test_intersects_matches_a_linear_scan(self, candidate, expected):
+        index = tiff._merge_ranges([(10, 5), (30, 5)])
+        assert tiff._intersects(candidate, index) is expected
 
     def test_out_of_range_value_offset_is_unsupported(self):
         original = bytearray(fx.build_tiff())

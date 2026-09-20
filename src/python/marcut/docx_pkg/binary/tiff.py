@@ -20,8 +20,9 @@ it is reported ``unsupported`` rather than half-parsed.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Set, Tuple
 
 from . import icc
 from ._reader import MAX_ENTRIES, BoundedReader
@@ -275,6 +276,12 @@ def _entry_values(data: bytes, entry: _Entry, little: bool) -> List[int]:
     ]
 
 
+#: A TIFF may declare one strip per scanline; a 32 MB file can therefore
+#: claim a million of them. Past this the file is refused rather than walked,
+#: so no input turns a scrub into a hang.
+MAX_PIXEL_EXTENTS = 1_000_000
+
+
 def _structure_offsets(directories) -> List[int]:
     """Every offset a directory or an out-of-line value starts at.
 
@@ -306,6 +313,8 @@ def _pixel_extents(data: bytes, directories, little: bool) -> List[Tuple[int, in
             entry = by_tag.get(offsets_tag)
             if entry is None:
                 continue
+            if len(extents) + entry.count > MAX_PIXEL_EXTENTS:
+                raise BinaryParseError(f"more than {MAX_PIXEL_EXTENTS} pixel extents")
             starts = _entry_values(data, entry, little)
             counts_entry = by_tag.get(counts_tag)
             counts = _entry_values(data, counts_entry, little) if counts_entry is not None else []
@@ -315,7 +324,12 @@ def _pixel_extents(data: bytes, directories, little: bool) -> List[Tuple[int, in
                 if index < len(counts) and counts[index] > 0:
                     length = counts[index]
                 else:
-                    length = min((o for o in known if o > start), default=len(data)) - start
+                    # The next known structure after `start`, by binary search:
+                    # a linear scan of `known` per strip is quadratic, and a
+                    # 32 MB TIFF can declare a million of them.
+                    position = bisect_right(known, start)
+                    following = known[position] if position < len(known) else len(data)
+                    length = following - start
                 if length > 0:
                     extents.append((start, min(length, len(data) - start)))
     return extents
@@ -356,10 +370,39 @@ def _removal_ranges(
     return [(start, length) for start, length in ranges if length > 0]
 
 
-def _intersects(candidate: Tuple[int, int], ranges: List[Tuple[int, int]]) -> bool:
+class _RangeIndex(NamedTuple):
+    """Sorted, non-overlapping byte ranges, ready for binary search.
+
+    ``starts`` and ``ends`` are parallel: merging once and searching lets
+    `_intersects` skip the scan over every range that made a strip over a
+    TIFF with hundreds of thousands of strips quadratic.
+    """
+
+    starts: List[int]
+    ends: List[int]
+
+
+def _merge_ranges(ranges: List[Tuple[int, int]]) -> _RangeIndex:
+    """``[(start, length)]`` -> a `_RangeIndex` of merged ``[start, end)``."""
+    starts: List[int] = []
+    ends: List[int] = []
+    for start, end in sorted((s, s + n) for s, n in ranges if n > 0):
+        if ends and start <= ends[-1]:
+            ends[-1] = max(ends[-1], end)
+            continue
+        starts.append(start)
+        ends.append(end)
+    return _RangeIndex(starts, ends)
+
+
+def _intersects(candidate: Tuple[int, int], index: _RangeIndex) -> bool:
+    """Does ``(start, length)`` touch any range in a `_merge_ranges` result?"""
     start, length = candidate
     end = start + length
-    return any(start < other + size and other < end for other, size in ranges)
+    if end <= start or not index.starts:
+        return False
+    position = bisect_left(index.starts, end)
+    return position > 0 and index.ends[position - 1] > start
 
 
 def _verify_pixels(original: bytes, stripped: bytes) -> None:
@@ -478,7 +521,8 @@ def strip(data: bytes) -> StripResult:
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"tiff: {exc}")
 
-    if any(_intersects(candidate, protected) for candidate in removals):
+    merged_protected = _merge_ranges(protected)
+    if any(_intersects(candidate, merged_protected) for candidate in removals):
         return StripResult.untouched(data, "tiff: removed value overlaps retained data")
 
     buffer = bytearray(data)
