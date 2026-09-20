@@ -40,9 +40,17 @@ _VARIANTS = [
 #: story-part surfaces P5 added get a separate builder and separate
 #: snapshots. ``maximum`` differs from the defaults only in the two date
 #: fields, which is exactly what the second snapshot pins.
+#:
+#: ``balanced`` is the only preset that reaches three branches the other
+#: two never take, each of which a P5 review item was found in: comments
+#: are retained, so paragraph ids are *renumbered* rather than removed;
+#: ``clean_field_caches`` is off, so a cache survives; and
+#: ``clean_alt_chunks`` is off, so the imported chunk stays and is
+#: reported as an unscanned leak instead of being deleted.
 _V2_VARIANTS = [
     ("kitchen_sink_v2_default", MetadataCleaningSettings()),
     ("kitchen_sink_v2_maximum", MetadataCleaningSettings.from_preset("maximum")),
+    ("kitchen_sink_v2_balanced", MetadataCleaningSettings.from_preset("balanced")),
 ]
 
 
