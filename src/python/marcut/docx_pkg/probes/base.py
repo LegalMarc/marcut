@@ -263,6 +263,18 @@ class RemovalPlan:
     #: makes both pruning passes conservative: nothing is removed rather
     #: than something still in use.
     reference_scan_complete: bool = True
+    #: Ids of the comments that survive this scrub, resolved in the plan
+    #: phase from ``word/comments.xml`` (empty when the comments parts are
+    #: removed outright). The stream phase prunes every
+    #: ``w:commentReference``/``w:commentRangeStart``/``w:commentRangeEnd``
+    #: whose ``w:id`` is not in it -- a marker naming a comment that is
+    #: gone is a dangling reference, which ``validate_package`` reports as
+    #: ``COMMENT_REF_DANGLING``.
+    surviving_comment_ids: set = field(default_factory=set)
+    #: False when ``word/comments.xml`` could not be read in the plan
+    #: phase, which makes the marker pass do nothing rather than delete a
+    #: marker whose comment may still exist.
+    comment_scan_complete: bool = True
     style_id_map: Dict[str, str] = field(default_factory=dict)
     style_name_map: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)

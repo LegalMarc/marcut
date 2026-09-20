@@ -26,20 +26,6 @@ from tests.docx_io_golden import fixtures as fx
 
 V = fx.V2_P6_VALUES
 
-#: Integrity codes these tests do not hold the raw ZIP pass to, because the
-#: element they are about is removed on the *object graph* rather than in
-#: the stream: ``clean_review_comments_*`` deletes ``word/comments*`` here
-#: and ``MetadataHardener`` deletes the ``w:commentReference`` that named
-#: each comment. Driving ``rewrite_docx_zip`` alone -- which is what these
-#: tests do, to isolate one probe -- therefore leaves the references
-#: behind, and the full pipeline does not (``scrub_metadata_only`` over the
-#: sample corpus produces no new issue of this code). Recorded as an open
-#: question in ``docs/design/metadata_inventory_v2.md``'s P6 section: the
-#: comment-reference removal belongs in the stream pass for the same
-#: reason the header-reference one now does.
-_OBJECT_GRAPH_OWNED_CODES = frozenset({"COMMENT_REF_DANGLING"})
-
-
 @pytest.fixture(scope="module")
 def fixture_docx(tmp_path_factory) -> Path:
     path = tmp_path_factory.mktemp("p6") / "kitchen_sink_v2.docx"
@@ -62,7 +48,7 @@ def _new_issues(fixture: Path, target: Path):
     pre = _baseline_issues(fixture)
     return [
         i for i in validate_package(str(target)).issues
-        if (i.code, i.part) not in pre and i.code not in _OBJECT_GRAPH_OWNED_CODES
+        if (i.code, i.part) not in pre
     ]
 
 

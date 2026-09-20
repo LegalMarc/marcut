@@ -399,3 +399,85 @@ class TestThemeCustomColourNames:
         assert b"Acme Gold" not in rewritten
         # The palette itself is kept: only the names identified the firm.
         assert b"46535B" in rewritten and b"C8A15B" in rewritten
+
+
+# -- F9/Q1: comment markers are pruned in the stream pass -------------------
+
+_COMMENTS_XML = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:comments xmlns:w="{_W}">'
+    f'<w:comment w:id="1" w:author="Dana Reviewer" w:date="2025-04-03T14:22:00Z">'
+    f"<w:p><w:r><w:t>Check this clause.</w:t></w:r></w:p></w:comment>"
+    f"</w:comments>"
+).encode()
+
+
+@pytest.fixture()
+def commented_docx(tmp_path: Path) -> Path:
+    path = _base_docx(tmp_path, "commented.docx")
+    with zipfile.ZipFile(path) as zin:
+        document = zin.read("word/document.xml").decode()
+        rels = zin.read("word/_rels/document.xml.rels")
+        content_types = zin.read("[Content_Types].xml")
+    document = document.replace(
+        "</w:body>",
+        f'<w:p xmlns:w="{_W}">'
+        f'<w:commentRangeStart w:id="1"/><w:r><w:t>Clause 4.</w:t></w:r>'
+        f'<w:commentRangeEnd w:id="1"/>'
+        f'<w:r><w:commentReference w:id="1"/></w:r></w:p></w:body>',
+        1,
+    )
+    rels = _add_relationship(rels, "rIdComments", f"{_R_NS}/comments", "comments.xml")
+    content_types = _add_override(
+        content_types, "/word/comments.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml",
+    )
+    _patch_zip(
+        path,
+        {"word/document.xml": document.encode(),
+         "word/_rels/document.xml.rels": rels,
+         "[Content_Types].xml": content_types},
+        {"word/comments.xml": _COMMENTS_XML},
+    )
+    return path
+
+
+class TestCommentMarkersInTheStreamPass:
+    def test_the_input_validates(self, commented_docx: Path):
+        assert validate_package(str(commented_docx)).ok
+
+    def test_a_raw_rewrite_leaves_no_dangling_marker(self, commented_docx: Path):
+        parts = _scrub(
+            commented_docx,
+            clean_review_comments_visible=True,
+            clean_review_comments_hidden=True,
+        )
+        assert "word/comments.xml" not in parts
+        document = parts["word/document.xml"]
+        for marker in (b"commentReference", b"commentRangeStart", b"commentRangeEnd"):
+            assert marker not in document, marker
+        result = validate_package(str(commented_docx))
+        assert not [i for i in result.issues if i.code == "COMMENT_REF_DANGLING"]
+
+    def test_markers_survive_while_their_comment_does(self, commented_docx: Path):
+        parts = _scrub(commented_docx, clean_review_comments_visible=False)
+        assert b"commentReference" in parts["word/document.xml"]
+
+    def test_the_full_pipeline_is_idempotent_with_the_object_graph_pass(
+        self, commented_docx: Path, tmp_path: Path
+    ):
+        """The hardener runs first and removes the markers; the stream pass
+        must then find nothing left to do rather than fail."""
+        from marcut.docx_io import DocxMap
+
+        out = tmp_path / "scrubbed.docx"
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        docx_map = DocxMap.load(str(commented_docx))
+        docx_map.scrub_metadata(settings)
+        docx_map.save(str(out))
+
+        with zipfile.ZipFile(out) as zin:
+            document = zin.read("word/document.xml")
+        assert b"commentReference" not in document
+        result = validate_package(str(out))
+        assert not [i for i in result.issues if i.code == "COMMENT_REF_DANGLING"]

@@ -49,6 +49,18 @@ _W15_AUTHOR = f"{{{_W15}}}author"
 _W15_USER_ID = f"{{{_W15}}}userId"
 _W15_PROVIDER = f"{{{_W15}}}providerId"
 _DATE_UTC = f"{{{_W16CEX}}}dateUtc"
+_COMMENT = f"{{{_W}}}comment"
+_W_ID = f"{{{_W}}}id"
+_COMMENT_MARKER_TAGS = (
+    f"{{{_W}}}commentReference",
+    f"{{{_W}}}commentRangeStart",
+    f"{{{_W}}}commentRangeEnd",
+)
+
+#: Largest comments part the plan phase will parse, the same bound and the
+#: same reasoning as ``story.MAX_BOOKMARK_SCAN_BYTES``: over it the marker
+#: pass does nothing rather than delete a marker whose comment may exist.
+MAX_COMMENT_SCAN_BYTES = 4 * 1024 * 1024
 
 
 def _is_people_part(name: str) -> bool:
@@ -57,6 +69,18 @@ def _is_people_part(name: str) -> bool:
 
 def _is_comments_extensible(name: str) -> bool:
     return name.lower() == COMMENTS_EXTENSIBLE_PART
+
+
+def _is_comments_part(name: str) -> bool:
+    """``word/comments.xml`` and the glossary's, where the comments live."""
+    lowered = name.lower()
+    return lowered in ("word/comments.xml", "word/glossary/comments.xml")
+
+
+def _any_comment_removal(settings) -> bool:
+    return bool(
+        settings.clean_review_comments_visible or settings.clean_review_comments_hidden
+    )
 
 
 def _people_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
@@ -271,12 +295,117 @@ class CommentsExtensibleProbe:
         return True
 
 
+class CommentMarkersProbe:
+    """The ``w:commentReference`` family, in the stream pass.
+
+    A comment lives in ``word/comments.xml``; what points at it is a
+    ``w:commentRangeStart``/``w:commentRangeEnd`` pair and a
+    ``w:commentReference``, all three in the story part, all three naming
+    the comment by ``w:id``. Remove the comment and leave the markers and
+    the ``w:id`` dangles, which ``validate_package`` reports as
+    ``COMMENT_REF_DANGLING``.
+
+    ``MetadataHardener`` has always stripped them on the object graph, and
+    the shipped pipeline runs that pass first -- so no released output was
+    affected. But a bare ``rewrite_docx_zip()`` skips the hardener, and the
+    stream pass is where every other reference-to-a-removed-part decision
+    now lives (``container.HeadersFootersProbe``, for exactly the same
+    defect). Both passes are idempotent with respect to each other:
+    whichever runs first removes the markers and the other finds none.
+    """
+
+    id = "comments.markers"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="w:commentReference/w:commentRangeStart/w:commentRangeEnd markers",
+        category=Category.IDENTITY,
+        default_severity=Severity.LOW,
+        settings=("clean_review_comments_visible", "clean_review_comments_hidden"),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Visible Review Comments",
+        parts=("word/document.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "A comment marker that names a comment this scrub removed is a "
+            "dangling reference, and Word offers to repair the document."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        del pkg, ctx
+        # The comments themselves are reported by ``container.comments_*``;
+        # a marker is the pointer, not a surface of its own.
+        return []
+
+    def plan(self, zin, items, settings):
+        """Resolve which comment ids survive, from the comments parts alone."""
+        from ..zip_postprocess import part_is_removed_by_settings
+        from ..xml_utils import _safe_fromstring
+        from .base import RemovalPlan
+
+        plan = RemovalPlan()
+        if not _any_comment_removal(settings):
+            return plan
+        for item in items:
+            if not _is_comments_part(item.filename):
+                continue
+            if part_is_removed_by_settings(item.filename, settings):
+                continue
+            if item.file_size > MAX_COMMENT_SCAN_BYTES:
+                plan.comment_scan_complete = False
+                continue
+            try:
+                root = _safe_fromstring(zin.read(item.filename))
+            except Exception:
+                plan.comment_scan_complete = False
+                continue
+            for comment in root.iter(_COMMENT):
+                value = comment.get(_W_ID)
+                if value is not None:
+                    plan.surviving_comment_ids.add(value)
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        from .story import is_story_entry
+
+        if not _any_comment_removal(settings) or not plan.comment_scan_complete:
+            return False
+        if not is_story_entry(editor.name) or _is_comments_part(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        surviving = plan.surviving_comment_ids
+        removed = 0
+        for tag in _COMMENT_MARKER_TAGS:
+            for element in list(root.iter(tag)):
+                if element.get(_W_ID) in surviving:
+                    continue
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} marker(s) naming a removed comment",
+            locator_value="w:commentReference | w:commentRangeStart | w:commentRangeEnd",
+        )
+        return True
+
+
 def build_probes() -> List[Any]:
-    return [PeopleIdentitiesProbe(), CommentsExtensibleProbe()]
+    return [PeopleIdentitiesProbe(), CommentsExtensibleProbe(), CommentMarkersProbe()]
 
 
 __all__ = [
     "COMMENTS_EXTENSIBLE_PART",
+    "CommentMarkersProbe",
     "CommentsExtensibleProbe",
     "PEOPLE_PART",
     "PeopleIdentitiesProbe",

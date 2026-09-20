@@ -449,6 +449,12 @@ _DS_ITEM_ID = f"{{{_DS_NS}}}itemID"
 _P6_MARKERS = (
     b"headerReference", b"footerReference", b"docId",
     b"documentProtection", b"writeProtection", b"itemID",
+    b"commentReference", b"commentRangeStart", b"commentRangeEnd",
+)
+
+_COMMENT_MARKER_TAGS = tuple(
+    f"{{{_W_NS}}}{local}" for local in
+    ("commentReference", "commentRangeStart", "commentRangeEnd")
 )
 
 
@@ -484,6 +490,16 @@ def _p6_normalized(data: bytes, kw: Dict[str, bool], rel_ids: set):
                 parent = element.getparent()
                 if parent is not None:
                     parent.remove(element)
+    if kw.get("clean_review_comments_visible") and kw.get("clean_review_comments_hidden"):
+        # Both on removes word/comments* outright, so no comment survives
+        # and every marker naming one is dangling. The frozen copy left
+        # them in the story part (it only ever removed them on the object
+        # graph); the stream pass now prunes them (P6-F9).
+        for tag in _COMMENT_MARKER_TAGS:
+            for element in list(root.iter(tag)):
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
     return _canonical(root)
 
 
@@ -502,7 +518,9 @@ def _compose_p6(
     """
     if not any(kw.get(name) for name in (
         "clean_headers_footers", "clean_document_guid", "clean_doc_security",
-    )):
+    )) and not (
+        kw.get("clean_review_comments_visible") and kw.get("clean_review_comments_hidden")
+    ):
         return old_bytes, new_bytes
     if not any(marker in old_bytes for marker in _P6_MARKERS):
         return old_bytes, new_bytes

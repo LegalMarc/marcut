@@ -1001,6 +1001,10 @@ def rewrite_docx_zip(
                 plan.reference_scan_complete = (
                     plan.reference_scan_complete and produced.reference_scan_complete
                 )
+                plan.surviving_comment_ids.update(produced.surviving_comment_ids)
+                plan.comment_scan_complete = (
+                    plan.comment_scan_complete and produced.comment_scan_complete
+                )
                 for part_name, rel_ids in produced.quarantine_refs.items():
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
                 for part_name, rel_ids in produced.removed_header_refs.items():
