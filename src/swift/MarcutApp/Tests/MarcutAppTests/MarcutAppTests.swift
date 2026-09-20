@@ -5320,6 +5320,12 @@ final class MarcutAppTests: XCTestCase {
 
         XCTAssertEqual(anomalies.count, 2, "both codeless findings must survive the merge")
         XCTAssertEqual(Set(anomalies.map(\.id)).count, 2, "each codeless finding needs its own Identifiable id")
+        XCTAssertEqual(
+            Set(anomalies.map(\.code)).count, 1,
+            "their codes collide, which is why TimelineSectionView keys the anomaly row's "
+                + "accessibility identifier on `id` rather than on `code`"
+        )
+
         XCTAssertEqual(Set(anomalies.map(\.title)), ["First anomaly detail.", "Second anomaly detail."],
                        "a blank title falls back to the finding's own detail text, not a blank string")
     }

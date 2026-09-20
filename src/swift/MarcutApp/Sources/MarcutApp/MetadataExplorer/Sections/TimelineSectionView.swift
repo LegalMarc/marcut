@@ -146,7 +146,11 @@ struct TimelineSectionView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).fill(anomaly.severity.color.opacity(0.08)))
-        .accessibilityIdentifier("explorer.timeline.anomaly.\(anomaly.code)")
+        // `anomaly.id`, not `anomaly.code`: a codeless Python finding writes the same
+        // literal `code` for every finding (see `Anomaly.id`'s doc comment), so keying
+        // the identifier on `code` gave several rows one identifier.
+        .accessibilityIdentifier("explorer.timeline.anomaly.\(anomaly.id)")
+
     }
 
     private func observationID(for anomaly: TimelineAnalyzer.Anomaly) -> String? {
