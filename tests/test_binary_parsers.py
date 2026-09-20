@@ -1024,6 +1024,26 @@ class TestPdfInfo:
         assert pdf_info.strip(b"not a pdf").unsupported is not None
         assert pdf_info.inspect(b"not a pdf") == []
 
+    def test_a_compressed_metadata_stream_is_reported_partial(self):
+        """F3: a Flate-encoded XMP packet is invisible, so it must be said.
+
+        The packet scan looks for ``<?xpacket``; a compressed
+        ``/Type /Metadata`` stream contains no such bytes, so the author
+        inside it survived a scrub that reported nothing at all.
+        """
+        data = fx.build_pdf(compressed_metadata=True)
+        assert fx.PDF_COMPRESSED_AUTHOR.encode("ascii") not in data
+
+        result = pdf_info.strip(data)
+
+        assert any("compressed XMP metadata stream" in p for p in result.partial), (
+            result.partial
+        )
+        assert not any(
+            "compressed XMP metadata stream" in p
+            for p in pdf_info.strip(fx.build_pdf()).partial
+        )
+
     def test_object_streams_are_reported_partial(self):
         data = fx.build_pdf().replace(b"/Type /Catalog", b"/Type /ObjStm")
         result = pdf_info.strip(data)

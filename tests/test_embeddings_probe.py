@@ -293,6 +293,19 @@ class TestScrub:
         assert bfx.PDF_XMP_AUTHOR.encode("utf-8") not in after
         assert pdf_info.inspect(after) == []
 
+    def test_a_compressed_pdf_metadata_stream_reaches_the_warnings(self):
+        """F3: the probe surfaces what the PDF parser could not reach."""
+        from marcut.docx_pkg.probes.base import PartEditor, RemovalPlan, ScrubContext
+
+        editor = PartEditor(PDF_PART, bfx.build_pdf(compressed_metadata=True))
+        settings = _scrub_settings()
+        ctx = ScrubContext(settings=settings)
+
+        EmbeddingsProbe().apply(editor, settings, RemovalPlan(), ctx)
+
+        details = " ".join(str(w.get("details", "")) for w in ctx.warnings)
+        assert "compressed XMP metadata stream" in details, ctx.warnings
+
     def test_the_outer_package_is_still_valid(self, embeddings_docx):
         rewrite_docx_zip(embeddings_docx, _scrub_settings())
         result = validate_package(embeddings_docx)

@@ -25,9 +25,11 @@ written either as a reference or as a direct dictionary) is reported
 ``unsupported`` and left alone: its strings are ciphertext, and
 overwriting them would corrupt the file without removing anything. And a PDF
 that keeps objects in **object streams** (``/ObjStm``, compressed) may hold
-an ``/Info`` dictionary this module cannot see; whatever is visible is
-inspected and scrubbed, and the result is reported ``partial`` so the
-report says so rather than implying the PDF came out clean.
+an ``/Info`` dictionary this module cannot see; the same goes for a
+``/Type /Metadata`` stream that carries a ``/Filter``, whose XMP packet is
+compressed and so invisible to the packet scan. Whatever is visible is
+inspected and scrubbed, and each of those cases is reported ``partial`` so
+the report says so rather than implying the PDF came out clean.
 """
 
 from __future__ import annotations
@@ -84,6 +86,8 @@ _INFO_REF = re.compile(rb"/Info\s+(\d+)\s+(\d+)\s*R")
 #: overwriting ciphertext strings in a file this module must refuse (F2).
 _ENCRYPT = re.compile(rb"/Encrypt(?![A-Za-z0-9])")
 _OBJECT_STREAM = re.compile(rb"/Type\s*/ObjStm")
+_METADATA_TYPE = re.compile(rb"/Type\s*/Metadata")
+_FILTER = re.compile(rb"/Filter\s*(?:/|\[)")
 _XPACKET_BEGIN = re.compile(rb"<\?xpacket begin=.{0,64}?\?>", re.DOTALL)
 _XPACKET_END = re.compile(rb"<\?xpacket end=.{0,16}?\?>", re.DOTALL)
 
@@ -208,6 +212,32 @@ def _xmp_packets(data: bytes) -> List[Tuple[int, int, bytes]]:
     return packets
 
 
+def _compressed_metadata_streams(data: bytes) -> int:
+    """How many ``/Type /Metadata`` streams are compressed (F3).
+
+    An XMP packet is normally stored uncompressed precisely so a reader can
+    find it without parsing the PDF -- that is the one this module scrubs.
+    A producer is free to Flate-encode it instead, and then the packet is
+    invisible here: nothing in the file reads as ``<?xpacket``, so the scrub
+    silently ships the author and the document id it holds. Inflating it
+    would mean re-deflating to the same length afterwards, which no
+    compressor guarantees, so the stream is left alone and *reported*
+    instead (ADR 0003).
+    """
+    count = 0
+    for match in _METADATA_TYPE.finditer(data):
+        if count >= MAX_XMP_PACKETS:
+            break
+        start = data.rfind(b"obj", max(0, match.start() - MAX_OBJECT_BYTES), match.start())
+        start = start + 3 if start >= 0 else max(0, match.start() - MAX_OBJECT_BYTES)
+        end = data.find(b"stream", match.end())
+        if end < 0 or end - match.end() > MAX_OBJECT_BYTES:
+            continue
+        if _FILTER.search(data[start:end]):
+            count += 1
+    return count
+
+
 def _guard(data: bytes) -> None:
     if not is_pdf(data):
         raise BinaryParseError("not a PDF header")
@@ -284,6 +314,11 @@ def strip(data: bytes) -> StripResult:
     if _OBJECT_STREAM.search(data):
         partial.append(
             "PDF object streams may hold an /Info dictionary Marcut cannot see"
+        )
+    compressed_metadata = _compressed_metadata_streams(data)
+    if compressed_metadata:
+        partial.append(
+            f"compressed XMP metadata stream not scrubbed ({compressed_metadata})"
         )
     if not removed:
         return StripResult(data=data, changed=False, partial=partial)

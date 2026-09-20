@@ -1075,6 +1075,8 @@ PDF_CREATOR = "Microsoft Word for Microsoft 365"
 PDF_PRODUCER = "Acrobat Distiller 23.0"
 PDF_DATE = "D:20240304050607+00'00'"
 PDF_XMP_AUTHOR = "jane.example@example.com"
+#: The author hidden inside the Flate-encoded ``/Type /Metadata`` stream.
+PDF_COMPRESSED_AUTHOR = "compressed.jane@example.com"
 
 _XMP_TEMPLATE = (
     '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
@@ -1095,6 +1097,7 @@ def build_pdf(
     hex_title: bool = False,
     encrypted: bool = False,
     encrypted_direct: bool = False,
+    compressed_metadata: bool = False,
 ) -> bytes:
     """A small but structurally coherent PDF with metadata in both places.
 
@@ -1121,6 +1124,20 @@ def build_pdf(
     if with_xmp:
         packet = _XMP_TEMPLATE.format(author=PDF_XMP_AUTHOR)
         parts.append(f"3 0 obj\n<< /Type /Metadata /Subtype /XML >>\nstream\n{packet}\nendstream\nendobj\n")
+    if compressed_metadata:
+        # A Flate-encoded XMP packet: nothing in the file reads as
+        # ``<?xpacket``, so the packet scan cannot see it at all (F3).
+        import zlib
+
+        blob = zlib.compress(
+            _XMP_TEMPLATE.format(author=PDF_COMPRESSED_AUTHOR).encode("utf-8")
+        )
+        parts.append(
+            "4 0 obj\n<< /Type /Metadata /Subtype /XML /Filter /FlateDecode "
+            f"/Length {len(blob)} >>\nstream\n"
+        )
+        parts.append(blob)
+        parts.append("\nendstream\nendobj\n")
     trailer = "trailer\n<< /Size 4 /Root 2 0 R /Info 1 0 R"
     if encrypted:
         trailer += " /Encrypt 5 0 R"
@@ -1136,4 +1153,6 @@ def build_pdf(
             "1 0 obj\n<< /Author (Second Example) /Producer (Ghostscript) >>\nendobj\n"
             "trailer\n<< /Size 4 /Root 2 0 R /Info 1 0 R /Prev 0 >>\nstartxref\n0\n%%EOF\n"
         )
-    return "".join(parts).encode("utf-8")
+    return b"".join(
+        part if isinstance(part, bytes) else part.encode("utf-8") for part in parts
+    )
