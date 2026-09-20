@@ -40,6 +40,11 @@ _DSP_SP = f"{{{DSP_NS}}}sp"
 _DSP_TXBODY = f"{{{DSP_NS}}}txBody"
 _A_P = f"{{{A_NS}}}p"
 _A_T = f"{{{A_NS}}}t"
+#: A DrawingML line break inside an ``a:p``. It is a sibling of the
+#: ``a:r`` runs, not a child of one, and it renders as a line break in the
+#: shape -- exactly what ``w:br`` does in a ``w:p``, which python-docx
+#: renders as ``"\n"`` in ``Run.text``.
+_A_BR = f"{{{A_NS}}}br"
 
 #: Prefix of every part the diagram scan considers, matched
 #: case-insensitively on the package-relative name.
@@ -529,7 +534,18 @@ class DocumentIndex:
             start = len(self.text)
             for para in self._diagram_paragraphs(name, root):
                 appended = False
-                for node in para.iter(_A_T):
+                # ``a:t`` and ``a:br`` together, in document order: a line
+                # break inside a shape is a break in the text, and
+                # indexing only the ``a:t`` nodes ran the two lines
+                # together -- "John<a:br/>Smith" indexed as "JohnSmith",
+                # which no name or address rule can match, and a rule that
+                # did match matched across a break that is not there.
+                for node in para.iter(_A_T, _A_BR):
+                    if node.tag == _A_BR:
+                        self.text += "\n"
+                        self.index.append(("break", None, None))
+                        appended = True
+                        continue
                     run = DiagramTextRun(node, diagram)
                     value = run.text
                     for i, ch in enumerate(value):

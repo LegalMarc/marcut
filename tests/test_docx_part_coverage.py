@@ -643,6 +643,93 @@ class TestDocxPartRedactionCoverage(unittest.TestCase):
         self.assertIsNone(dm.diagram_part_at(0))
         self.assertIsNone(dm.diagram_part_at(len(dm.text) + 10))
 
+    def _line_break_diagram_docx(self) -> str:
+        """A one-diagram package whose data part has an ``a:br`` between
+        two runs -- how Word stores a two-line node in an org chart."""
+        path = os.path.join(self.work_dir, "linebreak.docx")
+        doc = Document()
+        doc.add_paragraph("Body text.")
+        doc.save(path)
+        data = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode()
+            + b'" xmlns:a="' + A_NS.encode() + b'">'
+            b'<dgm:ptLst><dgm:pt modelId="{01}"><dgm:t>'
+            b'<a:p><a:r><a:t>John</a:t></a:r><a:br/>'
+            b'<a:r><a:t>Smith</a:t></a:r></a:p>'
+            b'</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+        )
+        content_types = self._add_content_type_override(
+            self._read_zip_entry(path, "[Content_Types].xml"),
+            "/word/diagrams/data1.xml", DIAGRAM_DATA_CT,
+        )
+        doc_rels = self._add_relationship(
+            self._read_zip_entry(path, "word/_rels/document.xml.rels"),
+            "rIdDiagram1", DIAGRAM_DATA_RELTYPE, "diagrams/data1.xml",
+        )
+        self._patch_zip(
+            path,
+            {
+                "[Content_Types].xml": content_types,
+                "word/_rels/document.xml.rels": doc_rels,
+            },
+            {"word/diagrams/data1.xml": data},
+        )
+        return path
+
+    def test_a_diagram_line_break_separates_the_two_lines(self):
+        """``a:br`` is a break in the text, and the index has to say so.
+
+        Indexing only the ``a:t`` nodes ran the lines together --
+        "John<a:br/>Smith" indexed as "JohnSmith" -- so no name or address
+        rule could match either line, and a rule that did match matched
+        across a break that is not on screen.
+        """
+        from marcut.docx_pkg.document import DocxMap
+
+        dm = DocxMap.load(self._line_break_diagram_docx())
+        self.assertIn("John\nSmith", dm.text)
+        self.assertNotIn("JohnSmith", dm.text)
+
+        start, end, name = dm._index.diagram_ranges[0]
+        self.assertEqual(name, "word/diagrams/data1.xml")
+        slice_text = dm.text[start:end]
+        self.assertEqual(slice_text, "John\nSmith\n")
+        # The break carries an index entry of its own, so every character
+        # offset still maps back to the node it came from.
+        self.assertEqual(len(dm.index), len(dm.text))
+        for offset in range(start, end):
+            entry = dm.index[offset]
+            if entry[0] == "break":
+                self.assertEqual(dm.text[offset], "\n")
+                continue
+            _para, run, char_index = entry
+            self.assertEqual(run.text[char_index], dm.text[offset])
+        breaks = [
+            offset for offset in range(start, end)
+            if dm.index[offset][0] == "break"
+        ]
+        self.assertEqual([dm.text[offset] for offset in breaks], ["\n", "\n"])
+
+    def test_a_replacement_after_a_diagram_line_break_lands_in_the_right_run(self):
+        """The break must not shift the offsets the replacement uses."""
+        from marcut.docx_pkg.document import DocxMap
+
+        path = self._line_break_diagram_docx()
+        dm = DocxMap.load(path)
+        start = dm.text.index("Smith")
+        dm.apply_replacements(
+            [{"start": start, "end": start + len("Smith"), "replacement": "[NAME_1]"}],
+            track_changes=True,
+        )
+        out = os.path.join(self.work_dir, "linebreak_out.docx")
+        dm.save(out)
+        with zipfile.ZipFile(out) as zf:
+            raw = zf.read("word/diagrams/data1.xml").decode("utf-8")
+        self.assertIn("[NAME_1]", raw)
+        self.assertNotIn(">Smith<", raw)
+        self.assertIn(">John<", raw)
+
     def test_a_document_without_diagrams_is_untouched(self):
         """No diagram parts, no warning, no report key -- the P9 code path
         must be invisible to the overwhelming majority of documents."""

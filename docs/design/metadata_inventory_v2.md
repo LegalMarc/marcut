@@ -2426,7 +2426,16 @@ over every `word/diagrams/*.xml` part in the package: `dgm:pt//a:t` in a
 data part (the diagram's own model) and `dsp:txBody//a:t` in a drawing
 part (Word's cached rendering). Per-`a:t` granularity, one paragraph
 terminator per `a:p`, so offsets map back to the exact node they came
-from. Rules and LLM detection see the text like any other, and the
+from. `a:br` is indexed alongside `a:t`, in document order, as a newline
+plus a `("break", None, None)` index entry -- the same shape the
+WordprocessingML scan writes for a paragraph, and what python-docx renders
+`w:br` as inside `Run.text`. Without it a two-line node ("John", break,
+"Smith" -- how Word stores a name and a title in one org-chart box)
+indexed as `JohnSmith`: no name or address rule can match that, and a rule
+that does match has matched across a break that is not on screen. The v2
+goldens did not move, because the kitchen sink's diagram has no `a:br`;
+any document that does gains exactly the new break entries in its
+text/index snapshot. Rules and LLM detection see the text like any other, and the
 consistency pass -- which runs over `dm.text` -- covers diagram parts for
 free.
 
