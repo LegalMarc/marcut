@@ -102,19 +102,20 @@ final class DocumentShareService {
         }
 
         let finalURL = DocumentRedactionViewModel.finalRedactedCopyURL(for: sourceURL)
-        // Snapshot/restore exactly the keys `applyMetadataSettingsEnvironment` touches --
-        // read from `ProcessRunner.metadataSettingsEnvironmentKeys` rather than a
-        // hand-maintained list here, so the two cannot drift apart (F2). Note this share
+        // Snapshot/restore exactly the keys `applyMetadataSettingsEnvironment` touches, via
+        // `ProcessRunner`'s shared helpers -- they live beside the key list and the apply they
+        // undo, so this path and `ProcessRunner.scrubDocumentMetadataOnly`'s one-shot
+        // `overridingSettings` override cannot drift apart (F2, S6 review F1). Note this share
         // path passes `includeInventoryV2Flags: false` below (N1, superseding the prior F1
         // note about `ProcessRunner.inventoryV2EnvironmentKeys`): `scrubMetadataOnlyAsync` now
         // takes that as an explicit per-call parameter rather than reading it from the process
         // environment, so the share path opts out directly instead of relying on nothing here
         // having set it.
-        let previousValues = Self.snapshotMetadataSettingsEnvironment()
+        let previousValues = ProcessRunner.snapshotMetadataSettingsEnvironment()
 
         applyMetadataSettingsEnvironment(.maximumPrivacy, "final share copy")
         defer {
-            Self.restoreMetadataSettingsEnvironment(previousValues)
+            ProcessRunner.restoreMetadataSettingsEnvironment(previousValues)
         }
 
         do {
@@ -132,35 +133,6 @@ final class DocumentShareService {
         } catch {
             try? FileManager.default.removeItem(at: finalURL)
             return "Unable to create the final redacted copy: \(error.localizedDescription)"
-        }
-    }
-
-    /// Reads `ProcessRunner.metadataSettingsEnvironmentKeys`' current values, keyed by
-    /// name -- `nil` for a key that is currently unset, so `restoreMetadataSettingsEnvironment`
-    /// can tell "was unset" apart from "was empty string".
-    private static func snapshotMetadataSettingsEnvironment() -> [String: String?] {
-        var values: [String: String?] = [:]
-        for key in ProcessRunner.metadataSettingsEnvironmentKeys {
-            // Bound to a named `let` before the subscript assignment deliberately: assigning
-            // the `getenv(...).map { ... }` expression directly as `values[key] = ...` made
-            // Swift treat a currently-unset key (`nil`) as "remove this entry" rather than
-            // "store .some(nil)" -- the dictionary silently ended up with fewer entries than
-            // `metadataSettingsEnvironmentKeys` has keys, and a genuinely-unset env var was
-            // then never restored to unset (F2 test regression). The intermediate binding
-            // forces the `String?` -> `String??` double-wrap this type needs.
-            let currentValue: String? = getenv(key).map { String(cString: $0) }
-            values[key] = currentValue
-        }
-        return values
-    }
-
-    private static func restoreMetadataSettingsEnvironment(_ values: [String: String?]) {
-        for (key, value) in values {
-            if let value {
-                setenv(key, value, 1)
-            } else {
-                unsetenv(key)
-            }
         }
     }
 

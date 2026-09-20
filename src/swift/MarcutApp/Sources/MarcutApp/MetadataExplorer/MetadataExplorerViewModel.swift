@@ -30,9 +30,13 @@ struct ExplorerActions {
     var jumpToSetting: (String) -> Bool = { _ in false }
     /// Put a string on the pasteboard.
     var copy: (String) -> Void = { _ in }
-    /// Re-run the scrub with the settings the inventory recommends. `nil` until S6,
-    /// which is why the menu item is present but disabled rather than absent.
-    var scrubWithRecommendedSettings: (() -> Void)?
+    /// Re-run the scrub with the settings the confirmation sheet resolved, and
+    /// persist them as the user's own when the second argument is true. `nil` when
+    /// this explorer has no document to scrub.
+    var scrubWithRecommendedSettings: ((MetadataCleaningSettings, Bool) -> Void)?
+    /// The user's currently-saved metadata settings -- the floor the recommendation
+    /// starts from, so accepting it can only ever turn more things on.
+    var currentMetadataSettings: () -> MetadataCleaningSettings = { .default }
 
     // MARK: S4 -- the package section's outward edges
 
@@ -199,6 +203,11 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// Set when a jump names a setting this build does not have; the view shows it
     /// as an alert and clears it.
     @Published var settingUnavailableMessage: String?
+
+    /// The pending "Scrub with Recommended Settings" confirmation, or `nil` when
+    /// the sheet is closed. Non-nil presents the sheet; the sheet is what actually
+    /// runs the scrub, through `confirmRecommendedScrub()`.
+    @Published var recommendedScrub: RecommendedScrubProposal?
 
     /// Set when `revealObservation(id:)` cannot show the named observation in any
     /// snapshot this build can switch to; the view shows it as a short alert and
@@ -592,7 +601,12 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     private var cachedDrawableRuns: [SessionMapModel.Run] = []
     private var cachedDrawableRunsWidth: CGFloat?
-    private var cachedDrawableRunsKey: DerivedKey?
+    /// N1: the generation, not the whole `DerivedKey`. The merge reads
+    /// `sessionModel`, which is itself memoized on the generation alone (F9), so
+    /// keying this on the criteria and the snapshot too meant typing in the search
+    /// field re-merged a strip the search cannot change -- thousands of runs, on
+    /// every keystroke.
+    private var cachedDrawableRunsGeneration: Int?
     /// Bumped once per actual merge, so a test can assert the strip is not merging
     /// on every frame.
     private(set) var sessionMergeCount = 0
@@ -601,14 +615,15 @@ final class MetadataExplorerViewModel: ObservableObject {
     ///
     /// F2: `onContinuousHover` fires on every mouse move and re-draws the canvas,
     /// and merging is O(runs) over a document that can carry thousands of them.
-    /// Cached on (derived key, width): the merge depends on nothing else, so moving
-    /// the cursor across the strip re-paints without re-merging.
+    /// Cached on (generation, width): the merge depends on nothing else, so moving
+    /// the cursor across the strip -- or typing in the search field -- re-paints
+    /// without re-merging.
     func drawableSessionRuns(width: CGFloat) -> [SessionMapModel.Run] {
         recomputeIfNeeded()
-        if cachedDrawableRunsKey == derivedKey, cachedDrawableRunsWidth == width {
+        if cachedDrawableRunsGeneration == generation, cachedDrawableRunsWidth == width {
             return cachedDrawableRuns
         }
-        cachedDrawableRunsKey = derivedKey
+        cachedDrawableRunsGeneration = generation
         cachedDrawableRunsWidth = width
         sessionMergeCount += 1
         cachedDrawableRuns = sessionModel.drawableRuns(width: width)
@@ -1202,6 +1217,51 @@ final class MetadataExplorerViewModel: ObservableObject {
             settingUnavailableMessage = "\"\(pythonKey)\" is not available in this version of Marcut. "
                 + "The inventory was produced by a newer metadata engine than this app's settings sheet mirrors."
         }
+    }
+
+    // MARK: - Scrub with recommended settings
+
+    /// What the confirmation sheet shows and edits before anything runs.
+    struct RecommendedScrubProposal {
+        /// The observations the derivation reads, captured once so flipping a
+        /// checkbox re-derives from the same inventory rather than a reloaded one.
+        let observations: [InventoryObservation]
+        let base: MetadataCleaningSettings
+        /// R4: off by default, its own checkbox in the sheet.
+        var includeSensitivityLabels = false
+        /// Off by default -- a recommendation is a one-run override, not a silent
+        /// rewrite of the user's saved preferences.
+        var saveAsMySettings = false
+
+        var derivation: RecommendedSettingsDeriver.Derivation {
+            RecommendedSettingsDeriver.derive(
+                from: observations,
+                base: base,
+                includingSensitivityLabels: includeSensitivityLabels
+            )
+        }
+    }
+
+    /// Whether the action can run at all: something to scrub, and the app not
+    /// already busy on the single Python worker thread (F3).
+    var canScrubWithRecommendedSettings: Bool {
+        actions.scrubWithRecommendedSettings != nil && !actions.isAppBusy()
+    }
+
+    /// Builds the proposal and presents the confirmation sheet. Nothing runs here.
+    func requestRecommendedScrub() {
+        guard canScrubWithRecommendedSettings, let inventory else { return }
+        recommendedScrub = RecommendedScrubProposal(
+            observations: inventory.observations,
+            base: actions.currentMetadataSettings()
+        )
+    }
+
+    /// Runs the proposal the sheet has in hand, then dismisses it.
+    func confirmRecommendedScrub() {
+        guard let proposal = recommendedScrub else { return }
+        recommendedScrub = nil
+        actions.scrubWithRecommendedSettings?(proposal.derivation.settings, proposal.saveAsMySettings)
     }
 
     var selectedObservation: InventoryObservation? {

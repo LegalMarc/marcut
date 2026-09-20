@@ -1,5 +1,5 @@
-@testable import MarcutApp
 import Combine
+@testable import MarcutApp
 import SwiftUI
 import XCTest
 
@@ -1175,6 +1175,7 @@ final class MarcutAppTests: XCTestCase {
     }
 
     // MARK: - Per-operation env scoping (N1: inspect/scrub-only flags must never leak to a
+
     // queued redaction or a concurrent share/scrub-only call)
 
     /// `PythonKitRunner.resolvedEmbeddedEnv` is the pure computation
@@ -1277,7 +1278,7 @@ final class MarcutAppTests: XCTestCase {
     /// `syncEmbeddedEnvToPython` actually runs) carries none of the inspect's flags, regardless
     /// of what the inspect task's closure is doing concurrently -- err, sequentially, since the
     /// worker is single-threaded and FIFO.
-    func testPythonWorkerThreadFIFOOrderingKeepsRedactionFreeOfAQueuedInspectsFlags() throws {
+    func testPythonWorkerThreadFIFOOrderingKeepsRedactionFreeOfAQueuedInspectsFlags() {
         let worker = PythonWorkerThread()
         worker.start()
         worker.waitUntilReady()
@@ -1293,7 +1294,7 @@ final class MarcutAppTests: XCTestCase {
         // Enqueued first: stands in for `inspectMetadataAsync`'s worker-thread closure, which
         // sets its own extraEnv then does real (slow) work before returning.
         Thread.detachNewThread {
-            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "inspect") { () -> Void in
+            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "inspect") { () in
                 inspectStarted.signal()
                 releaseInspect.wait()
                 inspectSemaphore.signal()
@@ -1305,7 +1306,7 @@ final class MarcutAppTests: XCTestCase {
         // this is "a redaction queued behind an inspect". It cannot start running until the
         // inspect task returns, because the worker is single-threaded and strictly FIFO.
         Thread.detachNewThread {
-            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "redact") { () -> Void in
+            _ = try? worker.performWithWatchdog(timeout: 5.0, operation: "redact") { () in
                 // No extraEnv here, exactly like `runEnhancedOllama`'s call site.
                 redactEnv = PythonKitRunner.resolvedEmbeddedEnv(processEnv: { _ in nil }, extraEnv: [:])
                 redactSemaphore.signal()
@@ -1314,7 +1315,11 @@ final class MarcutAppTests: XCTestCase {
 
         releaseInspect.signal()
         XCTAssertEqual(inspectSemaphore.wait(timeout: .now() + 5.0), .success)
-        XCTAssertEqual(redactSemaphore.wait(timeout: .now() + 5.0), .success, "the queued redact task must eventually run")
+        XCTAssertEqual(
+            redactSemaphore.wait(timeout: .now() + 5.0),
+            .success,
+            "the queued redact task must eventually run"
+        )
 
         for key in ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER", "MARCUT_METADATA_ONLY"] {
             XCTAssertNil(redactEnv[key], "a redaction queued behind an inspect must never see its flags (N1)")
@@ -2830,7 +2835,7 @@ final class MarcutAppTests: XCTestCase {
           }
         }
         """
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(json.data(using: .utf8))))
 
         XCTAssertEqual(inventory.mode, .unknown)
         let observation = try XCTUnwrap(inventory.observations.first)
@@ -2890,7 +2895,7 @@ final class MarcutAppTests: XCTestCase {
         let json = """
         {"inventory_version": 2, "inventory": {"inventory_version": 2, "mode": "inspect"}}
         """
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(json.data(using: .utf8))))
 
         XCTAssertEqual(inventory.mode, .inspect)
         XCTAssertNil(inventory.document)
@@ -2929,7 +2934,7 @@ final class MarcutAppTests: XCTestCase {
           }
         }
         """
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(json.data(using: .utf8))))
 
         XCTAssertEqual(inventory.timeline.count, 3)
         XCTAssertEqual(inventory.timeline[0].tsRaw, "0000-00-00T99:99:99")
@@ -2993,8 +2998,8 @@ final class MarcutAppTests: XCTestCase {
     func testInventoryStoreRegistersInspectAndScrubSeparately() throws {
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
-        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
-        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
 
         store.register(
             documentID: documentID, kind: .inspect, inventory: inspect,
@@ -3058,7 +3063,7 @@ final class MarcutAppTests: XCTestCase {
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
         let other = UUID()
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
 
         store.register(documentID: documentID, kind: .inspect, inventory: inventory)
         store.register(documentID: documentID, kind: .scrub, inventory: inventory)
@@ -3096,7 +3101,9 @@ final class MarcutAppTests: XCTestCase {
             private var released = false
 
             func waitUntilStarted() async {
-                if started { return }
+                if started {
+                    return
+                }
                 await withCheckedContinuation { startedContinuation = $0 }
             }
 
@@ -3107,7 +3114,9 @@ final class MarcutAppTests: XCTestCase {
             }
 
             func waitForRelease() async {
-                if released { return }
+                if released {
+                    return
+                }
                 await withCheckedContinuation { releaseContinuation = $0 }
             }
 
@@ -3120,7 +3129,7 @@ final class MarcutAppTests: XCTestCase {
 
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let jsonURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-for-this-test.json")
 
         store.register(
@@ -3176,7 +3185,9 @@ final class MarcutAppTests: XCTestCase {
             private var released = false
 
             func waitUntilStarted() async {
-                if started { return }
+                if started {
+                    return
+                }
                 await withCheckedContinuation { startedContinuation = $0 }
             }
 
@@ -3187,7 +3198,9 @@ final class MarcutAppTests: XCTestCase {
             }
 
             func waitForRelease() async {
-                if released { return }
+                if released {
+                    return
+                }
                 await withCheckedContinuation { releaseContinuation = $0 }
             }
 
@@ -3200,8 +3213,8 @@ final class MarcutAppTests: XCTestCase {
 
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
-        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
-        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
+        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         let staleJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-stale.json")
         let freshJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-fresh.json")
 
@@ -3271,7 +3284,9 @@ final class MarcutAppTests: XCTestCase {
             private var released = false
 
             func waitUntilStarted() async {
-                if started { return }
+                if started {
+                    return
+                }
                 await withCheckedContinuation { startedContinuation = $0 }
             }
 
@@ -3282,7 +3297,9 @@ final class MarcutAppTests: XCTestCase {
             }
 
             func waitForRelease() async {
-                if released { return }
+                if released {
+                    return
+                }
                 await withCheckedContinuation { releaseContinuation = $0 }
             }
 
@@ -3295,8 +3312,8 @@ final class MarcutAppTests: XCTestCase {
 
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
-        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
-        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
+        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         let staleJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-stale.json")
         let freshJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-fresh.json")
 
@@ -3359,7 +3376,9 @@ final class MarcutAppTests: XCTestCase {
             private var released = false
 
             func waitUntilStarted() async {
-                if started { return }
+                if started {
+                    return
+                }
                 await withCheckedContinuation { startedContinuation = $0 }
             }
 
@@ -3370,7 +3389,9 @@ final class MarcutAppTests: XCTestCase {
             }
 
             func waitForRelease() async {
-                if released { return }
+                if released {
+                    return
+                }
                 await withCheckedContinuation { releaseContinuation = $0 }
             }
 
@@ -3383,7 +3404,7 @@ final class MarcutAppTests: XCTestCase {
 
         let store = MetadataInventoryStore(observeCacheClearing: false)
         let documentID = UUID()
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let jsonURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-clearall.json")
 
         store.register(
@@ -3428,7 +3449,7 @@ final class MarcutAppTests: XCTestCase {
     /// caller had no measured `jsonByteCount`, giving `NSCache`'s `totalCostLimit` no signal at
     /// all for that entry).
     func testMetadataInventoryStoreEstimatedCostScalesWithObservationCount() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         XCTAssertFalse(inventory.observations.isEmpty, "the fixture must have observations for a non-trivial estimate")
 
         let cost = MetadataInventoryStore.estimatedCost(for: inventory)
@@ -3443,7 +3464,7 @@ final class MarcutAppTests: XCTestCase {
     @MainActor
     func testInventoryStoreRegisterEstimatesCostWhenByteCountIsNil() async throws {
         let store = MetadataInventoryStore(observeCacheClearing: false)
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
 
         let documentID = UUID()
         // No `jsonByteCount` passed -- this is the path that used to fall back to cost 0.
@@ -3492,7 +3513,8 @@ final class MarcutAppTests: XCTestCase {
     /// reads. Every field is optional because inspect and scrub populate
     /// different subsets.
     func testLegacySummaryDecodesPartialPayloads() throws {
-        let scrub = try XCTUnwrap(#"{"total_cleaned": 27, "total_unchanged": 61, "metadata_preset": "maximum", "report_type": "scrub"}"#.data(using: .utf8))
+        let scrub = try XCTUnwrap(#"{"total_cleaned": 27, "total_unchanged": 61, "metadata_preset": "maximum", "report_type": "scrub"}"#
+            .data(using: .utf8))
         let decodedScrub = try JSONDecoder().decode(LegacySummary.self, from: scrub)
         XCTAssertEqual(decodedScrub.totalCleaned, 27)
         XCTAssertEqual(decodedScrub.totalUnchanged, 61)
@@ -3505,7 +3527,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(decodedInspect.totalObserved, 88)
         XCTAssertNil(decodedInspect.totalCleaned)
 
-        let empty = try JSONDecoder().decode(LegacySummary.self, from: try XCTUnwrap("{}".data(using: .utf8)))
+        let empty = try JSONDecoder().decode(LegacySummary.self, from: XCTUnwrap("{}".data(using: .utf8)))
         XCTAssertNil(empty.reportType)
     }
 
@@ -3521,7 +3543,10 @@ final class MarcutAppTests: XCTestCase {
         let decoded = try JSONDecoder().decode(LegacySummary.self, from: withEmbedded)
         XCTAssertEqual(decoded.embeddedDocsFound, ["word/embeddings/oleObject1.docx"])
 
-        let without = try JSONDecoder().decode(LegacySummary.self, from: try XCTUnwrap(#"{"total_cleaned": 3}"#.data(using: .utf8)))
+        let without = try JSONDecoder().decode(
+            LegacySummary.self,
+            from: XCTUnwrap(#"{"total_cleaned": 3}"#.data(using: .utf8))
+        )
         XCTAssertNil(without.embeddedDocsFound)
     }
 
@@ -3655,7 +3680,7 @@ final class MarcutAppTests: XCTestCase {
           "timeline": [{"id": "tl_1", "ts_raw": "2026-09-19T12:00:00Z", "kind": "created", "count": 3}]
         }}
         """
-        let object = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(objectShape.data(using: .utf8))))
+        let object = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(objectShape.data(using: .utf8))))
         XCTAssertEqual(object.document?.input?.fileName, "ks.docx")
         XCTAssertEqual(object.document?.input?.sha256, "abc123")
         XCTAssertEqual(object.document?.input?.displayName, "ks.docx")
@@ -3672,7 +3697,7 @@ final class MarcutAppTests: XCTestCase {
           "timeline": [{"id": "tl_1", "ts_raw": "2026-09-19T12:00:00Z", "kind": "created"}]
         }}
         """
-        let string = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(stringShape.data(using: .utf8))))
+        let string = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(stringShape.data(using: .utf8))))
         XCTAssertEqual(string.document?.input?.path, "/tmp/ks.docx")
         XCTAssertEqual(string.document?.input?.displayName, "ks.docx")
         XCTAssertNil(string.document?.input?.sha256)
@@ -3890,10 +3915,16 @@ final class MarcutAppTests: XCTestCase {
     /// tree that the symlink happens to point at.
     func testSecureEraseDirectorySkipsSymlinkedSubdirectory() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("burn-symlink-dir-\(UUID().uuidString)", isDirectory: true)
+        let dir = fm.temporaryDirectory.appendingPathComponent(
+            "burn-symlink-dir-\(UUID().uuidString)",
+            isDirectory: true
+        )
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let outsideDir = fm.temporaryDirectory.appendingPathComponent("outside-dir-\(UUID().uuidString)", isDirectory: true)
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent(
+            "outside-dir-\(UUID().uuidString)",
+            isDirectory: true
+        )
         try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
         let outsideFile = outsideDir.appendingPathComponent("secret.bin")
         let originalBytes = Data([0x01, 0x02, 0x03])
@@ -3916,11 +3947,17 @@ final class MarcutAppTests: XCTestCase {
     /// because its unresolved, standardized path merely looked contained.
     func testReportPathContainmentRejectsSymlinkedEscape() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("containment-symlink-\(UUID().uuidString)", isDirectory: true)
+        let dir = fm.temporaryDirectory.appendingPathComponent(
+            "containment-symlink-\(UUID().uuidString)",
+            isDirectory: true
+        )
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
 
-        let outsideDir = fm.temporaryDirectory.appendingPathComponent("containment-outside-\(UUID().uuidString)", isDirectory: true)
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent(
+            "containment-outside-\(UUID().uuidString)",
+            isDirectory: true
+        )
         try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: outsideDir) }
         try Data("secret".utf8).write(to: outsideDir.appendingPathComponent("id_rsa"))
@@ -3961,19 +3998,27 @@ final class MarcutAppTests: XCTestCase {
             "\"locator\": {\"kind\": \"xpath\", \"value\": \"\(locator)\"}",
             "\"explanation\": \"\(explanation)\"",
         ]
-        if let part { fields.append("\"part\": \"\(part)\"") }
-        if let before { fields.append("\"before\": \"\(before)\"") }
-        if let after { fields.append("\"after\": \"\(after)\"") }
-        if let setting { fields.append("\"setting\": \"\(setting)\"") }
+        if let part {
+            fields.append("\"part\": \"\(part)\"")
+        }
+        if let before {
+            fields.append("\"before\": \"\(before)\"")
+        }
+        if let after {
+            fields.append("\"after\": \"\(after)\"")
+        }
+        if let setting {
+            fields.append("\"setting\": \"\(setting)\"")
+        }
         let data = try XCTUnwrap("{\(fields.joined(separator: ","))}".data(using: .utf8))
         return try JSONDecoder().decode(InventoryObservation.self, from: data)
     }
 
     func testInventoryFilterIntersectsSeverityAndCategory() throws {
-        let observations = [
-            try makeObservation(id: "a", category: .identity, severity: .critical),
-            try makeObservation(id: "b", category: .identity, severity: .low),
-            try makeObservation(id: "c", category: .timestamps, severity: .critical),
+        let observations = try [
+            makeObservation(id: "a", category: .identity, severity: .critical),
+            makeObservation(id: "b", category: .identity, severity: .low),
+            makeObservation(id: "c", category: .timestamps, severity: .critical),
         ]
         var criteria = InventoryFilter.Criteria()
         criteria.severities = [.critical]
@@ -3986,9 +4031,9 @@ final class MarcutAppTests: XCTestCase {
 
     /// An empty set in a dimension means "not filtering on that dimension".
     func testInventoryFilterEmptyCriteriaMatchesEverything() throws {
-        let observations = [
-            try makeObservation(id: "a", severity: .info),
-            try makeObservation(id: "b", category: .container, action: .removed),
+        let observations = try [
+            makeObservation(id: "a", severity: .info),
+            makeObservation(id: "b", category: .container, action: .removed),
         ]
 
         XCTAssertTrue(InventoryFilter.Criteria().isEmpty)
@@ -4045,10 +4090,10 @@ final class MarcutAppTests: XCTestCase {
     /// The facet menus only offer values the inventory actually contains, in the
     /// fixed display order rather than in encounter order.
     func testInventoryFilterFacetsFollowDisplayOrder() throws {
-        let observations = [
-            try makeObservation(id: "a", category: .container, action: .preserved),
-            try makeObservation(id: "b", category: .identity, action: .removed),
-            try makeObservation(id: "c", category: .identity, part: "word/settings.xml", action: .removed),
+        let observations = try [
+            makeObservation(id: "a", category: .container, action: .preserved),
+            makeObservation(id: "b", category: .identity, action: .removed),
+            makeObservation(id: "c", category: .identity, part: "word/settings.xml", action: .removed),
         ]
 
         XCTAssertEqual(InventoryFilter.availableCategories(observations), [.identity, .container])
@@ -4078,11 +4123,11 @@ final class MarcutAppTests: XCTestCase {
                 makeObservationJSON(id: "absent", severity: .critical, action: .notPresent),
             ].joined(separator: ",")
             let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"\(mode)\", \"observations\": [\(observationsJSON)]}}"
-            return try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+            return try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(json.data(using: .utf8))))
         }
 
         let viewModel = makeExplorerViewModel()
-        viewModel.apply(try minimalInventory(mode: "scrub"))
+        try viewModel.apply(minimalInventory(mode: "scrub"))
         XCTAssertTrue(viewModel.supportsSnapshots)
 
         viewModel.snapshot = .before
@@ -4103,7 +4148,7 @@ final class MarcutAppTests: XCTestCase {
     func testExplorerRevealRefusesUnshowableObservation() throws {
         let absentJSON = makeObservationJSON(id: "absent", severity: .high, action: .notPresent)
         let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"scrub\", \"observations\": [\(absentJSON)]}}"
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(XCTUnwrap(json.data(using: .utf8))))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         viewModel.section = .warnings
@@ -4122,13 +4167,16 @@ final class MarcutAppTests: XCTestCase {
     /// descending-severity (critical = 0), so `severityRank` must be a pass-through,
     /// not a negation -- a negation put `.info` first instead.
     func testObservationSeverityRankSortsCriticalFirst() throws {
-        let observations = [
-            try makeObservation(id: "a", severity: .critical),
-            try makeObservation(id: "b", severity: .info),
-            try makeObservation(id: "c", severity: .medium),
+        let observations = try [
+            makeObservation(id: "a", severity: .critical),
+            makeObservation(id: "b", severity: .info),
+            makeObservation(id: "c", severity: .medium),
         ]
 
-        let sorted = observations.sorted(using: [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)])
+        let sorted = observations.sorted(using: [KeyPathComparator(
+            \InventoryObservation.severityRank,
+            order: .forward
+        )])
 
         XCTAssertEqual(sorted.map(\.id), ["a", "c", "b"])
     }
@@ -4141,12 +4189,12 @@ final class MarcutAppTests: XCTestCase {
             {"id": "\(id)", "token_class": "name", "token": "x", "severity": "\(severity.rawValue)", \
             "expected_preserved": false}
             """
-            return try JSONDecoder().decode(InventoryResidual.self, from: try XCTUnwrap(json.data(using: .utf8)))
+            return try JSONDecoder().decode(InventoryResidual.self, from: XCTUnwrap(json.data(using: .utf8)))
         }
-        let residuals = [
-            try makeResidual(id: "a", severity: .critical),
-            try makeResidual(id: "b", severity: .info),
-            try makeResidual(id: "c", severity: .medium),
+        let residuals = try [
+            makeResidual(id: "a", severity: .critical),
+            makeResidual(id: "b", severity: .info),
+            makeResidual(id: "c", severity: .medium),
         ]
 
         let sorted = residuals.sorted(using: [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)])
@@ -4173,7 +4221,7 @@ final class MarcutAppTests: XCTestCase {
     /// filter menu both re-evaluate on every SwiftUI render, including ones nothing
     /// relevant changed in.
     func testExplorerFacetsAndFilteredObservationsAreMemoizedPerGeneration() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -4208,7 +4256,7 @@ final class MarcutAppTests: XCTestCase {
     /// unchanged sort order and an unchanged generation/criteria/snapshot must
     /// return the identical array without re-sorting.
     func testExplorerSortedObservationsAreMemoizedPerDerivedKeyAndSortOrder() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let order = [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)]
@@ -4231,7 +4279,7 @@ final class MarcutAppTests: XCTestCase {
     /// that failed (or was still in flight) kept serving the previous inventory's
     /// filtered observations and overview as if they were current.
     func testBeginLoadingInvalidatesMemoizedDerivations() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -4252,7 +4300,7 @@ final class MarcutAppTests: XCTestCase {
     /// observations use, instead of `ResidualsIntegritySectionView` sorting inline in
     /// its `body` on every render.
     func testExplorerSortedResidualsAreMemoizedPerDerivedKeyAndSortOrder() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let order = [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)]
@@ -4356,7 +4404,7 @@ final class MarcutAppTests: XCTestCase {
 
     /// A loaded inventory lands on the Overview with a derived overview model.
     func testExplorerViewModelLoadsIntoOverview() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
 
         XCTAssertEqual(viewModel.state, .loading)
@@ -4375,7 +4423,7 @@ final class MarcutAppTests: XCTestCase {
     /// The sidebar badge for Observations is the filtered count, so the sidebar and
     /// the table can never disagree.
     func testExplorerSectionCountsFollowTheFilter() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         XCTAssertEqual(viewModel.count(for: .observations), inventory.observations.count)
@@ -4395,7 +4443,7 @@ final class MarcutAppTests: XCTestCase {
     /// Reveal switches section, selects the row and clears exactly the filters that
     /// would have hidden it.
     func testExplorerRevealClearsConflictingFilters() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
@@ -4414,7 +4462,7 @@ final class MarcutAppTests: XCTestCase {
 
     /// A reveal whose observation already matches leaves the user's filters alone.
     func testExplorerRevealKeepsCompatibleFilters() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
@@ -4430,7 +4478,7 @@ final class MarcutAppTests: XCTestCase {
     /// in (S2 deviation 3); that behavior survives as
     /// `revealObservations(forPart:)`, which the tree's own context menu calls.
     func testExplorerRevealPartSelectsItInThePackageTree() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let part = try XCTUnwrap(inventory.package?.pre?.parts.first { $0.name.contains("/") }?.name)
@@ -4447,7 +4495,7 @@ final class MarcutAppTests: XCTestCase {
     }
 
     func testExplorerRevealObservationsForPartScopesTheTable() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let part = try XCTUnwrap(inventory.observations.compactMap(\.part).first)
@@ -4460,11 +4508,10 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(viewModel.filteredObservations.allSatisfy { $0.part == part })
     }
 
-
     /// An inspect inventory has no "after": the picker is hidden and the snapshot
     /// cannot be moved off `.before`.
     func testExplorerSnapshotUnavailableForInspectInventory() throws {
-        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inspect)
 
@@ -4472,7 +4519,7 @@ final class MarcutAppTests: XCTestCase {
         viewModel.snapshot = .after
         XCTAssertEqual(viewModel.snapshot, .before)
 
-        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         viewModel.apply(scrub)
         XCTAssertTrue(viewModel.supportsSnapshots)
         viewModel.snapshot = .after
@@ -4486,7 +4533,7 @@ final class MarcutAppTests: XCTestCase {
     /// The Overview derives its severity histogram, its category cards and its
     /// "what remains" list from the same filtered set.
     func testExplorerOverviewDerivation() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let overview = try XCTUnwrap(viewModel.overview)
@@ -4525,7 +4572,7 @@ final class MarcutAppTests: XCTestCase {
 
     /// A category card jumps to Observations filtered to that category.
     func testExplorerCategoryCardRevealFiltersToCategory() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let card = try XCTUnwrap(viewModel.overview?.categoryCards.first)
@@ -4560,8 +4607,8 @@ final class MarcutAppTests: XCTestCase {
         let codingKeys = Set(object.keys)
         let registryKeys = Set(MetadataCleaningSettings.fieldRegistry.map(\.codingKey))
 
-        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 71)
-        // `cleanReviewComments` is the 72nd CodingKeys case but is decode-only (a
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 93)
+        // `cleanReviewComments` is the 94th CodingKeys case but is decode-only (a
         // legacy convenience flag that sets both review-comment fields), so it never
         // appears in an encoded payload and is correctly absent from the registry.
         XCTAssertEqual(codingKeys, registryKeys)
@@ -4594,9 +4641,10 @@ final class MarcutAppTests: XCTestCase {
     /// The anchor ids must be exactly the accessibility identifiers
     /// `MetadataGroupView` assigns, or "jump to setting" scrolls to nothing.
     func testFieldRegistryAnchorIDsMatchTheSheetIdentifiers() {
-        let sheetGroups: Set<String> = [
+        let sheetGroups: Set = [
             "appProperties", "coreProperties", "customProperties",
             "documentStructure", "embeddedContent", "advancedHardening",
+            "fingerprintsIdentifiers", "containerNestedContent",
         ]
 
         for field in MetadataCleaningSettings.fieldRegistry {
@@ -4614,6 +4662,681 @@ final class MarcutAppTests: XCTestCase {
             MetadataCleaningSettings.field(forPythonKey: "clean_author")?.anchorID,
             "metadata.coreProperties.item.Author"
         )
+    }
+
+    /// S6 review F2: the 71 hand-built (legacy) sheet rows must not spell their labels
+    /// a second time. The registry owns every label and `anchorID` is built from it, so
+    /// a row whose label drifted would leave the explorer's "jump to setting" scrolling
+    /// to an identifier no row carries. This reads the rows the sheet actually renders
+    /// -- all eight groups, legacy and registry-built alike -- and holds them against
+    /// the registry, label for label and in order.
+    @MainActor
+    func testLegacyGroupRowsMatchTheFieldRegistry() {
+        var settings = MetadataCleaningSettings.balanced
+        let sheet = MetadataCleaningSheet(
+            settings: Binding(get: { settings }, set: { settings = $0 })
+        )
+
+        let renderedByGroup: [String: [MetadataItem]] = [
+            "appProperties": sheet.appPropertiesItems,
+            "coreProperties": sheet.corePropertiesItems,
+            "customProperties": sheet.customPropertiesItems,
+            "documentStructure": sheet.documentStructureItems,
+            "embeddedContent": sheet.embeddedContentItems,
+            "advancedHardening": sheet.advancedHardeningItems,
+            "fingerprintsIdentifiers": sheet.registryItems(inGroup: "fingerprintsIdentifiers"),
+            "containerNestedContent": sheet.registryItems(inGroup: "containerNestedContent"),
+        ]
+        XCTAssertEqual(
+            Set(renderedByGroup.keys), Set(MetadataCleaningSheet.groupKeys),
+            "every group the sheet renders must be covered here"
+        )
+
+        var renderedPairs: [String] = []
+        for group in MetadataCleaningSheet.groupKeys {
+            let rendered = try? XCTUnwrap(renderedByGroup[group])
+            let renderedLabels = (rendered ?? []).map(\.label)
+            let registryLabels = MetadataCleaningSettings.fieldRegistry
+                .filter { $0.group == group }
+                .map(\.label)
+            XCTAssertEqual(
+                renderedLabels, registryLabels,
+                "\(group) renders labels the registry does not carry (or in another order)"
+            )
+            renderedPairs.append(contentsOf: renderedLabels.map { "metadata.\(group).item.\($0)" })
+        }
+
+        // All 93 rows, and every anchor id the sheet hands `MetadataGroupView` distinct
+        // -- a duplicate would make a jump ambiguous.
+        XCTAssertEqual(renderedPairs.count, 93)
+        XCTAssertEqual(Set(renderedPairs).count, 93, "anchor ids must be unique across every rendered row")
+        XCTAssertEqual(
+            Set(renderedPairs), Set(MetadataCleaningSettings.fieldRegistry.map(\.anchorID)),
+            "the sheet's rendered anchor ids must be exactly the registry's"
+        )
+    }
+
+    /// S6 review F4: groups 7 and 8 must be separated by the same `Divider()` every
+    /// earlier group pair has -- without them the two registry-built groups ran into
+    /// group 6 and into each other. Counted off the body's static view-tree type,
+    /// which names every `Divider` the sheet composes.
+    @MainActor
+    func testSheetSeparatesEveryGroupWithADivider() {
+        var settings = MetadataCleaningSettings.balanced
+        let sheet = MetadataCleaningSheet(
+            settings: Binding(get: { settings }, set: { settings = $0 })
+        )
+        let tree = String(describing: type(of: sheet.body))
+        let dividers = tree.components(separatedBy: "Divider").count - 1
+        // Seven between the eight groups, plus the one above the footer buttons.
+        XCTAssertEqual(
+            dividers, 8,
+            "expected a divider between each of the 8 groups plus the footer rule; tree: \(tree.prefix(400))"
+        )
+    }
+
+    /// The lookup the legacy rows now go through, pinned on one well-known row: a key
+    /// the registry covers renders the registry's label.
+    func testLegacyLabelComesFromTheRegistry() {
+        XCTAssertEqual(MetadataCleaningSheet.legacyLabel(for: "cleanAuthor"), "Author")
+        XCTAssertEqual(
+            MetadataCleaningSheet.legacyLabel(for: "cleanTotalEditingTime"),
+            MetadataCleaningSettings.field(forPythonKey: "clean_total_editing_time")?.label
+        )
+    }
+
+    /// The sheet renders every group the registry names, and the two S6 groups hold
+    /// exactly the fields the plan assigns them. A registry entry in a group the
+    /// sheet does not render would be a setting with an anchor id nothing scrolls to.
+    func testSheetRendersEveryRegistryGroup() {
+        let sheetGroups = Set(MetadataCleaningSheet.groupKeys)
+        let registryGroups = Set(MetadataCleaningSettings.fieldRegistry.map(\.group))
+        XCTAssertEqual(registryGroups, sheetGroups)
+
+        let fingerprints = MetadataCleaningSettings.fieldRegistry
+            .filter { $0.group == "fingerprintsIdentifiers" }
+        let container = MetadataCleaningSettings.fieldRegistry
+            .filter { $0.group == "containerNestedContent" }
+        XCTAssertEqual(fingerprints.count, 16)
+        XCTAssertEqual(container.count, 6)
+        XCTAssertEqual(
+            container.map(\.pythonKey),
+            [
+                "normalize_container", "scrub_nested_packages", "clean_chart_caches",
+                "clean_web_extensions", "clean_alt_chunks", "replace_unparseable_media",
+            ]
+        )
+
+        // Every registry-built row carries its own description; a blank one would
+        // render as an empty second line under the label.
+        for field in fingerprints + container {
+            XCTAssertFalse(field.fieldDescription.isEmpty, "\(field.pythonKey) has no description")
+        }
+
+        // The one row whose warning is a policy statement rather than a formatting
+        // consequence (R4).
+        let labels = MetadataCleaningSettings.field(forPythonKey: "clean_sensitivity_labels")
+        XCTAssertEqual(
+            labels?.warning,
+            "Removing sensitivity labels may violate your organization's information-protection policy. "
+                + "Off in every preset."
+        )
+    }
+
+    // MARK: - Metadata Explorer: recommended settings
+
+    /// The rule in full: only `preserved`/`report_only` at medium or above, only
+    /// settings this build mirrors, and only ever turning things on.
+    func testRecommendedDeriverEnablesOnlyQualifyingObservations() throws {
+        let observations = try [
+            // Qualifies.
+            makeObservation(id: "a", severity: .critical, action: .preserved, setting: "clean_people_identities"),
+            makeObservation(id: "b", severity: .medium, action: .reportOnly, setting: "clean_editor_state"),
+            // Too mild.
+            makeObservation(id: "c", severity: .low, action: .preserved, setting: "clean_chart_caches"),
+            makeObservation(id: "d", severity: .info, action: .reportOnly, setting: "clean_font_fingerprint"),
+            // Already dealt with, or nothing a setting can change.
+            makeObservation(id: "e", severity: .critical, action: .removed, setting: "clean_alt_chunks"),
+            makeObservation(id: "f", severity: .critical, action: .anonymized, setting: "clean_style_fingerprint"),
+            makeObservation(id: "g", severity: .critical, action: .unsupported, setting: "clean_field_caches"),
+            makeObservation(id: "h", severity: .critical, action: .failed, setting: "clean_numbering_ids"),
+            makeObservation(id: "i", severity: .high, action: .notPresent, setting: "clean_theme_identity"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(derivation.enabledKeys, ["clean_editor_state"], "people identities is already on at Balanced")
+        XCTAssertTrue(derivation.settings.cleanEditorState)
+        XCTAssertFalse(derivation.settings.cleanChartCaches, "a low-severity finding must not flip a setting")
+        XCTAssertFalse(derivation.settings.cleanFontFingerprint)
+        XCTAssertFalse(derivation.settings.cleanFieldCaches, "unsupported is a parser outcome, not a setting")
+        XCTAssertTrue(derivation.unmapped.isEmpty)
+    }
+
+    /// S6 review F3: a severity string this build does not know decodes as
+    /// `.unknown`, which sorts below `.info` and so fails the `>= .medium` gate --
+    /// the one case where a finding is dropped because the app is older than the
+    /// engine that wrote the report, not because it is minor. It must be reported as
+    /// unmapped, the same as a setting name with no Swift mirror, so the sheet tells
+    /// the reader the recommendation does not cover it.
+    func testRecommendedDeriverReportsUnknownSeverityAsUnmapped() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .unknown, action: .preserved, setting: "clean_editor_state"),
+            makeObservation(id: "b", severity: .unknown, action: .reportOnly, setting: "clean_future_thing"),
+            // Still dropped silently: known-but-mild, and an action no setting changes.
+            makeObservation(id: "c", severity: .low, action: .preserved, setting: "clean_chart_caches"),
+            makeObservation(id: "d", severity: .unknown, action: .removed, setting: "clean_alt_chunks"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(
+            derivation.unmapped.map(\.id), ["a", "b"],
+            "both unknown-severity findings with an actionable action must survive as unmapped"
+        )
+        XCTAssertTrue(derivation.enabledKeys.isEmpty, "an unknown severity must not flip a setting either")
+        XCTAssertFalse(
+            derivation.settings.cleanEditorState,
+            "the severity gate still governs what gets turned on"
+        )
+        XCTAssertEqual(derivation.settings, .balanced)
+    }
+
+    /// It never turns a setting off, whatever the report says. Starting from
+    /// Maximum, nothing may come back off.
+    func testRecommendedDeriverNeverDisablesASetting() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .critical, action: .preserved, setting: "clean_author"),
+            makeObservation(id: "b", severity: .high, action: .reportOnly, setting: "clean_chart_caches"),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .maximumPrivacy)
+
+        XCTAssertEqual(derivation.settings, .maximumPrivacy, "nothing to add, and nothing removed")
+        XCTAssertTrue(derivation.enabledKeys.isEmpty)
+    }
+
+    /// R4: the sensitivity label is reported but held back, and only the explicit
+    /// opt-in turns it on.
+    func testRecommendedDeriverHoldsBackSensitivityLabelsUntilOptIn() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_sensitivity_labels"),
+        ]
+
+        let held = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+        XCTAssertFalse(held.settings.cleanSensitivityLabels)
+        XCTAssertTrue(held.enabledKeys.isEmpty)
+        XCTAssertEqual(held.optInOnlyKeys, ["clean_sensitivity_labels"])
+
+        let optedIn = RecommendedSettingsDeriver.derive(
+            from: observations, base: .balanced, includingSensitivityLabels: true
+        )
+        XCTAssertTrue(optedIn.settings.cleanSensitivityLabels)
+        XCTAssertEqual(optedIn.enabledKeys, ["clean_sensitivity_labels"])
+        XCTAssertTrue(optedIn.optInOnlyKeys.isEmpty)
+    }
+
+    /// A setting from a newer engine than this app mirrors is reported, not dropped.
+    func testRecommendedDeriverReportsUnmappedSettings() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_future_probe"),
+            makeObservation(id: "b", severity: .high, action: .preserved, setting: nil),
+        ]
+
+        let derivation = RecommendedSettingsDeriver.derive(from: observations, base: .balanced)
+
+        XCTAssertEqual(derivation.unmapped.map(\.id), ["a"], "an observation with no setting is not 'unmapped'")
+        XCTAssertTrue(derivation.enabledKeys.isEmpty)
+    }
+
+    /// The confirmation model: the sheet re-derives from the same observations as
+    /// its checkboxes change, and only `confirmRecommendedScrub()` runs anything.
+    func testRecommendedScrubConfirmationModel() throws {
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_editor_state"),
+            makeObservation(id: "b", severity: .high, action: .preserved, setting: "clean_sensitivity_labels"),
+        ]
+        var proposal = MetadataExplorerViewModel.RecommendedScrubProposal(
+            observations: observations, base: .balanced
+        )
+
+        XCTAssertEqual(proposal.derivation.enabledKeys, ["clean_editor_state"])
+        XCTAssertFalse(proposal.derivation.settings.cleanSensitivityLabels)
+        XCTAssertTrue(proposal.derivationMentionsSensitivityLabels)
+        XCTAssertFalse(proposal.saveAsMySettings, "persisting is opt-in")
+
+        proposal.includeSensitivityLabels = true
+        XCTAssertTrue(proposal.derivation.settings.cleanSensitivityLabels)
+        XCTAssertEqual(
+            Set(proposal.derivation.enabledKeys), ["clean_editor_state", "clean_sensitivity_labels"]
+        )
+    }
+
+    /// The menu item is gated on the same busy predicate the re-inspect action is
+    /// (F3), and on there being a document to scrub at all.
+    func testRecommendedScrubIsGatedOnTheBusyPredicate() {
+        var actions = ExplorerActions()
+        actions.scrubWithRecommendedSettings = { _, _ in }
+        actions.isAppBusy = { true }
+        let busy = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+        XCTAssertFalse(busy.canScrubWithRecommendedSettings)
+        busy.requestRecommendedScrub()
+        XCTAssertNil(busy.recommendedScrub, "a busy app must not open the sheet")
+
+        var idleActions = actions
+        idleActions.isAppBusy = { false }
+        let idle = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: idleActions
+        )
+        XCTAssertTrue(idle.canScrubWithRecommendedSettings)
+
+        var unavailable = idleActions
+        unavailable.scrubWithRecommendedSettings = nil
+        let noDocument = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: unavailable
+        )
+        XCTAssertFalse(noDocument.canScrubWithRecommendedSettings)
+    }
+
+    /// Confirming hands the resolved settings and the persist flag outward exactly
+    /// once, and closes the sheet.
+    func testConfirmRecommendedScrubPassesTheResolvedSettingsOnce() throws {
+        var received: [(MetadataCleaningSettings, Bool)] = []
+        var actions = ExplorerActions()
+        actions.isAppBusy = { false }
+        actions.scrubWithRecommendedSettings = { settings, persist in received.append((settings, persist)) }
+        let viewModel = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+        let observations = try [
+            makeObservation(id: "a", severity: .high, action: .preserved, setting: "clean_editor_state"),
+        ]
+        viewModel.recommendedScrub = .init(
+            observations: observations,
+            base: .balanced,
+            includeSensitivityLabels: false,
+            saveAsMySettings: true
+        )
+
+        viewModel.confirmRecommendedScrub()
+
+        XCTAssertEqual(received.count, 1)
+        XCTAssertTrue(try XCTUnwrap(received.first?.0.cleanEditorState))
+        XCTAssertTrue(try XCTUnwrap(received.first?.1))
+        XCTAssertNil(viewModel.recommendedScrub, "the sheet closes on confirm")
+
+        viewModel.confirmRecommendedScrub()
+        XCTAssertEqual(received.count, 1, "a second confirm with no proposal runs nothing")
+    }
+
+    /// The non-persisting run: `startMetadataScrub(for:overridingSettings:)` must put
+    /// the recommended settings on the bridge call's environment and leave the saved
+    /// settings alone. The fake runner records `MARCUT_METADATA_SETTINGS_JSON` as it
+    /// was at the moment of the call, which is the only place that can be checked --
+    /// the view model clears nothing afterwards, so reading `getenv` at the end would
+    /// not distinguish "sent" from "left over".
+    @MainActor
+    func testStartMetadataScrubAppliesOverridingSettingsWithoutPersisting() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        // Same folder as the original: no save panel, no Downloads permission prompt.
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+        let saved = MetadataCleaningSettings.balanced
+        saved.save(defaults: defaults)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        // `isPythonInitializing` is seeded from `AppDelegate.pythonRunner`, which is
+        // nil under `swift test`; without this the busy gate refuses the run.
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        var recommended = saved
+        recommended.cleanEditorState = true
+        recommended.cleanChartCaches = true
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: recommended)
+        XCTAssertTrue(ran)
+
+        let call = try XCTUnwrap(runner.recorder.events.first { $0.method == "scrubMetadataOnlyAsync" })
+        let json = try XCTUnwrap(call.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        let sent = try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(sent, recommended, "the run must carry the recommended settings, not the saved ones")
+        XCTAssertTrue(sent.cleanEditorState)
+
+        XCTAssertEqual(
+            MetadataCleaningSettings.load(defaults: defaults), saved,
+            "a recommended run must not rewrite the user's saved settings"
+        )
+    }
+
+    /// S6 review F1: a non-persisted recommended-settings scrub must not leave the
+    /// override behind in the process environment. The inspect path reads
+    /// `MARCUT_METADATA_*` straight off the process env (Python's
+    /// `_metadata_settings_from_env`) and applies nothing of its own, so a missing
+    /// restore made the very next re-inspect evaluate the document against settings the
+    /// user declined to save. Asserted on the two bridge calls' `envAtCall`: the scrub
+    /// carries the override, the following inspect carries the saved settings again.
+    @MainActor
+    func testOverridingSettingsScrubRestoresMetadataEnvironmentForTheNextInspect() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+        let saved = MetadataCleaningSettings.balanced
+        saved.save(defaults: defaults)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        // This test mutates the process environment the same way the app does; put the
+        // three keys back afterwards so it cannot bleed into another test.
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // The state a real session is in before the explorer's action: the saved settings
+        // are what the process environment carries (any redact/report-only run applies them).
+        viewModel.applyMetadataSettingsEnvironment(saved, context: "test baseline")
+
+        var recommended = saved
+        recommended.cleanEditorState = true
+        recommended.cleanChartCaches = true
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: recommended)
+        XCTAssertTrue(ran)
+
+        await viewModel.processRunner.generateMetadataReport(
+            forFileAt: source,
+            item: item,
+            kind: .postScrubInspect,
+            runner: runner
+        )
+
+        let scrubCall = try XCTUnwrap(runner.recorder.events.first { $0.method == "scrubMetadataOnlyAsync" })
+        let scrubJSON = try XCTUnwrap(scrubCall.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        XCTAssertEqual(
+            try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(scrubJSON.utf8)),
+            recommended,
+            "the overridden scrub itself must still carry the recommended settings"
+        )
+
+        let inspectCall = try XCTUnwrap(runner.recorder.events.first { $0.method == "inspectMetadataAsync" })
+        let inspectJSON = try XCTUnwrap(inspectCall.envAtCall["MARCUT_METADATA_SETTINGS_JSON"])
+        XCTAssertEqual(
+            try JSONDecoder().decode(MetadataCleaningSettings.self, from: Data(inspectJSON.utf8)),
+            saved,
+            "the inspect after a non-persisted scrub must see the saved settings, not the override"
+        )
+        XCTAssertEqual(
+            inspectCall.envAtCall["MARCUT_METADATA_PRESET"],
+            saved.detectPreset().rawValue,
+            "the preset must be restored too, or the inspect reports a custom preset"
+        )
+    }
+
+    /// The explorer's action persists only when the checkbox asked it to, and
+    /// persists before the run rather than after it.
+    @MainActor
+    func testRecommendedScrubActionPersistsOnlyWhenAsked() {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        MetadataCleaningSettings.balanced.save(defaults: defaults)
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+
+        var recommended = MetadataCleaningSettings.balanced
+        recommended.cleanEditorState = true
+
+        let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
+        XCTAssertEqual(actions.currentMetadataSettings(), .balanced)
+
+        // The runner is unavailable in this test, so the scrub itself is a no-op;
+        // the persistence decision is made before it and is what this pins.
+        actions.scrubWithRecommendedSettings?(recommended, false)
+        XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), .balanced)
+
+        actions.scrubWithRecommendedSettings?(recommended, true)
+        XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), recommended)
+    }
+
+    // MARK: - Metadata settings: Python parity fixture
+
+    /// The Python contract, dumped by `scripts/dump_metadata_settings_keys.py
+    /// --write` and checked for staleness in CI and release preflight.
+    private struct PythonSettingsFixture: Decodable {
+        let version: Int
+        let keys: [String]
+        let presets: [String: [String: Bool]]
+    }
+
+    private func loadPythonSettingsFixture() throws -> PythonSettingsFixture {
+        let url = try XCTUnwrap(
+            Bundle.module.url(
+                forResource: "metadata_settings_keys", withExtension: "json", subdirectory: "Fixtures"
+            ),
+            "the Python settings fixture is missing; run scripts/dump_metadata_settings_keys.py --write"
+        )
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(PythonSettingsFixture.self, from: data)
+    }
+
+    /// The registry must be the Python contract, name for name and preset value for
+    /// preset value.
+    ///
+    /// The Python-side parity test (`tests/test_settings_swift_parity.py`) parses
+    /// the Swift `CodingKeys` enum, which catches a missing *property*. It cannot
+    /// catch a property that exists but was left out of `fieldRegistry` (the sheet
+    /// would then have no row for it and "jump to setting" would refuse a key Python
+    /// emits), and it cannot catch a preset disagreement at all. This does both.
+    func testSettingsRegistryMatchesPythonKeyFixture() throws {
+        let fixture = try loadPythonSettingsFixture()
+        XCTAssertEqual(fixture.version, 1, "the fixture shape changed; update this test with it")
+
+        let registryKeys = MetadataCleaningSettings.fieldRegistry.map(\.pythonKey)
+        XCTAssertEqual(
+            Set(registryKeys), Set(fixture.keys),
+            "the Swift registry and the Python dataclass name different fields"
+        )
+        XCTAssertEqual(registryKeys.count, fixture.keys.count, "a python key is registered twice")
+
+        // Count check against the encoded CodingKeys, minus the one Swift-only key.
+        let encoded = try JSONEncoder().encode(MetadataCleaningSettings())
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object.count, fixture.keys.count)
+
+        // Distinct keyPaths: two registry entries pointing at one property would
+        // pass the name check and then silently toggle the wrong field.
+        var seen: Set<String> = []
+        for field in MetadataCleaningSettings.fieldRegistry {
+            XCTAssertTrue(seen.insert(field.codingKey).inserted, "\(field.pythonKey) duplicates a coding key")
+        }
+
+        // And the preset values, per field, for all three presets.
+        for (name, preset): (String, MetadataCleaningPreset) in [
+            ("maximum", .maximum), ("balanced", .balanced), ("none", .none),
+        ] {
+            let pythonValues = try XCTUnwrap(fixture.presets[name], "fixture has no \(name) preset")
+            let swiftValues = MetadataCleaningSettings.settings(for: preset)
+            for field in MetadataCleaningSettings.fieldRegistry {
+                let expected = try XCTUnwrap(pythonValues[field.pythonKey], "\(field.pythonKey) missing")
+                XCTAssertEqual(
+                    swiftValues[keyPath: field.keyPath], expected,
+                    "\(name) preset disagrees with Python on \(field.pythonKey)"
+                )
+            }
+        }
+    }
+
+    // MARK: - Metadata settings: the P5/P6 mirror and the R2 upgrade rule
+
+    /// The 22 inventory-v2 fields, and the presets they take. Python's
+    /// `from_preset` is authoritative; `testSettingsRegistryMatchesPythonKeyFixture`
+    /// checks every one of the 93 against the dumped fixture. This one states the
+    /// six Balanced exceptions and the two never-on fields in the open, so a
+    /// silent flip shows up as a named failure rather than a fixture diff.
+    func testInventoryV2FieldPresets() {
+        let maximum = MetadataCleaningSettings.maximumPrivacy
+        let balanced = MetadataCleaningSettings.balanced
+        let none = MetadataCleaningSettings.none
+
+        for field in MetadataCleaningSettings.fieldRegistry
+            where MetadataSettingField.inventoryV2Groups.contains(field.group)
+        {
+            XCTAssertFalse(none[keyPath: field.keyPath], "\(field.pythonKey) must be off under None")
+        }
+
+        // Off in every preset: a fidelity trade and a policy decision (R4).
+        for settings in [maximum, balanced] {
+            XCTAssertFalse(settings.cleanSensitivityLabels)
+            XCTAssertFalse(settings.replaceUnparseableMedia)
+        }
+
+        // Everything else is on at Maximum.
+        XCTAssertTrue(maximum.cleanEditorState)
+        XCTAssertTrue(maximum.cleanStyleFingerprint)
+        XCTAssertTrue(maximum.cleanFontFingerprint)
+        XCTAssertTrue(maximum.cleanFieldCaches)
+        XCTAssertTrue(maximum.cleanChartCaches)
+        XCTAssertTrue(maximum.cleanAltChunks)
+        XCTAssertTrue(maximum.normalizeContainer)
+        XCTAssertTrue(maximum.anonymizeRevisionAuthors)
+
+        // Balanced turns off exactly the six that change how the document reads.
+        XCTAssertFalse(balanced.cleanEditorState)
+        XCTAssertFalse(balanced.cleanStyleFingerprint)
+        XCTAssertFalse(balanced.cleanFontFingerprint)
+        XCTAssertFalse(balanced.cleanFieldCaches)
+        XCTAssertFalse(balanced.cleanChartCaches)
+        XCTAssertFalse(balanced.cleanAltChunks)
+        XCTAssertTrue(balanced.normalizeContainer)
+        XCTAssertTrue(balanced.cleanPeopleIdentities)
+        XCTAssertTrue(balanced.anonymizeRevisionAuthors)
+    }
+
+    /// A profile encoded with only the 71 pre-P5/P6 keys. Written by hand from the
+    /// preset rather than by stripping an encode of the current struct, because the
+    /// point is what an *old build* wrote.
+    private func legacyOnlyPayload(_ preset: MetadataCleaningPreset) throws -> Data {
+        let encoded = try JSONEncoder().encode(MetadataCleaningSettings.settings(for: preset))
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for field in MetadataCleaningSettings.fieldRegistry
+            where MetadataSettingField.inventoryV2Groups.contains(field.group)
+        {
+            object.removeValue(forKey: field.codingKey)
+        }
+        XCTAssertEqual(object.count, 71)
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
+    /// R2: a persisted Maximum profile must still read as Maximum. Defaulting the 22
+    /// new fields to the struct defaults would leave it one field short of Maximum
+    /// and the sheet would silently open on Custom.
+    func testLegacyMaximumProfileStillDecodesAsMaximum() throws {
+        let decoded = try JSONDecoder().decode(
+            MetadataCleaningSettings.self, from: legacyOnlyPayload(.maximum)
+        )
+        XCTAssertEqual(decoded.detectPreset(), .maximum)
+        XCTAssertEqual(decoded, .maximumPrivacy)
+    }
+
+    /// R2, the other half: a persisted Balanced profile inherits Balanced's six
+    /// off-by-default fingerprint settings rather than the struct's on defaults.
+    func testLegacyBalancedProfileStillDecodesAsBalanced() throws {
+        let decoded = try JSONDecoder().decode(
+            MetadataCleaningSettings.self, from: legacyOnlyPayload(.balanced)
+        )
+        XCTAssertEqual(decoded.detectPreset(), .balanced)
+        XCTAssertEqual(decoded, .balanced)
+        XCTAssertFalse(decoded.cleanEditorState)
+    }
+
+    /// A legacy None profile stays None: every new field off too.
+    func testLegacyNoneProfileStillDecodesAsNone() throws {
+        let decoded = try JSONDecoder().decode(
+            MetadataCleaningSettings.self, from: legacyOnlyPayload(.none)
+        )
+        XCTAssertEqual(decoded.detectPreset(), .none)
+        XCTAssertFalse(decoded.normalizeContainer)
+    }
+
+    /// A genuinely custom legacy profile has no preset to inherit from, so the new
+    /// fields take Balanced's values -- the app's default -- and the profile's own
+    /// 71 fields are preserved exactly.
+    func testLegacyCustomProfileInheritsBalancedDefaultsForNewFields() throws {
+        var custom = MetadataCleaningSettings.balanced
+        custom.cleanAuthor = false
+        let encoded = try JSONEncoder().encode(custom)
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        for field in MetadataCleaningSettings.fieldRegistry
+            where MetadataSettingField.inventoryV2Groups.contains(field.group)
+        {
+            object.removeValue(forKey: field.codingKey)
+        }
+        let decoded = try JSONDecoder().decode(
+            MetadataCleaningSettings.self, from: JSONSerialization.data(withJSONObject: object)
+        )
+        XCTAssertEqual(decoded.detectPreset(), .custom)
+        XCTAssertFalse(decoded.cleanAuthor)
+        XCTAssertFalse(decoded.cleanEditorState, "new fields inherit Balanced when the legacy half is custom")
+        XCTAssertTrue(decoded.cleanPeopleIdentities)
+    }
+
+    /// The new fields round-trip through the profile export/import path, which is a
+    /// separate Codable surface from UserDefaults persistence.
+    func testRedactionProfileRoundTripsTheInventoryV2Fields() throws {
+        var metadata = MetadataCleaningSettings.maximumPrivacy
+        metadata.cleanSensitivityLabels = true
+        metadata.cleanChartCaches = false
+        metadata.replaceUnparseableMedia = true
+        let original = RedactionProfile(
+            metadataCleaningSettings: metadata, redactionSettings: nonDefaultRedactionSettings()
+        )
+        let decoded = try RedactionProfile.decoded(from: original.encoded())
+        XCTAssertEqual(decoded.metadataCleaningSettings, metadata)
+        XCTAssertTrue(decoded.metadataCleaningSettings.cleanSensitivityLabels)
+        XCTAssertFalse(decoded.metadataCleaningSettings.cleanChartCaches)
+    }
+
+    /// Every field the CLI channel can express: a fully-off profile must emit one
+    /// flag per field, so the args and the JSON say the same thing.
+    func testCLIArgumentsCoverTheInventoryV2Fields() {
+        let args = Set(MetadataCleaningSettings.none.toCLIArguments())
+        for flag in [
+            "--no-normalize-container", "--no-anonymize-revision-authors",
+            "--no-replace-unparseable-media", "--no-scrub-nested-packages",
+            "--no-clean-bookmarks-auto", "--no-clean-identity-fields",
+            "--no-clean-field-caches", "--no-clean-editor-permissions",
+            "--no-clean-para-ids", "--no-clean-original-filenames",
+            "--no-clean-hidden-paste-provenance", "--no-clean-alt-chunks",
+            "--no-clean-dublin-core-extended", "--no-clean-editor-state",
+            "--no-clean-style-fingerprint", "--no-clean-font-fingerprint",
+            "--no-clean-theme-identity", "--no-clean-numbering-ids",
+            "--no-clean-people-identities", "--no-clean-chart-caches",
+            "--no-clean-web-extensions", "--no-clean-sensitivity-labels",
+        ] {
+            XCTAssertTrue(args.contains(flag), "None preset does not emit \(flag)")
+        }
     }
 
     // MARK: - Metadata Explorer: jump to setting
@@ -4698,17 +5421,36 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
-    /// Python's phases run ahead of Swift's: a setting whose mirror lands in S6 must
-    /// be reported, not silently ignored.
+    /// Since S6 every setting this Python version emits has a Swift mirror, so the
+    /// refusal path is now only for a key from a *newer* engine than this app
+    /// mirrors. It must still be reported rather than silently ignored.
     func testJumpToUnknownMetadataSettingIsRefused() {
         let viewModel = createTestViewModel()
         var opened = 0
 
-        let handled = viewModel.jumpToMetadataSetting("normalize_container", openSettings: { opened += 1 })
+        let handled = viewModel.jumpToMetadataSetting("clean_future_probe", openSettings: { opened += 1 })
 
         XCTAssertFalse(handled)
         XCTAssertNil(viewModel.pendingMetadataSettingFocus)
         XCTAssertEqual(opened, 0)
+    }
+
+    /// S6: every one of the 93 settings resolves to an anchor the sheet renders, so
+    /// "not available in this version" is unreachable for a key this build knows.
+    func testEveryPythonSettingKeyResolvesToAnAnchor() {
+        let viewModel = createTestViewModel()
+        for field in MetadataCleaningSettings.fieldRegistry {
+            XCTAssertTrue(
+                viewModel.jumpToMetadataSetting(field.pythonKey, openSettings: {}),
+                "\(field.pythonKey) does not resolve"
+            )
+            XCTAssertEqual(viewModel.pendingMetadataSettingFocus, field.pythonKey)
+            XCTAssertEqual(
+                MetadataCleaningSettings.field(forPythonKey: field.pythonKey)?.anchorID,
+                field.anchorID
+            )
+        }
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 93)
     }
 
     /// The explorer turns that refusal into a message the user sees.
@@ -4719,10 +5461,10 @@ final class MarcutAppTests: XCTestCase {
             documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
         )
 
-        viewModel.jumpToSetting("normalize_container")
+        viewModel.jumpToSetting("clean_future_probe")
 
         let message = try XCTUnwrap(viewModel.settingUnavailableMessage)
-        XCTAssertTrue(message.contains("normalize_container"))
+        XCTAssertTrue(message.contains("clean_future_probe"))
     }
 
     /// F6 (review): the explorer window's dedupe/close key is derived from the
@@ -4732,7 +5474,7 @@ final class MarcutAppTests: XCTestCase {
     /// nothing to match. Same (documentID, kind) must always produce the same URL;
     /// a different kind for the same document, or a different document for the
     /// same kind, must not collide.
-    func testRecordIDRepresentedURLIsStableAndDistinguishesKindAndDocument() throws {
+    func testRecordIDRepresentedURLIsStableAndDistinguishesKindAndDocument() {
         let documentID = UUID()
         let inspectID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .inspect)
         let scrubID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .scrub)
@@ -4781,7 +5523,7 @@ final class MarcutAppTests: XCTestCase {
         let item = createTestDocumentItem()
         item.metadataReportOutputURL = jsonURL
         item.metadataReportHTMLOutputURL = htmlURL
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         viewModel.metadataInventoryStore.register(
             documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: htmlURL
         )
@@ -4806,7 +5548,10 @@ final class MarcutAppTests: XCTestCase {
     /// and `forensic_explorer/`.
     func testBurnInventoryReportErasesBinaryExports() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("burn-vm-exports-\(UUID().uuidString)", isDirectory: true)
+        let dir = fm.temporaryDirectory.appendingPathComponent(
+            "burn-vm-exports-\(UUID().uuidString)",
+            isDirectory: true
+        )
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
         let jsonURL = dir.appendingPathComponent("report.json")
@@ -4825,7 +5570,7 @@ final class MarcutAppTests: XCTestCase {
         let viewModel = createTestViewModel()
         let item = createTestDocumentItem()
         item.metadataReportOutputURL = jsonURL
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         viewModel.metadataInventoryStore.register(
             documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: nil
         )
@@ -4841,7 +5586,7 @@ final class MarcutAppTests: XCTestCase {
     /// and the toolbar button only acts when exactly one document has one.
     func testExplorableItemSelection() throws {
         let viewModel = createTestViewModel()
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let first = DocumentItem(url: URL(fileURLWithPath: "/tmp/a.docx"))
         let second = DocumentItem(url: URL(fileURLWithPath: "/tmp/b.docx"))
         viewModel.items = [first, second]
@@ -4864,8 +5609,8 @@ final class MarcutAppTests: XCTestCase {
     func testExplorerPrefersScrubInventoryOverInspect() throws {
         let viewModel = createTestViewModel()
         let item = createTestDocumentItem()
-        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
-        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
 
         viewModel.metadataInventoryStore.register(documentID: item.id, kind: .inspect, inventory: inspect)
         item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
@@ -4875,7 +5620,6 @@ final class MarcutAppTests: XCTestCase {
         item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
         XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .scrub)
     }
-
 
     // MARK: - Metadata Explorer: S3 insight sections
 
@@ -4983,7 +5727,7 @@ final class MarcutAppTests: XCTestCase {
     /// The graph joins identities to parts through the contract's `identity_refs`,
     /// and nothing else.
     func testIdentityLinkerBuildsGraphFromTheInspectFixture() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
 
         XCTAssertEqual(graph.nodes.count, inventory.identities.count)
@@ -5005,9 +5749,9 @@ final class MarcutAppTests: XCTestCase {
     /// An identity no observation references is kept, but marked so the diagram can
     /// say "listed, never observed" instead of drawing a link to nothing.
     func testIdentityLinkerMarksUnreferencedIdentities() throws {
-        let graph = IdentityLinker.build(
+        let graph = try IdentityLinker.build(
             identities: [
-                try XCTUnwrap(decodeIdentity(identityJSON(id: "idn_1", kind: "person", value: "Nobody"))),
+                XCTUnwrap(decodeIdentity(identityJSON(id: "idn_1", kind: "person", value: "Nobody"))),
             ],
             observations: []
         )
@@ -5096,7 +5840,6 @@ final class MarcutAppTests: XCTestCase {
     /// flake on a loaded machine is also loose enough to pass with the scan restored,
     /// so it never really tested the property.
     func testIdentityLinkerGraphLookupsAreIndexedNotScanned() throws {
-
         var identities: [[String: Any]] = []
         var observations: [[String: Any]] = []
         for i in 0 ..< 500 {
@@ -5133,7 +5876,6 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(graph.identityIDs(forPart: "part_absent").isEmpty)
     }
 
-
     /// F9: `heuristicLinks` builds one local-part dictionary instead of an
     /// O(usernames x emails) nested scan; a document with many of each must still
     /// only pair up the ones whose local part actually matches.
@@ -5159,7 +5901,7 @@ final class MarcutAppTests: XCTestCase {
     // MARK: TimelineAnalyzer
 
     func testTimelineAnalyzerBuildsPointsFromTheInspectFixture() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let model = TimelineAnalyzer.build(inventory: inventory)
 
         XCTAssertEqual(model.points.count, inventory.timeline.count)
@@ -5410,7 +6152,7 @@ final class MarcutAppTests: XCTestCase {
     // MARK: Locations, software, correlation, leakage
 
     func testExplorerLocationGroupingAndSummary() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -5427,7 +6169,7 @@ final class MarcutAppTests: XCTestCase {
     }
 
     func testExplorerSoftwareModelFromTheFixture() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -5498,7 +6240,6 @@ final class MarcutAppTests: XCTestCase {
     }
 
     func testExplorerCorrelationAndContentLeakageModels() throws {
-
         let inventory = try makeInventoryJSON(
             correlationIDs: [
                 ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],
@@ -5611,7 +6352,6 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(splitAfter.severity, .medium, "severity follows the surviving observation only")
     }
 
-
     /// F1: the timeline analyzer keeps running its anomaly rules over the *whole*
     /// timeline regardless of snapshot (filtering the rules' input would invent or
     /// hide anomalies), but an anomaly whose only cited event is backed solely by
@@ -5690,14 +6430,14 @@ final class MarcutAppTests: XCTestCase {
     /// The current engine emits no content leakage at all, so the section is empty
     /// on real output today and must say why rather than reading as "clean".
     func testContentLeakageIsEmptyOnCurrentEngineOutput() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_scrub")))
         XCTAssertTrue(inventory.contentLeakage.isEmpty)
     }
 
     // MARK: Section counts and navigation
 
     func testExplorerSectionCountsCoverTheS3Sections() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -5716,7 +6456,7 @@ final class MarcutAppTests: XCTestCase {
     /// `reveal(identityID:)` lands on Identities with that identity selected, and
     /// clears a search that would have hidden it.
     func testExplorerRevealIdentityTransitions() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         viewModel.section = .warnings
@@ -5735,7 +6475,7 @@ final class MarcutAppTests: XCTestCase {
 
     /// Selecting a source part lights the identities observed there.
     func testExplorerRevealSourcePartSelectsItsIdentities() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -5750,7 +6490,7 @@ final class MarcutAppTests: XCTestCase {
     /// when it has content, and falls back to the filtered Observations table
     /// otherwise.
     func testExplorerCategoryCardsRouteToInsightSections() throws {
-        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
 
@@ -5834,7 +6574,9 @@ final class MarcutAppTests: XCTestCase {
             "rpr_change_count": rprChangeCount, "paragraph_refs": [],
             "change_refs": changeRefs, "authors": authors,
         ]
-        if let dateHint { json["date_hint"] = dateHint }
+        if let dateHint {
+            json["date_hint"] = dateHint
+        }
         return json
     }
 
@@ -5887,7 +6629,7 @@ final class MarcutAppTests: XCTestCase {
     /// Below a couple of points per run the strip is a grey smear of hairlines and
     /// thousands of fills per frame. Narrow runs merge into blocks, each taking the
     /// session that owns the most paragraphs in it.
-    func testSessionRunsMergeWhenNarrowerThanAPixel() throws {
+    func testSessionRunsMergeWhenNarrowerThanAPixel() {
         let runs = (0 ..< 100).map { index in
             SessionMapModel.Run(firstParagraph: index, length: 1, sessionIndex: index % 2)
         }
@@ -6217,7 +6959,7 @@ final class MarcutAppTests: XCTestCase {
     /// Every measure the bar chart can plot reads a real contract field, and a
     /// session's "Reveal" lands on Correlation IDs scoped to its rsid.
     func testSessionMetricsAndCorrelationReveal() throws {
-        let session = try XCTUnwrap(SessionMapModel.build(try decodeSessionMap([
+        let session = try XCTUnwrap(try SessionMapModel.build(decodeSessionMap([
             "sessions": [sessionJSON(
                 index: 0, rsid: "00A1", charCount: 120, deletedCharCount: 7,
                 paragraphCount: 4, runCount: 9, changeRefs: ["chg_1"]
@@ -6297,7 +7039,9 @@ final class MarcutAppTests: XCTestCase {
 
         mutating func stroke(_ path: Path, color _: Color, lineWidth _: CGFloat) {
             log.strokes.append(path.boundingRect)
-            if clipDepth > 0 { log.strokesInsideClip += 1 }
+            if clipDepth > 0 {
+                log.strokesInsideClip += 1
+            }
         }
 
         mutating func clipped(to rect: CGRect, _ body: (inout RecordingStripSurface) -> Void) {
@@ -6365,9 +7109,18 @@ final class MarcutAppTests: XCTestCase {
         _ = viewModel.drawableSessionRuns(width: 800)
         XCTAssertEqual(viewModel.sessionMergeCount, 2, "a resize is a real change")
 
+        // N1: the strip is keyed on the generation, not on the whole derived key.
+        // The search field and the severity filter cannot change a single run of it,
+        // so typing must not re-merge thousands of them.
+        viewModel.criteria.query = "rsid"
+        _ = viewModel.drawableSessionRuns(width: 800)
+        viewModel.criteria.severities = [.high]
+        _ = viewModel.drawableSessionRuns(width: 800)
+        XCTAssertEqual(viewModel.sessionMergeCount, 2, "filtering does not change the session strip")
+
         // A new report invalidates it: the same width over different runs must not
         // paint the old document.
-        viewModel.apply(try makeInventoryJSON(sessions: [
+        try viewModel.apply(makeInventoryJSON(sessions: [
             "sessions": [sessionJSON(index: 0, rsid: "00C3")],
             "paragraph_sessions_rle": [[0, 4]],
         ]))
@@ -6379,7 +7132,7 @@ final class MarcutAppTests: XCTestCase {
     /// opened it. Hover shows an inline caption; the popover is the pinned
     /// paragraph's, and clicking the pinned one again unpins it.
     func testSessionStripHoverCaptionsAndPinnedPopover() throws {
-        let model = SessionMapModel.build(try decodeSessionMap([
+        let model = try SessionMapModel.build(decodeSessionMap([
             "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
             "paragraph_sessions_rle": [[0, 2], [-1, 1]],
             "paragraph_parts": [["word/document.xml", 0, 3]],
@@ -6420,7 +7173,7 @@ final class MarcutAppTests: XCTestCase {
     /// hatched like unattributed text, captioned with what little is known, and
     /// called out in the section summary.
     func testSessionIndexWithoutADescribedSessionIsHatchedAndNoticed() throws {
-        let model = SessionMapModel.build(try decodeSessionMap([
+        let model = try SessionMapModel.build(decodeSessionMap([
             "sessions": [sessionJSON(index: 0, rsid: "00A1")],
             "paragraph_sessions_rle": [[0, 1], [7, 1]],
         ]))
@@ -6447,7 +7200,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(log.clipLayers.map(\.minX), [100], "the undescribed run is the hatched one")
 
         // A described index is still painted flat.
-        let described = SessionMapModel.build(try decodeSessionMap([
+        let described = try SessionMapModel.build(decodeSessionMap([
             "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 7, rsid: "00B2")],
             "paragraph_sessions_rle": [[0, 1], [7, 1]],
         ]))
@@ -6465,7 +7218,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNil(SessionMapModel.sessionIndex(fromBarLabel: "Session x"))
 
         let viewModel = makeExplorerViewModel()
-        viewModel.apply(try makeInventoryJSON(sessions: [
+        try viewModel.apply(makeInventoryJSON(sessions: [
             "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
             "paragraph_sessions_rle": [[0, 2], [1, 2]],
         ]))
@@ -6489,7 +7242,7 @@ final class MarcutAppTests: XCTestCase {
     /// Before/After snapshot, so typing must not rebuild it.
     func testSessionModelIsBuiltOncePerLoadedReport() throws {
         let viewModel = makeExplorerViewModel()
-        viewModel.apply(try makeInventoryJSON(sessions: [
+        try viewModel.apply(makeInventoryJSON(sessions: [
             "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
             "paragraph_sessions_rle": [[0, 2]],
         ]))
@@ -6510,7 +7263,7 @@ final class MarcutAppTests: XCTestCase {
         )
         XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
 
-        viewModel.apply(try makeInventoryJSON(sessions: [
+        try viewModel.apply(makeInventoryJSON(sessions: [
             "sessions": [sessionJSON(index: 0, rsid: "00C3"), sessionJSON(index: 1, rsid: "00D4")],
             "paragraph_sessions_rle": [[0, 1], [1, 1]],
         ]))
@@ -6522,7 +7275,7 @@ final class MarcutAppTests: XCTestCase {
     /// not name. Each label sits at its own tick, and crowded ones are dropped
     /// rather than overprinted.
     func testSessionPartLabelsSitAtTheirTicks() throws {
-        let model = SessionMapModel.build(try decodeSessionMap([
+        let model = try SessionMapModel.build(decodeSessionMap([
             "sessions": [sessionJSON(index: 0, rsid: "00A1")],
             "paragraph_sessions_rle": [[0, 100]],
             "paragraph_parts": [
@@ -6591,16 +7344,16 @@ final class MarcutAppTests: XCTestCase {
     /// The app-wide files that may host an explorer entry point, and are therefore
     /// scanned region-by-region rather than whole.
     private static let explorerEntryPointHostFiles = [
-        "ContentView.swift",       // the "Explore Metadata" toolbar and list-row buttons
-        "MarcutApp.swift",         // the "Explore Metadata…" menu command (⌘⇧E)
+        "ContentView.swift", // the "Explore Metadata" toolbar and list-row buttons
+        "MarcutApp.swift", // the "Explore Metadata…" menu command (⌘⇧E)
         "DocumentRedactionViewModel.swift", // no entry point today; guarded so one cannot appear unmarked
     ]
 
     private func explorerSourceFiles() throws -> [(name: String, text: String)] {
         let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let sourcesRoot = testsDirectory
-            .deletingLastPathComponent()      // Tests/
-            .deletingLastPathComponent()      // MarcutApp/
+            .deletingLastPathComponent() // Tests/
+            .deletingLastPathComponent() // MarcutApp/
             .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
         let explorerRoot = sourcesRoot.appendingPathComponent("MetadataExplorer", isDirectory: true)
         let enumerator = try XCTUnwrap(
@@ -6846,7 +7599,6 @@ final class MarcutAppTests: XCTestCase {
     }
 
     private func decodePackagePart(_ json: [String: Any]) throws -> InventoryPackagePart {
-
         let data = try JSONSerialization.data(withJSONObject: json)
         return try JSONDecoder().decode(InventoryPackagePart.self, from: data)
     }
@@ -6872,10 +7624,18 @@ final class MarcutAppTests: XCTestCase {
             "name": name, "size": size, "kind": kind, "nested_depth": nestedDepth,
             "sha256": "deadbeef", "zip": ["compress_type": 8],
         ]
-        if let contentType { json["content_type"] = contentType }
-        if let textExcerpt { json["text_excerpt"] = textExcerpt }
-        if let exportPath { json["export_path"] = exportPath }
-        if let mediaFormat { json["media_format"] = mediaFormat }
+        if let contentType {
+            json["content_type"] = contentType
+        }
+        if let textExcerpt {
+            json["text_excerpt"] = textExcerpt
+        }
+        if let exportPath {
+            json["export_path"] = exportPath
+        }
+        if let mediaFormat {
+            json["media_format"] = mediaFormat
+        }
         return json
     }
 
@@ -7108,7 +7868,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(999), "999")
         XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(1000), "1,000")
         XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12040), "12,040")
-        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12345678), "12,345,678")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12_345_678), "12,345,678")
         XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(-8112), "-8,112")
 
         let inventory = try makeInventoryJSON(
@@ -7577,7 +8337,7 @@ final class MarcutAppTests: XCTestCase {
     /// The gate the explorer reads is the view model's own, which is what
     /// `ContentView`'s Extract Metadata button is disabled by -- one definition,
     /// not two that can drift.
-    func testIsBusyForPythonWorkCoversInitializationAndInFlightRuns() throws {
+    func testIsBusyForPythonWorkCoversInitializationAndInFlightRuns() {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
 
@@ -7605,7 +8365,7 @@ final class MarcutAppTests: XCTestCase {
     /// and Re-inspect buttons should do, and a plain property change tells SwiftUI
     /// nothing.
     @MainActor
-    func testInFlightProcessingTasksArePublishedAsTheyRegisterAndFinish() throws {
+    func testInFlightProcessingTasksArePublishedAsTheyRegisterAndFinish() {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
         viewModel.isPythonInitializing = false
@@ -7666,7 +8426,7 @@ final class MarcutAppTests: XCTestCase {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
         let runner = RecordingRedactionRunner()
-        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        runner.reportScript = try .init(report: inventoryFixtureJSON("inventory_v2_inspect"))
         viewModel.runnerProvider = { runner }
         defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
 
@@ -7770,7 +8530,7 @@ final class MarcutAppTests: XCTestCase {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
         let runner = RecordingRedactionRunner()
-        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        runner.reportScript = try .init(report: inventoryFixtureJSON("inventory_v2_inspect"))
         viewModel.runnerProvider = { runner }
         defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
 
@@ -7828,7 +8588,7 @@ final class MarcutAppTests: XCTestCase {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
         let runner = RecordingRedactionRunner()
-        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        runner.reportScript = try .init(report: inventoryFixtureJSON("inventory_v2_inspect"))
         viewModel.runnerProvider = { runner }
 
         let item = createTestDocumentItem()

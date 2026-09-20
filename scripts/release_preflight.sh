@@ -5,7 +5,7 @@
 # ("Pre-Release Checks") into a single command that fails fast on the first
 # broken step and prints a clear PASS/FAIL summary line per step:
 #   1. Python test suite (pytest)
-#   2. Swift test suite (swift test)
+#   2. Swift test suite (swift test) + the metadata-settings parity fixture
 #   3. SBOM generate + check
 #   4. Dependency vulnerability audit
 #   5. Markdown link check
@@ -74,6 +74,12 @@ step_python_tests() {
 
 step_swift_tests() {
   swift test --package-path src/swift/MarcutApp
+}
+
+step_settings_parity_fixture() {
+  # The Swift suite checks its metadata-settings registry and presets against
+  # this fixture; this checks the fixture itself is still what Python says.
+  python3 scripts/dump_metadata_settings_keys.py --check
 }
 
 step_sbom() {
@@ -154,6 +160,7 @@ step_secrets_check() {
 main() {
   run_step "Python test suite" step_python_tests
   run_step "Swift test suite" step_swift_tests
+  run_step "Metadata settings parity fixture" step_settings_parity_fixture
   run_step "SBOM generate + check" step_sbom
   run_step "Dependency vulnerability audit" step_dependency_audit
   run_step "Markdown link check" step_markdown_links

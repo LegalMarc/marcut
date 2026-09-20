@@ -25,6 +25,18 @@ struct MetadataExplorerView: View {
         // the same document otherwise look identical.
         .navigationSubtitle(viewModel.recordKind.title)
 
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.recommendedScrub != nil },
+                set: {
+                    if !$0 {
+                        viewModel.recommendedScrub = nil
+                    }
+                }
+            )
+        ) {
+            RecommendedScrubSheet(viewModel: viewModel)
+        }
         .alert(
             "Setting Not Available",
             isPresented: Binding(
@@ -246,10 +258,11 @@ struct MetadataExplorerView: View {
             Divider()
             Button("Export Inventory JSON…") { viewModel.actions.exportJSON() }
             Divider()
-            Button("Scrub with Recommended Settings") {
-                viewModel.actions.scrubWithRecommendedSettings?()
+            Button("Scrub with Recommended Settings…") {
+                viewModel.requestRecommendedScrub()
             }
-            .disabled(viewModel.actions.scrubWithRecommendedSettings == nil)
+            .disabled(!viewModel.canScrubWithRecommendedSettings)
+            .accessibilityIdentifier("explorer.actions.recommendedScrub")
             Divider()
             Button("Burn Report", role: .destructive) { viewModel.actions.burn() }
         } label: {

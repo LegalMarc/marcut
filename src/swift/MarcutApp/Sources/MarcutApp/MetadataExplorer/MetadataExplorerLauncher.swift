@@ -91,9 +91,22 @@ extension DocumentRedactionViewModel {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             },
-            // S6 derives the recommended toggles and runs a non-persisting scrub; the
-            // menu item exists now, disabled, so the action is discoverable.
-            scrubWithRecommendedSettings: nil,
+            scrubWithRecommendedSettings: { [weak self, weak item] settings, persist in
+                guard let self, let item else { return }
+                // Persisting is the user's explicit checkbox, and it happens before
+                // the run so that a cancelled or failed scrub still leaves the
+                // settings they asked to keep.
+                if persist {
+                    settings.save(defaults: self.defaults)
+                }
+                Task { @MainActor in
+                    await self.startMetadataScrub(for: item, overridingSettings: settings)
+                }
+            },
+            currentMetadataSettings: { [weak self] in
+                guard let self else { return .default }
+                return MetadataCleaningSettings.load(defaults: self.defaults)
+            },
             reportDirectory: { [weak self] in
                 self?.metadataInventoryStore.record(for: item.id, kind: kind)?
                     .jsonURL?.deletingLastPathComponent()
@@ -267,6 +280,45 @@ extension DocumentRedactionViewModel {
             item.scrubReportHTMLOutputURL = nil
         }
         LifecycleUtils.closeMetadataExplorerWindow(documentID: item.id, kind: kind)
+        updateState()
+        return true
+    }
+
+    /// Runs a metadata-only scrub of one document with settings that are not the
+    /// user's saved ones (the explorer's recommendation), without persisting them.
+    ///
+    /// Separate from `BatchCoordinator.scrubMetadataOnly`, which is the batch entry
+    /// point: it walks every eligible item, loads the saved settings itself and has
+    /// no way to say "this document, these settings, this once". Both end at the
+    /// same `ProcessRunner.scrubDocumentMetadataOnly`.
+    ///
+    /// Gated on `isBusyForPythonWork` for the same reason the re-inspect action is
+    /// (F3): everything Python runs on one FIFO worker thread, and a scrub queued
+    /// behind a batch would sit there until the bridge watchdog reported a timeout
+    /// that was really just a queue.
+    @discardableResult
+    func startMetadataScrub(
+        for item: DocumentItem,
+        overridingSettings: MetadataCleaningSettings?
+    ) async -> Bool {
+        guard !isBusyForPythonWork else { return false }
+        guard let destination = await outputArtifactManager.resolveOutputDirectory(
+            for: item,
+            baseDestination: nil,
+            isMetadataOperation: true
+        ) else {
+            let message = "\(item.url.lastPathComponent): \(outputArtifactManager.outputLocationErrorMessage())"
+            item.status = .failed
+            item.errorMessage = message
+            outputArtifactManager.setMetadataReportError(message, needsPermissionRetry: true, item: item)
+            updateState()
+            return false
+        }
+        await processRunner.scrubDocumentMetadataOnly(
+            item,
+            destination: destination,
+            overridingSettings: overridingSettings
+        )
         updateState()
         return true
     }

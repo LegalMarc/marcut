@@ -19,10 +19,21 @@ struct MetadataSettingField: Identifiable, Hashable {
     let group: String
     /// The sheet's visible label for this field.
     let label: String
+    /// The one-line explanation under the label. Empty for the six hand-built legacy
+    /// groups, whose descriptions still live in the sheet itself.
+    var fieldDescription: String = ""
+    /// The orange consequence line under the description, when this setting changes
+    /// something the reader of the document can see.
+    var warning: String?
 
     var id: String {
         pythonKey
     }
+
+    /// The two groups the metadata inventory v2 settings render in. Everything else
+    /// is a pre-v2 ("legacy") group, which is the distinction
+    /// `MetadataCleaningSettings.legacyPreset(of:)` reads a persisted profile with.
+    static let inventoryV2Groups: Set<String> = ["fingerprintsIdentifiers", "containerNestedContent"]
 
     var anchorID: String {
         "metadata.\(group).item.\(label)"
@@ -40,17 +51,17 @@ struct MetadataSettingField: Identifiable, Hashable {
 extension MetadataCleaningSettings {
     /// Every setting the sheet renders, in sheet order.
     ///
-    /// 71 entries -- one per Python `MetadataCleaningSettings` field Swift mirrors.
+    /// 93 entries -- one per Python `MetadataCleaningSettings` field Swift mirrors.
     /// The 72nd `CodingKeys` case, `cleanReviewComments`, is deliberately absent: it
     /// is a Swift-only legacy convenience key that sets both review-comment flags at
     /// once and has no Python field and no sheet row (`tests/test_settings_swift_parity.py`
     /// records it as `SWIFT_ONLY_KEYS`).
     ///
-    /// Python's phases run ahead of Swift's, so an inventory can name a setting this
-    /// registry does not have yet (`normalize_container` and
-    /// `anonymize_revision_authors` land in S6). `field(forPythonKey:)` returns nil
-    /// for those and the explorer shows "setting not available in this version"
-    /// rather than pretending the jump worked.
+    /// Since S6 the registry covers every Python field, so "setting not available in
+    /// this version" is unreachable for a key this Python version emits. It is kept
+    /// for the genuinely unknown key -- an inventory written by a newer engine than
+    /// this app mirrors -- where `field(forPythonKey:)` returns nil and the explorer
+    /// says so rather than pretending the jump worked.
     static let fieldRegistry: [MetadataSettingField] = [
         MetadataSettingField(
             pythonKey: "clean_company",
@@ -548,6 +559,192 @@ extension MetadataCleaningSettings {
             keyPath: \.cleanAlternateContent,
             group: "advancedHardening",
             label: "Nuclear Option: Alternate Content Blocks"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_people_identities",
+            codingKey: "cleanPeopleIdentities",
+            keyPath: \.cleanPeopleIdentities,
+            group: "fingerprintsIdentifiers",
+            label: "People & Presence Identities",
+            fieldDescription: "word/people.xml, whose presenceInfo carries a directory user id, not just a display name"
+        ),
+        MetadataSettingField(
+            pythonKey: "anonymize_revision_authors",
+            codingKey: "anonymizeRevisionAuthors",
+            keyPath: \.anonymizeRevisionAuthors,
+            group: "fingerprintsIdentifiers",
+            label: "Anonymize Revision Authors",
+            fieldDescription: "Replace the author, initials and date on every tracked change and comment that survives the scrub",
+            warning: "Keeps tracked changes but replaces author names."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_editor_permissions",
+            codingKey: "cleanEditorPermissions",
+            keyPath: \.cleanEditorPermissions,
+            group: "fingerprintsIdentifiers",
+            label: "Editing-Range Editors",
+            fieldDescription: "Drop the named editor from w:permStart ranges and reopen the range to everyone"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_para_ids",
+            codingKey: "cleanParaIDs",
+            keyPath: \.cleanParaIDs,
+            group: "fingerprintsIdentifiers",
+            label: "Paragraph & Text IDs",
+            fieldDescription: "w14:paraId/w14:textId, which correlate copies of a paragraph across documents"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_numbering_ids",
+            codingKey: "cleanNumberingIDs",
+            keyPath: \.cleanNumberingIDs,
+            group: "fingerprintsIdentifiers",
+            label: "List Numbering IDs",
+            fieldDescription: "w:nsid/w:tmpl in numbering.xml, which tie a pasted list back to the document it came from"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_editor_state",
+            codingKey: "cleanEditorState",
+            keyPath: \.cleanEditorState,
+            group: "fingerprintsIdentifiers",
+            label: "Editor State & View Settings",
+            fieldDescription: "View, zoom, proofing locale, shape-id map and track-changes state from the last editing machine",
+            warning: "May change compatibility mode."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_style_fingerprint",
+            codingKey: "cleanStyleFingerprint",
+            keyPath: \.cleanStyleFingerprint,
+            group: "fingerprintsIdentifiers",
+            label: "Style Table Fingerprint",
+            fieldDescription: "Latent styles, per-style rsids, personal mail styles and unreferenced custom styles",
+            warning: "Renames/normalizes style ids; layout preserved."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_font_fingerprint",
+            codingKey: "cleanFontFingerprint",
+            keyPath: \.cleanFontFingerprint,
+            group: "fingerprintsIdentifiers",
+            label: "Font Table Fingerprint",
+            fieldDescription: "w:sig/w:panose1 signatures and fonts nothing references -- the fonts installed on the authoring machine"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_theme_identity",
+            codingKey: "cleanThemeIdentity",
+            keyPath: \.cleanThemeIdentity,
+            group: "fingerprintsIdentifiers",
+            label: "Theme Identity",
+            fieldDescription: "Theme and scheme names, thm15:themeFamily (which names the firm template) and custom colour names"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_bookmarks_auto",
+            codingKey: "cleanBookmarksAuto",
+            keyPath: \.cleanBookmarksAuto,
+            group: "fingerprintsIdentifiers",
+            label: "Automatic Bookmarks",
+            fieldDescription: "Word's own _GoBack, _Hlk and unreferenced _Toc bookmarks; user-named bookmarks are never touched",
+            warning: "Breaks cross-references that target removed bookmarks."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_identity_fields",
+            codingKey: "cleanIdentityFields",
+            keyPath: \.cleanIdentityFields,
+            group: "fingerprintsIdentifiers",
+            label: "Identity & Path Field Codes",
+            fieldDescription: "FILENAME, AUTHOR, USERNAME, INCLUDETEXT, LINK and DDE fields replaced with plain text"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_field_caches",
+            codingKey: "cleanFieldCaches",
+            keyPath: \.cleanFieldCaches,
+            group: "fingerprintsIdentifiers",
+            label: "Date & Revision Field Caches",
+            fieldDescription: "Empty the cached result of DATE/SAVEDATE/EDITTIME/REVNUM fields and mark them dirty",
+            warning: "Fields recalculate on next open."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_hidden_paste_provenance",
+            codingKey: "cleanHiddenPasteProvenance",
+            keyPath: \.cleanHiddenPasteProvenance,
+            group: "fingerprintsIdentifiers",
+            label: "Hidden Paste Provenance",
+            fieldDescription: "webSettings w:divs, inline smart-tag wrappers, content-control alias/tag and web-video HTML"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_original_filenames",
+            codingKey: "cleanOriginalFilenames",
+            keyPath: \.cleanOriginalFilenames,
+            group: "fingerprintsIdentifiers",
+            label: "Original Media Filenames",
+            fieldDescription: "Blank the original filename a picture carries and drop external image links"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_dublin_core_extended",
+            codingKey: "cleanDublinCoreExtended",
+            keyPath: \.cleanDublinCoreExtended,
+            group: "fingerprintsIdentifiers",
+            label: "Extended Dublin Core Properties",
+            fieldDescription: "dc:rights/publisher/type/source/relation and the dcterms dates a document-management system writes"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_sensitivity_labels",
+            codingKey: "cleanSensitivityLabels",
+            keyPath: \.cleanSensitivityLabels,
+            group: "fingerprintsIdentifiers",
+            label: "Sensitivity Labels (MSIP)",
+            fieldDescription: "docMetadata/LabelInfo.xml and the MSIP_Label_* properties naming the tenant and labelling account",
+            warning: "Removing sensitivity labels may violate your organization's information-protection policy. Off in every preset."
+        ),
+        MetadataSettingField(
+            pythonKey: "normalize_container",
+            codingKey: "normalizeContainer",
+            keyPath: \.normalizeContainer,
+            group: "containerNestedContent",
+            label: "Normalize Output Container",
+            fieldDescription: "Rewrite the package in Marcut's canonical shape: fixed entry order, fixed timestamps, sorted content types"
+        ),
+        MetadataSettingField(
+            pythonKey: "scrub_nested_packages",
+            codingKey: "scrubNestedPackages",
+            keyPath: \.scrubNestedPackages,
+            group: "containerNestedContent",
+            label: "Scrub Inside Embedded Objects",
+            fieldDescription: "OLE property sets, an embedded PDF's Info/XMP, and a nested Office package run through the same probes",
+            warning: "Recurses into embedded .docx/.xlsx/.pptx."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_chart_caches",
+            codingKey: "cleanChartCaches",
+            keyPath: \.cleanChartCaches,
+            group: "containerNestedContent",
+            label: "Chart Source & Caches",
+            fieldDescription: "The c:f formulas naming the source worksheet, c:externalData and userShapes externals",
+            warning: "Charts re-render from linked data; static charts may blank."
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_web_extensions",
+            codingKey: "cleanWebExtensions",
+            keyPath: \.cleanWebExtensions,
+            group: "containerNestedContent",
+            label: "Office Add-in State",
+            fieldDescription: "word/webextensions, taskpanes.xml and the parts recording Editor suggestions and assigned tasks"
+        ),
+        MetadataSettingField(
+            pythonKey: "clean_alt_chunks",
+            codingKey: "cleanAltChunks",
+            keyPath: \.cleanAltChunks,
+            group: "containerNestedContent",
+            label: "Imported Content (altChunk)",
+            fieldDescription: "Remove w:altChunk imported content, its afchunk part, relationship and content-type override",
+            warning: "Deletes visible text; off, that text is reported as never scanned."
+        ),
+        MetadataSettingField(
+            pythonKey: "replace_unparseable_media",
+            codingKey: "replaceUnparseableMedia",
+            keyPath: \.replaceUnparseableMedia,
+            group: "containerNestedContent",
+            label: "Replace Unparseable Images",
+            fieldDescription: "Replace an image Marcut could not parse with a [REDACTED IMAGE] run instead of shipping its metadata",
+            warning: "Removes the picture from the document. Off in every preset."
         ),
     ]
 

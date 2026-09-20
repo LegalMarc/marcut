@@ -354,8 +354,18 @@ final class ProcessRunner {
 
     // MARK: - Metadata scrub
 
-    /// Process a single document for metadata-only scrubbing
-    func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
+    /// Process a single document for metadata-only scrubbing.
+    ///
+    /// `overridingSettings` runs this one scrub with settings that are not the
+    /// user's saved ones and are not written back to them -- the Metadata
+    /// Explorer's "Scrub with Recommended Settings" (S6). It travels the same
+    /// `MARCUT_METADATA_SETTINGS_JSON`/`MARCUT_METADATA_ARGS` path as any other
+    /// settings value; only where it came from differs.
+    func scrubDocumentMetadataOnly(
+        _ item: DocumentItem,
+        destination: URL,
+        overridingSettings: MetadataCleaningSettings? = nil
+    ) async {
         defer {
             item.releaseSecurityScope()
         }
@@ -401,8 +411,30 @@ final class ProcessRunner {
         }
 
         // Load metadata settings and set environment variable
-        let metadataSettings = MetadataCleaningSettings.load(defaults: defaults)
-        applyMetadataSettingsEnvironment(metadataSettings, context: "metadata scrub")
+        let metadataSettings = overridingSettings ?? MetadataCleaningSettings.load(defaults: defaults)
+        // An override is a one-shot, deliberately *not* persisted: the Metadata Explorer's
+        // "Scrub with Recommended Settings" runs this scrub with settings the user never saved
+        // (S6). `applyMetadataSettingsEnvironment` writes them through `setenv`, so without a
+        // restore the process environment would keep them afterwards and the next inspect or
+        // re-inspect -- which builds its settings from `MARCUT_METADATA_*` on the Python side
+        // (`_metadata_settings_from_env`) -- would be evaluated against settings the user
+        // declined to save, reporting `document.preset` as custom (S6 review F1). Snapshot and
+        // restore exactly the keys the apply touches, same pattern as
+        // `DocumentShareService.shareFinalRedactedCopy`'s one-shot `.maximumPrivacy` override.
+        // The saved-settings path (`overridingSettings == nil`) writes the settings the process
+        // environment is meant to carry, so it deliberately does not restore.
+        let restorableMetadataEnvironment: [String: String?]? = overridingSettings == nil
+            ? nil
+            : Self.snapshotMetadataSettingsEnvironment()
+        defer {
+            if let restorableMetadataEnvironment {
+                Self.restoreMetadataSettingsEnvironment(restorableMetadataEnvironment)
+            }
+        }
+        applyMetadataSettingsEnvironment(
+            metadataSettings,
+            context: overridingSettings == nil ? "metadata scrub" : "metadata scrub (recommended settings)"
+        )
 
         // Metadata-scrub-only is the other entry point that wants the v2 inventory and its
         // deep-explorer part exports, plus the skip-rules-and-LLM flag (F1) -- N1: all three
@@ -764,7 +796,7 @@ final class ProcessRunner {
     /// caller that must snapshot/restore around a call site using this method (currently
     /// `DocumentShareService.shareFinalRedactedCopy`, F2) reads the list from here instead
     /// of hand-maintaining a parallel one that can drift out of sync.
-    static let metadataSettingsEnvironmentKeys = [
+    nonisolated static let metadataSettingsEnvironmentKeys = [
         "MARCUT_METADATA_PRESET",
         "MARCUT_METADATA_ARGS",
         "MARCUT_METADATA_SETTINGS_JSON",
@@ -794,6 +826,38 @@ final class ProcessRunner {
     /// `ProcessRunner`'s `@MainActor`): it is an immutable constant with no actor state behind
     /// it, and both `PythonKitBridge` call sites run off the main actor on the worker thread.
     nonisolated static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+
+    /// Reads `metadataSettingsEnvironmentKeys`' current values, keyed by name -- `nil` for a
+    /// key that is currently unset, so `restoreMetadataSettingsEnvironment` can tell "was
+    /// unset" apart from "was empty string". Lives here, beside the key list and the apply it
+    /// undoes, so both one-shot-override call sites (`scrubDocumentMetadataOnly`'s
+    /// `overridingSettings` and `DocumentShareService.shareFinalRedactedCopy`) share one
+    /// implementation instead of each keeping their own (S6 review F1).
+    nonisolated static func snapshotMetadataSettingsEnvironment() -> [String: String?] {
+        var values: [String: String?] = [:]
+        for key in metadataSettingsEnvironmentKeys {
+            // Bound to a named `let` before the subscript assignment deliberately: assigning
+            // the `getenv(...).map { ... }` expression directly as `values[key] = ...` made
+            // Swift treat a currently-unset key (`nil`) as "remove this entry" rather than
+            // "store .some(nil)" -- the dictionary silently ended up with fewer entries than
+            // `metadataSettingsEnvironmentKeys` has keys, and a genuinely-unset env var was
+            // then never restored to unset (F2 test regression). The intermediate binding
+            // forces the `String?` -> `String??` double-wrap this type needs.
+            let currentValue: String? = getenv(key).map { String(cString: $0) }
+            values[key] = currentValue
+        }
+        return values
+    }
+
+    nonisolated static func restoreMetadataSettingsEnvironment(_ values: [String: String?]) {
+        for (key, value) in values {
+            if let value {
+                setenv(key, value, 1)
+            } else {
+                unsetenv(key)
+            }
+        }
+    }
 
     func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")
