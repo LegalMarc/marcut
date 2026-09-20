@@ -5277,15 +5277,31 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(runner.recorder.events.filter { $0.method == "scrubMetadataOnlyAsync" }.count, 1)
     }
 
-    /// The explorer's action persists only when the checkbox asked it to, and
-    /// persists before the run rather than after it.
+    /// F3 (S7 review): the checkbox persists, but only for a run that actually
+    /// started. It used to save first, so a scrub the busy gate refused still
+    /// rewrote the user's saved settings from an action that did nothing.
     @MainActor
-    func testRecommendedScrubActionPersistsOnlyWhenAsked() {
+    func testRecommendedScrubActionPersistsOnlyWhenAskedAndOnlyWhenTheRunStarts() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
         let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
         MetadataCleaningSettings.balanced.save(defaults: defaults)
+
         let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
-        let item = createTestDocumentItem()
+        viewModel.runnerProvider = { RecordingRedactionRunner() }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
         viewModel.items = [item]
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
 
         var recommended = MetadataCleaningSettings.balanced
         recommended.cleanEditorState = true
@@ -5293,13 +5309,74 @@ final class MarcutAppTests: XCTestCase {
         let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
         XCTAssertEqual(actions.currentMetadataSettings(), .balanced)
 
-        // The runner is unavailable in this test, so the scrub itself is a no-op;
-        // the persistence decision is made before it and is what this pins.
+        // Unchecked: a completed run still leaves the saved settings alone.
         actions.scrubWithRecommendedSettings?(recommended, false)
+        await settleExplorerScrubTask()
         XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), .balanced)
 
+        // Checked, and the run starts: persisted.
         actions.scrubWithRecommendedSettings?(recommended, true)
+        await settleExplorerScrubTask(until: { MetadataCleaningSettings.load(defaults: defaults) == recommended })
         XCTAssertEqual(MetadataCleaningSettings.load(defaults: defaults), recommended)
+
+        // Checked, but the app is busy so the run never starts: nothing is persisted.
+        MetadataCleaningSettings.balanced.save(defaults: defaults)
+        viewModel.isPythonInitializing = true
+        var other = MetadataCleaningSettings.balanced
+        other.cleanChartCaches = true
+        actions.scrubWithRecommendedSettings?(other, true)
+        await settleExplorerScrubTask()
+        XCTAssertEqual(
+            MetadataCleaningSettings.load(defaults: defaults), .balanced,
+            "a scrub the busy gate refused must not rewrite the saved settings"
+        )
+    }
+
+    /// F3 (S7 review): the post-`await` busy re-check used to `return false` in
+    /// silence, and every caller discards that flag -- the user clicked Scrub and
+    /// nothing whatsoever happened. It now reports through the same item-error path
+    /// the output-resolution failure uses.
+    @MainActor
+    func testMetadataScrubReportsWhenItBailsOnTheBusyRecheck() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        viewModel.runnerProvider = { RecordingRedactionRunner() }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+        viewModel.metadataScrubResolutionHook = { [weak viewModel] in
+            viewModel?.isPythonInitializing = true
+        }
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+
+        XCTAssertFalse(ran)
+        XCTAssertEqual(item.status, .failed)
+        let message = try XCTUnwrap(item.errorMessage)
+        XCTAssertTrue(message.contains("busy with another document"), "got: \(message)")
+        XCTAssertTrue(message.contains("try the scrub again"))
+    }
+
+    /// The explorer's scrub action hands its work to a detached `Task`; this waits for
+    /// that task to reach the state the assertion is about (or gives up, so the
+    /// assertion reports the real disagreement rather than hanging).
+    @MainActor
+    private func settleExplorerScrubTask(until condition: @MainActor () -> Bool = { false }) async {
+        for _ in 0 ..< 150 {
+            if condition() { return }
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 2_000_000)
+        }
     }
 
     // MARK: - Metadata settings: Python parity fixture
