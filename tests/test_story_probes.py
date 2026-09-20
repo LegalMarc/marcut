@@ -383,6 +383,82 @@ class TestFieldCaches:
         assert "3 March 2024" in text
 
 
+#: ``(DOCPROPERTY argument, cached value)`` -- the five the review named,
+#: plus HyperlinkBase, none of which may come back as plain text.
+SENSITIVE_DOC_PROPERTY_CACHES = (
+    ("Author", "Jane Partner"),
+    ("LastAuthor", "Priya Raman"),
+    ("Manager", "Dmitri Volkov"),
+    ("Company", "Acme Holdings LLP"),
+    ("LastSavedBy", "marc.mandel"),
+    ("HyperlinkBase", "\\\\fileserver\\matters\\acme"),
+)
+
+#: Content properties: their cache is what the reader is meant to see.
+CONTENT_DOC_PROPERTY_CACHES = (
+    ("Title", "Acme Term Sheet"),
+    ("Status", "Final"),
+)
+
+DOC_PROPERTY_BODY = "".join(
+    f'<w:p><w:fldSimple w:instr=" DOCPROPERTY {name} \\* MERGEFORMAT ">'
+    f"<w:r><w:t>{value}</w:t></w:r></w:fldSimple></w:p>"
+    for name, value in SENSITIVE_DOC_PROPERTY_CACHES + CONTENT_DOC_PROPERTY_CACHES
+) + (
+    # FILENAME without \p is the document's own name, and TEMPLATE names the
+    # .dotx it was built from: neither looks like a path.
+    "<w:p>" + _complex_field([" FILENAME "], "Acme-terms-DRAFT-jp.docx") + "</w:p>"
+    "<w:p>" + _complex_field([" TEMPLATE "], "AcmeFirmLetterhead.dotx") + "</w:p>"
+)
+
+
+@pytest.fixture()
+def doc_property_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "docprops.docx"), DOC_PROPERTY_BODY)
+
+
+class TestIdentityFieldCacheSensitivity:
+    """Which cached field results may survive as plain text.
+
+    The test used to be on the *value* alone, so ``DOCPROPERTY Author ->
+    Jane Partner`` and ``FILENAME -> draft.docx`` were written back as
+    ordinary text: the field code went and the secret stayed.
+    """
+
+    def _text(self, path: str) -> str:
+        return "".join(
+            t.text or "" for t in document_root(path).iter(f"{{{W}}}t")
+        )
+
+    def test_sensitive_doc_property_caches_never_come_back(self, doc_property_docx):
+        scrub(doc_property_docx, clean_identity_fields=True)
+        text = self._text(doc_property_docx)
+        for _name, value in SENSITIVE_DOC_PROPERTY_CACHES:
+            assert value not in text, _name
+
+    def test_content_doc_property_caches_survive_as_text(self, doc_property_docx):
+        scrub(doc_property_docx, clean_identity_fields=True)
+        text = self._text(doc_property_docx)
+        for _name, value in CONTENT_DOC_PROPERTY_CACHES:
+            assert value in text, _name
+
+    def test_filename_and_template_are_always_sensitive(self, doc_property_docx):
+        scrub(doc_property_docx, clean_identity_fields=True)
+        text = self._text(doc_property_docx)
+        assert "Acme-terms-DRAFT-jp.docx" not in text
+        assert "AcmeFirmLetterhead.dotx" not in text
+
+    def test_setting_off_preserves_every_cache(self, doc_property_docx):
+        scrub(doc_property_docx, clean_identity_fields=False)
+        text = self._text(doc_property_docx)
+        for _name, value in SENSITIVE_DOC_PROPERTY_CACHES:
+            assert value in text
+
+    def test_output_package_stays_valid(self, doc_property_docx):
+        scrub(doc_property_docx, clean_identity_fields=True)
+        assert not validate_package(doc_property_docx).errors
+
+
 HYPERLINK_BODY = (
     '<w:p><w:hyperlink w:anchor="_Toc111" w:tooltip="\\\\\\\\host\\\\share\\\\notes.txt"'
     ' w:docLocation="section 4"><w:r><w:t>See notes</w:t></w:r></w:hyperlink></w:p>'

@@ -727,17 +727,38 @@ PRESERVED_FIELD_KEYWORDS = ("TOC", "REF", "PAGEREF", "NOTEREF", "SEQ", "PAGE")
 _PATHISH_MARKERS = ("\\\\", "://", ":\\", "/Users/", "/home/")
 
 
+#: ``DOCPROPERTY`` arguments that name a person, an organization or a
+#: machine path rather than document content. ``Title``, ``Subject``,
+#: ``Status``, ``Category`` and the counts are content: their cache is
+#: what the reader is meant to see, so it survives as plain text.
+SENSITIVE_DOC_PROPERTIES = (
+    "AUTHOR", "LASTAUTHOR", "LASTSAVEDBY", "MANAGER", "COMPANY",
+    "HYPERLINKBASE",
+)
+
+
 def _cache_is_sensitive(instance) -> bool:
     """Would keeping this field's cached text keep the secret the field is?
 
-    ``AUTHOR``'s cache is the author's name and ``FILENAME \\p``'s is a full
-    local path; ``DOCPROPERTY Status``'s cache is usually just a word. The
-    test is on the *value*, so a benign cache survives as ordinary text and
-    a path-shaped one does not.
+    ``AUTHOR``'s cache is the author's name and ``FILENAME``'s is a file
+    name (a full local path with ``\\p``, the file's own name without it --
+    both name the authoring machine); ``DOCPROPERTY Status``'s cache is
+    usually just a word. Beyond the keywords that are *always* a secret,
+    the test is on the *value*, so a benign cache survives as ordinary
+    text and a path-shaped one does not.
     """
     keyword = instance.keyword
     if keyword in PATH_FIELD_KEYWORDS:
         return True
+    # FILENAME is the document's own name and TEMPLATE the .dotx it was
+    # built from: both identify a file on the author's machine whether or
+    # not the cache happens to look like a path.
+    if keyword in ("FILENAME", "TEMPLATE"):
+        return True
+    if keyword == "DOCPROPERTY":
+        arguments = instance.arguments
+        if arguments and arguments[0].upper() in SENSITIVE_DOC_PROPERTIES:
+            return True
     if any(s.lower() == "\\p" for s in instance.switches):
         return True
     cache = instance.cached_text
