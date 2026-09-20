@@ -36,6 +36,7 @@ from docx.oxml.ns import qn
 from .probes.base import Action, ScrubAction
 from .zip_postprocess import PLACEHOLDER_OBJECT_TEXT
 from .settings import MetadataCleaningSettings
+from .xml_utils import _safe_fromstring
 
 
 #: The delimiters Word shows around a mail-merge field's cached value:
@@ -160,7 +161,6 @@ class MetadataHardener:
                             parent.remove(el)
 
     def _comment_visibility_map(self) -> Dict[str, str]:
-        from lxml import etree
         comment_ids = set()
         status_map: Dict[str, str] = {}
 
@@ -170,7 +170,7 @@ class MetadataHardener:
                     blob = getattr(part, 'blob', None) or getattr(part, '_blob', None)
                     if not blob:
                         break
-                    comments_xml = etree.fromstring(blob)
+                    comments_xml = _safe_fromstring(blob)
                     for comment in comments_xml.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}comment'):
                         cid = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id') or comment.get('id', '')
                         if cid:
@@ -256,7 +256,7 @@ class MetadataHardener:
             if not blob:
                 return
             try:
-                comments_xml = etree.fromstring(blob)
+                comments_xml = _safe_fromstring(blob)
                 for comment in list(comments_xml.findall('.//{http://schemas.openxmlformats.org/wordprocessingml/2006/main}comment')):
                     cid = comment.get('{http://schemas.openxmlformats.org/wordprocessingml/2006/main}id') or comment.get('id', '')
                     if cid in ids:
