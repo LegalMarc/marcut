@@ -65,12 +65,17 @@ POST_P1_SETTINGS = frozenset({
     "normalize_container", "anonymize_revision_authors", "replace_unparseable_media",
     # P5 story-part settings (``tests/test_story_probes.py`` owns them).
     # ``clean_hyperlink_urls`` and ``clean_spell_grammar_state`` are
-    # deliberately *not* pinned: P5 deepened them (``@w:tooltip``,
+    # deliberately *not* pinned (P5-Q1): P5 *deepened* them (``@w:tooltip``,
     # ``@w:docLocation`` and a HYPERLINK field's own address; ``w:proofErr``)
-    # rather than adding them, and this fixture carries none of those
-    # surfaces, so the pre-P1 copy and the current code still agree on both
-    # byte for byte. Adding any of those surfaces to the fixture would need
-    # the setting pinned here, like the rest of this list.
+    # rather than adding them, so unlike the rest of this list they have
+    # pre-P1 behavior the frozen copy does implement and this gate should
+    # keep exercising. Pinning them off would throw that coverage away; the
+    # alternative, adding the deepened surfaces to the fixture, cannot work
+    # either -- the frozen copy will never implement them, so it would only
+    # buy a fourth permanent exception. What was missing was the trap:
+    # nothing said what happens if someone adds one of those surfaces to a
+    # fixture later. ``test_no_fixture_carries_a_p5_deepened_surface`` below
+    # is that guard, and names this list as the fix.
     "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
     "clean_editor_permissions", "clean_para_ids",
     "clean_original_filenames", "clean_hidden_paste_provenance", "clean_alt_chunks",
@@ -1271,3 +1276,83 @@ class TestF1NormalizationIsNarrow:
         with zipfile.ZipFile(source) as z:
             before = set(_parse_relationships(z.read("word/_rels/document.xml.rels")))
         assert before - removed, "unrelated relationships must survive"
+
+
+#: The surfaces P5 deepened ``clean_hyperlink_urls`` and
+#: ``clean_spell_grammar_state`` onto. The frozen pre-P1 copy does not
+#: implement any of them, so a fixture in this module carrying one would
+#: make those two settings diverge and the gate fail with no explanation.
+_P5_DEEPENED_SURFACES = {
+    "clean_hyperlink_urls": (
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}tooltip",
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}docLocation",
+    ),
+    "clean_spell_grammar_state": (
+        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}proofErr",
+    ),
+}
+
+
+def _carries_hyperlink_field(root) -> bool:
+    """A ``HYPERLINK`` field instruction, in either field shape."""
+    W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    for element in root.iter():
+        if not isinstance(element.tag, str):
+            continue
+        if element.tag == f"{W}fldSimple":
+            if "HYPERLINK" in (element.get(f"{W}instr") or ""):
+                return True
+        if element.tag == f"{W}instrText" and "HYPERLINK" in (element.text or ""):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("builder", ["kitchen_sink", "synthetic"])
+def test_no_fixture_carries_a_p5_deepened_surface(builder, tmp_path):
+    """P5-Q1's guard: keep the two deepened settings honestly unpinned.
+
+    ``clean_hyperlink_urls`` and ``clean_spell_grammar_state`` stay in
+    ``FIELDS`` so this gate keeps covering the pre-P1 behavior the frozen
+    copy does implement. That is only safe while no fixture here carries a
+    surface P5 added to them -- the frozen copy will never scrub a
+    ``@w:tooltip``, a ``@w:docLocation``, a ``HYPERLINK`` field's address
+    or a ``w:proofErr``, so one appearing in a fixture would make the two
+    sides diverge and fail this module with no hint as to why.
+
+    If this test fails because a fixture grew one of those surfaces, the
+    fix is to add that setting to ``POST_P1_SETTINGS``, not to remove the
+    surface: its own behavior is owned by ``tests/test_story_probes.py``.
+    """
+    from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+    path = tmp_path / f"{builder}.docx"
+    if builder == "kitchen_sink":
+        fx.build_kitchen_sink_docx(str(path))
+    else:
+        _build_synthetic_docx(path, duplicate_entry=True, malformed_rels=True)
+
+    found: List[str] = []
+    with zipfile.ZipFile(path) as z:
+        for name in z.namelist():
+            if not name.endswith(".xml"):
+                continue
+            try:
+                root = _safe_fromstring(z.read(name))
+            except Exception:
+                continue
+            names = set()
+            for element in root.iter():
+                if isinstance(element.tag, str):
+                    names.add(element.tag)
+                names.update(element.attrib)
+            for setting, surfaces in _P5_DEEPENED_SURFACES.items():
+                for surface in surfaces:
+                    if surface in names:
+                        found.append(f"{name}: {surface} ({setting})")
+            if _carries_hyperlink_field(root):
+                found.append(f"{name}: HYPERLINK field (clean_hyperlink_urls)")
+
+    assert not found, (
+        "a fixture grew a P5-deepened surface; pin the named setting in "
+        f"POST_P1_SETTINGS: {found}"
+    )

@@ -1,7 +1,22 @@
 # Metadata inventory v2
 
 Status: **Phases P1, S1, P2, P3, P4 and P5 implemented; the P4 review
-(F1-F14, Q2) is closed**. P5: the story-part probes
+(F1-F14, Q2) and the P5 fix pass (A-G, Q1) are closed**. The P5 fix pass
+found one bug that predates this whole branch and shipped:
+`zip_postprocess`'s namespace allow-list listed ten namespaces and
+everything else was removed, so `clean_nonstandard_xml` (the dataclass
+default, and the `maximum` preset) deleted every picture, chart, SmartArt
+diagram, equation and VML shape from the document -- the allow-list is now
+complete and lives in `opc/namespaces.py`, shared with the probe that
+reports what those settings remove, and the predicate is a deny policy
+over three namespace buckets. The deep explorer's nested-package walk read
+every entry of every nested package before any budget applied (135 MB peak
+on a 41 KB file); it is a generator that spends the budgets inside the
+recursion now. The differential gate's F1 normalization was narrowed to
+the relationships the rewrite actually removed and to the parts F1
+rewrites; the object prune reuses `probes/media._replacement_target` so an
+`mc:AlternateContent` pair yields one placeholder, and its swallowed
+exception is reported as `OLE_REF_PRUNE_FAILED`. P5: the story-part probes
 (`probes/story.py`) and the shared field parser (`docx_pkg/fields.py`),
 the eight new settings that close the plan's F8 gap list
 (`clean_bookmarks_auto`, `clean_identity_fields`, `clean_field_caches`,
@@ -865,6 +880,22 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   field caches -- `DocumentIndex` walks a `w:vanish` run and a field's
   result runs, but never a `w:del`. Recording both is what makes the list
   usable as a coverage statement rather than a list of suspicions.
+
+- **P5-Q1: `clean_hyperlink_urls` and `clean_spell_grammar_state` stay
+  unpinned in the differential gate, with a guard.** Every other setting
+  the frozen pre-P1 copy predates is pinned off in `POST_P1_SETTINGS`,
+  because the copy will never implement it and the comparison is
+  meaningless. These two are different: P5 *deepened* them onto new
+  surfaces (`@w:tooltip`, `@w:docLocation`, a `HYPERLINK` field's own
+  address; `w:proofErr`) rather than adding them, so they have pre-P1
+  behavior the frozen copy does implement and the gate should keep
+  covering. Pinning them would discard that coverage for nothing, and the
+  other option -- adding the deepened surfaces to the gate fixture -- only
+  buys a fourth permanent exception, since the frozen side can never match
+  it. What was actually missing was the trap: nothing said what happens
+  when a fixture later grows one of those surfaces. It now does:
+  `test_no_fixture_carries_a_p5_deepened_surface` fails with the surface,
+  the part and the setting to pin.
 
 ## Deferred from the P2 review (do not implement without re-scoping)
 
