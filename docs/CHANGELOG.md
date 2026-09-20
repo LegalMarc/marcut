@@ -4,11 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## 0.5.98
 
-Patch release. Every 0.5.97 user should upgrade: six defects in the metadata scrub were live in the `balanced` and `maximum` presets, and five of them removed or corrupted visible document content.
+Patch release. Every 0.5.97 user should upgrade: five defects in the metadata scrub were live under the shipped defaults and the `maximum` preset, and every one of them removed or corrupted visible document content. (`balanced` turns the four governing settings off, so it was not affected.) A sixth defect was introduced and fixed on the branch and never shipped.
 
-### Fixed in this release (live in 0.5.97)
+### Fixed in this release (five live in 0.5.97, one branch-only)
 
-- **Pictures, charts, SmartArt graphics, equations and VML shapes were stripped from scrubbed documents.** The namespace allow-list in `opc/namespaces.py` did not know the DrawingML, chart, diagram, math and VML namespaces, so the Microsoft-extension pruner treated their elements as fingerprint markup and removed them. A scrubbed document lost every image and figure. The allow-list is now the complete ECMA-376 set plus the Microsoft namespaces that are whole parts rather than annotations, with a test that pins each one.
+- **Pictures, charts, SmartArt graphics, equations and VML shapes were stripped from scrubbed documents.** The namespace allow-list (`docx_pkg/zip_postprocess.py` in 0.5.97, now `docx_pkg/opc/namespaces.py`) did not know the DrawingML, chart, diagram, math and VML namespaces, so the Microsoft-extension pruner treated their elements as fingerprint markup and removed them. A scrubbed document lost every image and figure. The allow-list is now the complete ECMA-376 set plus the Microsoft namespaces that are whole parts rather than annotations, with a test that pins each one.
 - **Modern (2014, `chartEx`) charts were emptied.** Waterfall, funnel, treemap, histogram, box-and-whisker and sunburst charts came out as an empty `<cx:chartSpace/>`. The `cx:` namespace is document content and is kept.
 - **Chart data was replaced with "[REDACTED]".** The chart-label rule rewrote every cached number in `c:numCache` as well as the labels, so a charted document rendered with an empty axis. Only string caches, series names and titles are rewritten now.
 - **Removing headers and footers left dangling section references.** `clean_headers_footers` removed the parts but left `w:headerReference`/`w:footerReference` pointing at nothing in glossary sections and on any path that skipped the object-graph pass. The probe now owns both directions, and the package validator catches this whole class (`SECTPR_HEADER_REF_DANGLING`) before an output can replace your file.

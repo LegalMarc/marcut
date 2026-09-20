@@ -2630,7 +2630,7 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-392 tests, 4 skipped, 0 failures as of the S7 review closure (389 after the S6
+393 tests, 4 skipped, 0 failures at the 0.5.98 release (392 at the S7 review closure, 389 after the S6
 follow-ups, 387 at the S6 review closure, 382 at S6), up from 363 at the S5
 review closure and 309 at the S3 review closure (2026-09-19).
 
