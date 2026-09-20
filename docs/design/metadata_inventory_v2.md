@@ -1,6 +1,7 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3 and P4 implemented.** P4: the vector and
+Status: **Phases P1, S1, P2, P3 and P4 implemented; the P4 review
+(F1-F14, Q2) is closed** -- see the P4 review paragraphs below. P4: the vector and
 container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
 `binary/cfb.py`, `binary/pdf_info.py`), the embeddings probe
 (`probes/embeddings.py`) with the new `scrub_nested_packages` setting and
@@ -214,6 +215,62 @@ trailing bytes they already dropped (N4), `tiff._verify_pixels` no longer
 refuses the bytes the strip itself zeroed when a removed tag stopped
 bounding the extent beside it (N5), and `icc.scrub` leaves a text tag whose
 data block a retained tag shares, reporting it in `partial` (N6).
+
+**The P4 review (F1-F14, Q2) is closed.** One was serious: `clean_ole_objects`
+deleted `word/embeddings/*` and its relationship but left every reference to
+it behind -- a chart's `c:externalData r:id`, a story part's
+`w:object`/`o:OLEObject r:id` -- so `validate_package` failed the output with
+`R_REF_DANGLING` and *every charted document's* scrub aborted with
+`OUTPUT_PACKAGE_INVALID` under both the maximum and the balanced preset. The
+plan phase now resolves which parts referenced a removed embedding (through a
+shared `opc/refs.rel_ids_targeting`, which the media quarantine's own
+reference scan uses too) and the stream phase prunes them, replacing a
+`w:object` with the same `[REDACTED DATA OBJECT]` run the object-graph
+hardening path writes -- in headers, footers, footnotes and glossary, which
+that path does not reach (F1).
+
+Three were fail-open or silent: `pdf_info`'s encryption guard required
+whitespace after `/Encrypt`, so a trailer writing the dictionary inline
+(`/Encrypt<<...>>`, how real producers write it) read as unencrypted and had
+its ciphertext strings overwritten (F2); a Flate-encoded `/Type /Metadata`
+stream is invisible to the `<?xpacket` scan, so the author inside one
+survived a scrub that reported nothing -- now a `partial` reason the
+embeddings probe surfaces as a warning (F3); and `cfb._blank` filled a
+`VT_LPSTR` with `0x20` bytes under code page 1200, where the value is
+UTF-16LE, spelling a run of U+2020 daggers instead of spaces (F9).
+
+The rest: the "recompress at level 9" that decides whether a scrubbed nested
+package fits its fixed-length `Package` stream ran at level 6, because
+`writestr` takes the method and level from the `ZipInfo`, not the `ZipFile`
+(F4); the deep explorer exported one nesting level while the inventory listed
+two, leaving depth-2 parts with no `export_path` (F5); `svg.strip` left the
+`inkscape`/`sodipodi` namespace *declarations* on the root after removing
+their last element, and wrote lxml's single-quoted XML declaration where Word
+writes double quotes (F6, F12); `emf._header_description` accepted an
+`offDescription` of 72, inside `EmfMetafileHeader`'s 88 fixed bytes, so a
+strip could zero eight bytes of device geometry and report success (F8); and
+three stale documentation claims are corrected -- the vector formats *are*
+this phase's business now, `MARCUT_NESTED_PACKAGE_MAX_DEPTH` does not bound
+`binary/cfb.py` (it has no recursion), and `normalize_container`'s "no ZIP
+comments" has one deliberate exception, the D3 padding (F10, F11, F13).
+Q2's follow-up landed with them: `kind="software"` observations -- a
+`CompObj` ProgID, an embedded PDF's `/Producer`, a nested package's
+`Application` -- went nowhere, and now reach `software_fingerprint.evidence`
+through a new `ProbeFinding.software_values`.
+
+**Deferred from the P4 review, deliberately.** *F7*: the differential gate's
+SVG exception compares element and attribute *sets* rather than counts, so a
+regression that dropped one of several identical sibling attributes would
+pass it. Tightening it means teaching the gate SVG's own identity rules
+(order-insensitive, namespace-aware, presentation attributes versus
+properties), which is a bigger change than the risk it covers -- `svg.strip`'s
+own suite pins every removal individually. *F14*: a nested-package
+performance test (a deep or wide embedding tree against a wall-clock bound)
+is worth having, but `tests/test_large_docx_performance.py`'s peak-RSS
+harness is built around one large part, not a recursion, and the bounds here
+(`MARCUT_NESTED_PACKAGE_MAX_DEPTH`, `_MAX_BYTES`, `MAX_NESTED_FINDINGS`) are
+already pinned by behavioural tests. Both belong with the P7 residual-scan
+work, which touches the same harness.
 
 Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/adr/0002-deterministic-container-normalization.md`. S2: the native
