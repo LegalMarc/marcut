@@ -24,6 +24,7 @@ from __future__ import annotations
 import hashlib
 import random
 import shutil
+import struct
 import zipfile
 from collections import Counter
 from dataclasses import fields
@@ -33,6 +34,8 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from marcut.docx_pkg.binary import jpeg as jpeg_parser
+from marcut.docx_pkg.binary import png as png_parser
 from marcut.docx_pkg.opc.reltypes import is_hyperlink_relationship_type
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg import zip_postprocess as NEW
@@ -292,9 +295,10 @@ def _png_idat(data: bytes) -> bytes:
     return b"".join(payloads)
 
 
-def _jpeg_segments(data: bytes) -> Tuple[Counter, bytes]:
-    """``(marker counts, entropy-coded scan bytes)`` -- independent walker."""
+def _jpeg_segments(data: bytes) -> Tuple[Counter, bytes, List[Tuple[int, bytes]]]:
+    """``(marker counts, scan bytes, [(marker, payload)])`` -- own walker."""
     counts: Counter = Counter()
+    segments: List[Tuple[int, bytes]] = []
     scan = b""
     index = 2
     while index + 1 < len(data):
@@ -304,18 +308,77 @@ def _jpeg_segments(data: bytes) -> Tuple[Counter, bytes]:
         index += 2
         if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0xFF:
             counts[marker] += 1
+            segments.append((marker, b""))
             if marker == 0xD9:
                 break
             continue
         length = int.from_bytes(data[index:index + 2], "big")
         counts[marker] += 1
+        segments.append((marker, data[index + 2:index + length]))
         index += length
         if marker == 0xDA:
             end = data.find(b"\xff\xd9", index)
             end = len(data) if end < 0 else end
             scan = data[index:end]
             index = end
-    return counts, scan
+    return counts, scan, segments
+
+
+#: JPEG ``APP0``/``APP2`` payload prefixes the new pass may drop. Every
+#: other ``APP0``/``APP2`` is kept (JFIF is trimmed, ICC is scrubbed), so a
+#: *missing* one is a real loss rather than the P3 deepening.
+_JPEG_DROPPABLE_PREFIXES = {0xE0: b"JFXX\x00", 0xE2: b"MPF\x00"}
+
+
+def _jpeg_droppable(segments: List[Tuple[int, bytes]]) -> Counter:
+    """How many of each marker ``binary/jpeg.py`` is allowed to remove."""
+    droppable: Counter = Counter()
+    for marker, payload in segments:
+        prefix = _JPEG_DROPPABLE_PREFIXES.get(marker)
+        if marker in jpeg_parser.DROPPED_MARKERS or (prefix and payload.startswith(prefix)):
+            droppable[marker] += 1
+    return droppable
+
+
+#: PNG chunks the new pass may remove: the documented metadata chunks, plus
+#: ``iCCP`` (rewritten from the scrubbed profile, and dropped outright if
+#: the profile will not scrub).
+_PNG_REMOVABLE = frozenset(png_parser.DROPPED_CHUNKS) | {b"iCCP"}
+
+
+def _png_droppable(types: Counter) -> Counter:
+    """How many of each chunk ``binary/png.py`` is allowed to remove.
+
+    An unknown *ancillary* chunk (lower-case first letter) is droppable too;
+    an unknown *critical* chunk is not -- it makes the whole part
+    ``unsupported`` rather than something to rewrite around.
+    """
+    droppable: Counter = Counter()
+    for chunk_type, count in types.items():
+        unknown_ancillary = (
+            chunk_type not in png_parser.KEPT_CHUNKS
+            and chunk_type not in _PNG_REMOVABLE
+            and len(chunk_type) == 4
+            and bool(chunk_type[0] & 0x20)
+        )
+        if chunk_type in _PNG_REMOVABLE or unknown_ancillary:
+            droppable[chunk_type] = count
+    return droppable
+
+
+def _counts_within_removable_budget(old: Counter, new: Counter, droppable: Counter) -> bool:
+    """Every type survives in the same number, minus what may be removed.
+
+    Iterating the *new* side alone was the hole: a chunk or marker the new
+    pass dropped entirely simply never came up, so losing ``PLTE``,
+    ``tRNS``, ``DQT``, ``SOF0``, ``APP0`` JFIF or ``APP14`` Adobe passed the
+    gate silently. The union is what makes a disappearance visible.
+    """
+    for key in set(old) | set(new):
+        old_count, new_count = old[key], new[key]
+        if not (old_count - droppable[key] <= new_count <= old_count):
+            return False
+    return True
 
 
 def _media_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
@@ -330,18 +393,26 @@ def _media_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
     side's -- nothing new may appear -- and the pixel payload is byte
     identical. Any other media difference, and any difference in a non-media
     part, still fails the gate.
+
+    "Subset" is counted over the **union** of both sides' types, not the new
+    side's alone, and each type's allowance is what ``binary/`` documents as
+    removable. A chunk or marker that simply vanished -- ``PLTE``, ``DQT``,
+    ``SOF0``, the JFIF ``APP0``, the Adobe ``APP14`` -- is a loss, not a
+    strip, and has to fail here.
     """
     if old_bytes.startswith(b"\x89PNG") and new_bytes.startswith(b"\x89PNG"):
         old_types, new_types = _png_chunk_types(old_bytes), _png_chunk_types(new_bytes)
         return (
-            all(new_types[t] <= old_types[t] for t in new_types)
+            _counts_within_removable_budget(old_types, new_types, _png_droppable(old_types))
             and _png_idat(old_bytes) == _png_idat(new_bytes)
         )
     if old_bytes.startswith(b"\xff\xd8") and new_bytes.startswith(b"\xff\xd8"):
-        old_markers, old_scan = _jpeg_segments(old_bytes)
-        new_markers, new_scan = _jpeg_segments(new_bytes)
+        old_markers, old_scan, old_segments = _jpeg_segments(old_bytes)
+        new_markers, new_scan, _new_segments = _jpeg_segments(new_bytes)
         return (
-            all(new_markers[m] <= old_markers[m] for m in new_markers)
+            _counts_within_removable_budget(
+                old_markers, new_markers, _jpeg_droppable(old_segments)
+            )
             and old_scan == new_scan
         )
     return False
@@ -530,3 +601,85 @@ def _replace_zip_entry(path: Path, name: str, data: bytes) -> None:
         for item in zin.infolist():
             zout.writestr(item, data if item.filename == name else zin.read(item.filename))
     temp_path.replace(path)
+
+
+# -- the media gate's own gate --------------------------------------------
+
+
+def _gate_png(*, plte=True, trns=True, text=True, idat=None) -> bytes:
+    out = bytearray(bfx.PNG_MAGIC)
+    out += bfx.png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 3, 0, 0, 0))
+    if plte:
+        out += bfx.png_chunk(b"PLTE", b"\xff\x00\x00\x00\xff\x00\x00\x00\xff")
+    if trns:
+        out += bfx.png_chunk(b"tRNS", b"\x00\xff\xff")
+    if text:
+        out += bfx.png_chunk(b"tEXt", b"Author\x00Jane")
+    out += bfx.png_chunk(b"IDAT", bfx.png_idat_payload() if idat is None else idat)
+    out += bfx.png_chunk(b"IEND", b"")
+    return bytes(out)
+
+
+def _gate_jpeg(*, app0=True, app14=True, dqt=True, sof=True, scan=b"\x01\x02\x03") -> bytes:
+    def seg(marker: int, payload: bytes) -> bytes:
+        return b"\xff" + bytes([marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+    out = bytearray(b"\xff\xd8")
+    if app0:
+        out += seg(0xE0, b"JFIF\x00\x01\x02\x00\x00\x01\x00\x01\x00\x00")
+    out += seg(0xE1, b"Exif\x00\x00" + b"\x00" * 20)
+    if dqt:
+        out += seg(0xDB, b"\x00" + b"\x10" * 64)
+    if app14:
+        out += seg(0xEE, b"Adobe\x00\x64\x00\x00\x00\x00\x00")
+    if sof:
+        out += seg(0xC0, b"\x08\x00\x08\x00\x08\x01\x01\x11\x00")
+    out += seg(0xDA, b"\x01\x01\x00\x00\x3f\x00") + scan + b"\xff\xd9"
+    return bytes(out)
+
+
+#: Losses the gate used to wave through, because it only iterated the new
+#: side's types: a chunk or marker that disappeared entirely never came up.
+_UNEXPLAINED_MEDIA_DIFFERENCES = {
+    "png drops PLTE": (_gate_png(), _gate_png(plte=False, text=False)),
+    "png drops tRNS": (_gate_png(), _gate_png(trns=False, text=False)),
+    "png corrupts IDAT": (
+        _gate_png(),
+        _gate_png(text=False, idat=bfx.png_idat_payload(8, 8)),
+    ),
+    "png keeps only IHDR/IDAT/IEND": (
+        _gate_png(),
+        _gate_png(plte=False, trns=False, text=False),
+    ),
+    "jpeg drops the JFIF APP0": (_gate_jpeg(), _gate_jpeg(app0=False)),
+    "jpeg drops the Adobe APP14": (_gate_jpeg(), _gate_jpeg(app14=False)),
+    "jpeg drops the DQT table": (_gate_jpeg(), _gate_jpeg(dqt=False)),
+    "jpeg drops SOF0": (_gate_jpeg(), _gate_jpeg(sof=False)),
+    "jpeg alters the entropy scan": (_gate_jpeg(), _gate_jpeg(scan=b"\x09\x09\x09")),
+}
+
+
+class TestMediaDifferenceGate:
+    """The gate has to reject losses, or it is not gating anything."""
+
+    @pytest.mark.parametrize("label", sorted(_UNEXPLAINED_MEDIA_DIFFERENCES))
+    def test_a_lost_chunk_or_marker_is_not_explained(self, label):
+        old_bytes, new_bytes = _UNEXPLAINED_MEDIA_DIFFERENCES[label]
+        assert old_bytes != new_bytes, "the fixture must actually differ"
+        assert _media_difference_explained(old_bytes, new_bytes) is False
+
+    @pytest.mark.parametrize(
+        "builder, stripper",
+        [
+            (bfx.build_png, png_parser.strip),
+            (bfx.build_jpeg, jpeg_parser.strip),
+        ],
+    )
+    def test_a_real_strip_still_passes(self, builder, stripper):
+        original = builder()
+        result = stripper(original)
+        assert result.changed and result.unsupported is None
+        assert _media_difference_explained(original, result.data) is True
+
+    def test_an_identical_part_passes(self):
+        assert _media_difference_explained(_gate_png(), _gate_png()) is True

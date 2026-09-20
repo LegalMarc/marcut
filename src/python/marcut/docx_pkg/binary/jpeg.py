@@ -25,7 +25,7 @@ from . import icc, tiff
 from ._reader import MAX_SEGMENTS, BoundedReader
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
-__all__ = ["MAGIC", "inspect", "is_jpeg", "strip"]
+__all__ = ["DROPPED_MARKERS", "MAGIC", "inspect", "is_jpeg", "strip"]
 
 MAGIC = b"\xff\xd8"
 
@@ -54,8 +54,10 @@ _JFIF_KEEP_LEN = 14
 #: Markers with no length field at all.
 _STANDALONE = frozenset({0x01, *range(0xD0, 0xD8)})
 
-#: ``APP`` markers dropped outright, plus ``COM``.
-_DROPPED_MARKERS = frozenset({_APP1, *range(0xE3, 0xEE), 0xEF, _COM})
+#: ``APP`` markers dropped outright, plus ``COM``. Public, like PNG's
+#: ``DROPPED_CHUNKS``: the differential gate needs the same list this
+#: module strips by, rather than a second copy that can drift from it.
+DROPPED_MARKERS = frozenset({_APP1, *range(0xE3, 0xEE), 0xEF, _COM})
 
 
 def is_jpeg(data: bytes) -> bool:
@@ -149,7 +151,7 @@ def _describe_app1(payload: bytes) -> Tuple[str, Severity]:
 
 
 def _is_dropped(segment: _Segment) -> bool:
-    if segment.marker in _DROPPED_MARKERS:
+    if segment.marker in DROPPED_MARKERS:
         return True
     if segment.marker == _APP0 and segment.payload.startswith(_JFXX_PREFIX):
         return True
