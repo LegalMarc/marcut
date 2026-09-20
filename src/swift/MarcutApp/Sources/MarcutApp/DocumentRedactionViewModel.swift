@@ -85,6 +85,16 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// testable without an application object.
     var presentInventoryWindow: ((DocumentItem, MetadataInventoryStore.Kind) -> Bool)?
 
+    /// The observable mirror of `BatchCoordinator.processingTasks` being non-empty,
+    /// written by the coordinator itself whenever a run registers or finishes.
+    ///
+    /// F8: `isBusyForPythonWork` used to read the coordinator's plain property, so
+    /// the one term of that predicate that changes most often was the one term
+    /// SwiftUI was never told about. It is published here, next to the other three
+    /// terms, rather than by making the coordinator its own `ObservableObject` --
+    /// a nested observable would not reach the views that observe this view model.
+    @Published private(set) var hasInFlightProcessingTasks = false
+
     /// True when another Python call is in flight or the runtime is not usable, so
     /// starting one more would only queue behind it.
     ///
@@ -99,7 +109,7 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// top -- state the explorer has no window onto.
     var isBusyForPythonWork: Bool {
         hasProcessingDocuments
-            || batchCoordinator.hasInFlightProcessingTasks
+            || hasInFlightProcessingTasks
             || isPythonInitializing
             || pythonInitializationError != nil
     }
@@ -324,6 +334,9 @@ final class DocumentRedactionViewModel: ObservableObject {
         setBatchETA: { [weak self] eta in self?.batchETA = eta },
         didFinishMetadataReports: { [weak self] items in
             self?.autoOpenExplorerAfterMetadataReports(items)
+        },
+        publishHasInFlightProcessingTasks: { [weak self] inFlight in
+            self?.hasInFlightProcessingTasks = inFlight
         }
     )
 

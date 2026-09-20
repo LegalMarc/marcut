@@ -43,6 +43,10 @@ final class BatchCoordinator {
     /// window management.
     private let didFinishMetadataReports: ([DocumentItem]) -> Void
 
+    /// Writes the view model's `@Published var hasInFlightProcessingTasks`, the
+    /// observable mirror of this object's `processingTasks` (F8).
+    private let publishHasInFlightProcessingTasks: (Bool) -> Void
+
     /// Every other member of this file reads the runner through here, mirroring
     /// `DocumentRedactionViewModel.pythonRunner`/`ProcessRunner.pythonRunner`.
     private var pythonRunner: (any RedactionRunning)? {
@@ -55,7 +59,20 @@ final class BatchCoordinator {
         itemsProvider()
     }
 
-    private var processingTasks: [UUID: Task<Void, Never>] = [:]
+    private var processingTasks: [UUID: Task<Void, Never>] = [:] {
+        didSet {
+            // F8: the view model's `isBusyForPythonWork` used to read this dictionary
+            // directly, mixing a plain property into a predicate every other term of
+            // which was `@Published` -- so a run starting or finishing changed the
+            // answer without telling SwiftUI, and the buttons it gates only caught up
+            // when something else happened to publish. Every mutation goes through
+            // this dictionary, so mirroring it here is the one place that cannot be
+            // forgotten by a future caller.
+            let inFlight = !processingTasks.isEmpty
+            guard inFlight != !oldValue.isEmpty else { return }
+            publishHasInFlightProcessingTasks(inFlight)
+        }
+    }
 
     /// Identifies the *current* processing attempt for a document, keyed by item id. See
     /// `DocumentRedactionViewModel`'s former doc comment on this property (preserved here) for the
@@ -76,7 +93,8 @@ final class BatchCoordinator {
         itemsProvider: @escaping () -> [DocumentItem],
         updateState: @escaping () -> Void,
         setBatchETA: @escaping (TimeInterval?) -> Void,
-        didFinishMetadataReports: @escaping ([DocumentItem]) -> Void = { _ in }
+        didFinishMetadataReports: @escaping ([DocumentItem]) -> Void = { _ in },
+        publishHasInFlightProcessingTasks: @escaping (Bool) -> Void = { _ in }
     ) {
         self.defaults = defaults
         self.pythonBridge = pythonBridge
@@ -88,6 +106,7 @@ final class BatchCoordinator {
         self.updateState = updateState
         self.setBatchETA = setBatchETA
         self.didFinishMetadataReports = didFinishMetadataReports
+        self.publishHasInFlightProcessingTasks = publishHasInFlightProcessingTasks
     }
 
     deinit {

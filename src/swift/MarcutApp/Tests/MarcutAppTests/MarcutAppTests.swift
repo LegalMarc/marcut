@@ -1,4 +1,5 @@
 @testable import MarcutApp
+import Combine
 import SwiftUI
 import XCTest
 
@@ -7597,6 +7598,44 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(viewModel.isBusyForPythonWork, "a dead runtime is not a runtime to queue onto")
         viewModel.pythonInitializationError = nil
         XCTAssertFalse(viewModel.isBusyForPythonWork)
+    }
+
+    /// The in-flight term of that gate is the coordinator's, and it has to be
+    /// observable: a run registering or finishing changes what the Extract Metadata
+    /// and Re-inspect buttons should do, and a plain property change tells SwiftUI
+    /// nothing.
+    @MainActor
+    func testInFlightProcessingTasksArePublishedAsTheyRegisterAndFinish() throws {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        viewModel.isPythonInitializing = false
+        viewModel.pythonInitializationError = nil
+        viewModel.hasProcessingDocuments = false
+        XCTAssertFalse(viewModel.hasInFlightProcessingTasks)
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+
+        var publishes = 0
+        let subscription = viewModel.objectWillChange.sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+
+        let item = createTestDocumentItem(status: .processing)
+        viewModel.batchCoordinator.registerProcessingTask(item.id, Task {})
+        XCTAssertTrue(viewModel.hasInFlightProcessingTasks, "registering a run publishes in the same turn")
+        XCTAssertTrue(viewModel.isBusyForPythonWork)
+        XCTAssertGreaterThan(publishes, 0, "the change reached SwiftUI")
+
+        let afterRegister = publishes
+        let second = createTestDocumentItem(status: .processing)
+        viewModel.batchCoordinator.registerProcessingTask(second.id, Task {})
+        XCTAssertEqual(publishes, afterRegister, "a second concurrent run is not a state change")
+
+        viewModel.finalizeProcessing(for: item)
+        XCTAssertTrue(viewModel.hasInFlightProcessingTasks, "the other run is still in flight")
+
+        viewModel.finalizeProcessing(for: second)
+        XCTAssertFalse(viewModel.hasInFlightProcessingTasks, "the last one finishing clears the gate")
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+        XCTAssertGreaterThan(publishes, afterRegister, "and that reached SwiftUI too")
     }
 
     func testReinspectReportsFailureRatherThanSilentlyDoingNothing() async throws {
