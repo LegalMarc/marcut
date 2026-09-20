@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 
 from marcut.docx_pkg import binary
-from marcut.docx_pkg.binary import emf, icc, jpeg, png, tiff
+from marcut.docx_pkg.binary import cfb, emf, icc, jpeg, pdf_info, png, tiff
 from marcut.docx_pkg.binary._types import Format
 from tests import binary_fixtures as fx
 
@@ -186,6 +186,49 @@ def test_svg_drawing_content_survives(data):
     result = binary.strip_media(data)
     assert result.unsupported is None
     assert b'fill="#336699"' in result.data
+
+
+cfb_files = st.builds(fx.build_cfb, with_package=_flags)
+pdf_files = st.builds(
+    fx.build_pdf,
+    with_info=_flags, with_xmp=_flags, with_incremental_update=_flags,
+    hex_title=_flags,
+)
+
+
+@settings(max_examples=200, suppress_health_check=[HealthCheck.too_slow])
+@given(st.binary(min_size=0, max_size=512))
+def test_container_parsers_never_raise_on_arbitrary_bytes(data):
+    """``cfb``/``pdf_info`` are not behind the media facade, so they are
+    exercised directly: the embeddings probe hands them whatever an
+    embedding part contains."""
+    assert cfb.inspect(data) is not None
+    assert pdf_info.inspect(data) is not None
+    for result in (cfb.strip(data), pdf_info.strip(data)):
+        if result.unsupported is not None:
+            assert result.data == data and not result.changed
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(st.one_of(cfb_files, pdf_files))
+def test_in_place_containers_keep_their_length_and_are_idempotent(data):
+    module = cfb if data[:8] == cfb.MAGIC else pdf_info
+    result = module.strip(data)
+    assert result.unsupported is None, result.unsupported
+    assert len(result.data) == len(data)
+    again = module.strip(result.data)
+    assert again.data == result.data and not again.changed
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(cfb_files, st.integers(min_value=0, max_value=8192), st.integers(min_value=0, max_value=255))
+def test_cfb_single_byte_corruption_never_raises(data, offset, value):
+    corrupted = bytearray(data)
+    corrupted[offset % len(corrupted)] = value
+    result = cfb.strip(bytes(corrupted))
+    assert len(result.data) == len(corrupted)
+    if result.unsupported is not None:
+        assert result.data == bytes(corrupted)
 
 
 def test_format_coverage_is_complete():

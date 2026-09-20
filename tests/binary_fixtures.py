@@ -629,3 +629,388 @@ def build_emf(
     struct.pack_into("<I", blob, 48, len(blob))  # nBytes
     struct.pack_into("<I", blob, 52, len(records))  # nRecords
     return bytes(blob)
+
+
+# -- Compound File (OLE) --------------------------------------------------
+
+import io  # noqa: E402  (grouped with the CFB/ZIP builders that use it)
+import zipfile  # noqa: E402
+
+CFB_AUTHOR = "Jane Example"
+CFB_LAST_AUTHOR = "paralegal.two"
+CFB_COMPANY = "Example & Partners LLP"
+CFB_MANAGER = "Robert Example"
+CFB_TITLE = "Schedule 2 workbook"
+CFB_APPLICATION = "Microsoft Excel"
+CFB_ORIGINAL_PATH = rb"C:\Users\jane.example\Documents\schedule2.xls"
+CFB_TEMP_PATH = rb"C:\Users\jane.example\AppData\Local\Temp\schedule2.xls"
+CFB_LABEL = b"schedule2.xls"
+CFB_USER_TYPE = b"Microsoft Excel 97-2003 Worksheet\x00"
+CFB_PROG_ID = b"Excel.Sheet.8\x00"
+CFB_CUSTOM_VALUE = "Matter 2026-0042 / Jane Example"
+#: An arbitrary but valid FILETIME (a 2024 date), so the scrub has
+#: something real to zero.
+CFB_FILETIME = 133540719670000000
+
+_SUMMARY_FMTID = bytes.fromhex("e0859ff2f94f6810ab9108002b27b3d9")
+_DOCSUMMARY_FMTID = bytes.fromhex("02d5cdd502ce101b9397 08002b2cf9ae".replace(" ", ""))
+_USER_DEFINED_FMTID = bytes.fromhex("05d5cdd502ce101b939708002b2cf9ae")
+
+_VT_I2, _VT_LPSTR, _VT_FILETIME = 0x02, 0x1E, 0x40
+
+
+def _property_value_bytes(value_type: int, value) -> bytes:
+    if value_type == _VT_LPSTR:
+        raw = value.encode("cp1252") + b"\x00" if isinstance(value, str) else value + b"\x00"
+        payload = struct.pack("<II", value_type, len(raw)) + raw
+    elif value_type == _VT_FILETIME:
+        payload = struct.pack("<IQ", value_type, value)
+    elif value_type == _VT_I2:
+        payload = struct.pack("<IH", value_type, value)
+    else:  # pragma: no cover - fixtures only build the three types above
+        raise ValueError(value_type)
+    return payload + b"\x00" * (-len(payload) % 4)
+
+
+def _property_section(properties) -> bytes:
+    """One property-set section: size, count, the PID table, then the values."""
+    table_size = 8 + 8 * len(properties)
+    values = b""
+    offsets = []
+    for _pid, value_type, value in properties:
+        offsets.append(table_size + len(values))
+        values += _property_value_bytes(value_type, value)
+    table = b"".join(
+        struct.pack("<II", pid, offset)
+        for (pid, _t, _v), offset in zip(properties, offsets)
+    )
+    return struct.pack("<II", table_size + len(values), len(properties)) + table + values
+
+
+def build_property_set_stream(sections) -> bytes:
+    """A ``\\x05SummaryInformation``-shaped stream with the given sections."""
+    bodies = [_property_section(properties) for _fmtid, properties in sections]
+    header_size = 28 + 20 * len(sections)
+    offsets = []
+    position = header_size
+    for body in bodies:
+        offsets.append(position)
+        position += len(body)
+    head = struct.pack("<HHI", 0xFFFE, 0, 0x00020105) + b"\x00" * 16
+    head += struct.pack("<I", len(sections))
+    for (fmtid, _props), offset in zip(sections, offsets):
+        head += fmtid + struct.pack("<I", offset)
+    return head + b"".join(bodies)
+
+
+def build_summary_information() -> bytes:
+    return build_property_set_stream([(
+        _SUMMARY_FMTID,
+        [
+            (1, _VT_I2, 1252),  # code page
+            (2, _VT_LPSTR, CFB_TITLE),
+            (4, _VT_LPSTR, CFB_AUTHOR),
+            (8, _VT_LPSTR, CFB_LAST_AUTHOR),
+            (12, _VT_FILETIME, CFB_FILETIME),
+            (13, _VT_FILETIME, CFB_FILETIME),
+            (18, _VT_LPSTR, CFB_APPLICATION),
+        ],
+    )])
+
+
+def build_document_summary_information() -> bytes:
+    return build_property_set_stream([
+        (
+            _DOCSUMMARY_FMTID,
+            [
+                (1, _VT_I2, 1252),
+                (14, _VT_LPSTR, CFB_MANAGER),
+                (15, _VT_LPSTR, CFB_COMPANY),
+            ],
+        ),
+        (
+            _USER_DEFINED_FMTID,
+            [
+                (1, _VT_I2, 1252),
+                (2, _VT_LPSTR, CFB_CUSTOM_VALUE),
+            ],
+        ),
+    ])
+
+
+def build_ole10native(data: bytes = b"native payload") -> bytes:
+    body = (
+        struct.pack("<H", 2)
+        + CFB_LABEL + b"\x00"
+        + CFB_ORIGINAL_PATH + b"\x00"
+        + struct.pack("<HH", 0, 0)
+        + struct.pack("<I", len(CFB_TEMP_PATH) + 1)
+        + CFB_TEMP_PATH + b"\x00"
+        + struct.pack("<I", len(data))
+        + data
+    )
+    return struct.pack("<I", len(body)) + body
+
+
+def build_compobj() -> bytes:
+    header = struct.pack("<II", 0x00000001, 0x00000A03) + b"\x00" * 20
+    return (
+        header
+        + struct.pack("<I", len(CFB_USER_TYPE)) + CFB_USER_TYPE
+        + struct.pack("<I", 0)  # no clipboard format
+        + struct.pack("<I", len(CFB_PROG_ID)) + CFB_PROG_ID
+    )
+
+
+def build_minimal_docx(*, author: str = "Nested Author", body_text: str = "Nested body") -> bytes:
+    """The smallest package ``OpcPackage`` and the probe registry accept."""
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+        "</Types>"
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+        "</Relationships>"
+    )
+    core = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<cp:coreProperties '
+        'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:dcterms="http://purl.org/dc/terms/" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+        f"<dc:creator>{author}</dc:creator>"
+        f"<cp:lastModifiedBy>{author}</cp:lastModifiedBy>"
+        '<dcterms:created xsi:type="dcterms:W3CDTF">2024-03-04T05:06:07Z</dcterms:created>'
+        "</cp:coreProperties>"
+    )
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body><w:p><w:r><w:t>{body_text}</w:t></w:r></w:p></w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, payload in (
+            ("[Content_Types].xml", content_types),
+            ("_rels/.rels", root_rels),
+            ("docProps/core.xml", core),
+            ("word/document.xml", document),
+        ):
+            info = zipfile.ZipInfo(name, date_time=(2026, 6, 1, 12, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, payload)
+    return buffer.getvalue()
+
+
+_SECTOR = 512
+_MINI = 64
+_MINI_CUTOFF = 4096
+_ENDOFCHAIN = 0xFFFFFFFE
+_FREESECT = 0xFFFFFFFF
+_FATSECT = 0xFFFFFFFD
+
+
+def _pad(data: bytes, block: int) -> bytes:
+    return data + b"\x00" * (-len(data) % block)
+
+
+def _directory_entry(name: str, object_type: int, start: int, size: int) -> bytes:
+    encoded = name.encode("utf-16-le")
+    raw = bytearray(128)
+    raw[:len(encoded)] = encoded
+    struct.pack_into("<H", raw, 64, len(encoded) + 2)
+    raw[66] = object_type
+    raw[67] = 1  # colour: black
+    struct.pack_into("<III", raw, 68, _FREESECT, _FREESECT, _FREESECT)
+    struct.pack_into("<III", raw, 116, start, size, 0)
+    return bytes(raw)
+
+
+def build_cfb(streams=None, *, with_package: bool = True) -> bytes:
+    """A structurally valid Compound File carrying the OLE metadata surfaces.
+
+    Small streams go through the mini-FAT (as a real one does), the
+    directory and FAT are laid out sector by sector, and every chain is
+    consecutive so a reader that follows them ends where it should.
+    """
+    if streams is None:
+        streams = {
+            "\x05SummaryInformation": build_summary_information(),
+            "\x05DocumentSummaryInformation": build_document_summary_information(),
+            "\x01Ole10Native": build_ole10native(),
+            "\x01CompObj": build_compobj(),
+        }
+        if with_package:
+            streams["Package"] = build_minimal_docx()
+
+    mini_names = [n for n, d in streams.items() if 0 < len(d) < _MINI_CUTOFF]
+    big_names = [n for n, d in streams.items() if len(d) >= _MINI_CUTOFF]
+
+    mini_stream = b""
+    mini_start = {}
+    for name in mini_names:
+        mini_start[name] = len(mini_stream) // _MINI
+        mini_stream += _pad(streams[name], _MINI)
+
+    mini_sector_count = len(mini_stream) // _MINI
+    minifat = []
+    for name in mini_names:
+        first = mini_start[name]
+        count = len(_pad(streams[name], _MINI)) // _MINI
+        for index in range(count):
+            minifat.append(_ENDOFCHAIN if index == count - 1 else first + index + 1)
+    minifat += [_FREESECT] * (-len(minifat) % (_SECTOR // 4))
+    minifat_bytes = b"".join(struct.pack("<I", value) for value in minifat)
+
+    # Sector layout: directory, miniFAT, mini stream, big streams, FAT.
+    directory = []
+    payloads = []  # (sector count, bytes)
+    cursor = 0
+
+    def place(data: bytes) -> int:
+        nonlocal cursor
+        start = cursor
+        padded = _pad(data, _SECTOR)
+        payloads.append(padded)
+        cursor += len(padded) // _SECTOR
+        return start
+
+    directory_placeholder_index = len(payloads)
+    directory_start = place(b"\x00" * _SECTOR * max(1, (len(streams) + 1 + 3) // 4))
+    minifat_start = place(minifat_bytes) if minifat_bytes else _ENDOFCHAIN
+    mini_start_sector = place(mini_stream) if mini_stream else _ENDOFCHAIN
+    big_start = {name: place(streams[name]) for name in big_names}
+
+    directory.append(
+        _directory_entry("Root Entry", 5, mini_start_sector, len(mini_stream))
+    )
+    for name in streams:
+        if name in mini_start:
+            directory.append(_directory_entry(name, 2, mini_start[name], len(streams[name])))
+        else:
+            directory.append(_directory_entry(name, 2, big_start[name], len(streams[name])))
+    payloads[directory_placeholder_index] = _pad(
+        b"".join(directory), _SECTOR
+    ).ljust(len(payloads[directory_placeholder_index]), b"\x00")
+
+    payload_sectors = cursor
+    per_fat = _SECTOR // 4
+    fat_sectors = 1
+    while payload_sectors + fat_sectors > fat_sectors * per_fat:
+        fat_sectors += 1
+
+    fat = [_FREESECT] * (payload_sectors + fat_sectors)
+
+    def chain(start: int, count: int) -> None:
+        for index in range(count):
+            fat[start + index] = (
+                _ENDOFCHAIN if index == count - 1 else start + index + 1
+            )
+
+    chain(directory_start, len(payloads[directory_placeholder_index]) // _SECTOR)
+    if minifat_bytes:
+        chain(minifat_start, len(minifat_bytes) // _SECTOR)
+    if mini_stream:
+        chain(mini_start_sector, len(_pad(mini_stream, _SECTOR)) // _SECTOR)
+    for name in big_names:
+        chain(big_start[name], len(_pad(streams[name], _SECTOR)) // _SECTOR)
+    for index in range(fat_sectors):
+        fat[payload_sectors + index] = _FATSECT
+    fat += [_FREESECT] * (fat_sectors * per_fat - len(fat))
+    fat_bytes = b"".join(struct.pack("<I", value) for value in fat)
+
+    header = bytearray(512)
+    header[0:8] = bytes.fromhex("D0CF11E0A1B11AE1")
+    struct.pack_into("<HH", header, 24, 0x003E, 3)  # minor/major version
+    struct.pack_into("<H", header, 28, 0xFFFE)  # byte order
+    struct.pack_into("<HH", header, 30, 9, 6)  # sector / mini sector shift
+    struct.pack_into("<I", header, 40, 0)  # directory sector count (v3: 0)
+    struct.pack_into("<I", header, 44, fat_sectors)
+    struct.pack_into("<I", header, 48, directory_start)
+    struct.pack_into("<I", header, 56, _MINI_CUTOFF)
+    struct.pack_into("<I", header, 60, minifat_start if minifat_bytes else _ENDOFCHAIN)
+    struct.pack_into("<I", header, 64, len(minifat_bytes) // _SECTOR)
+    struct.pack_into("<I", header, 68, _ENDOFCHAIN)  # first DIFAT sector
+    struct.pack_into("<I", header, 72, 0)  # DIFAT sector count
+    for index in range(109):
+        value = payload_sectors + index if index < fat_sectors else _FREESECT
+        struct.pack_into("<I", header, 76 + index * 4, value)
+
+    assert mini_sector_count == (len(mini_stream) // _MINI)
+    return bytes(header) + b"".join(payloads) + fat_bytes
+
+
+# -- PDF ------------------------------------------------------------------
+
+PDF_AUTHOR = "Jane Example"
+PDF_TITLE = "Exhibit B"
+PDF_CREATOR = "Microsoft Word for Microsoft 365"
+PDF_PRODUCER = "Acrobat Distiller 23.0"
+PDF_DATE = "D:20240304050607+00'00'"
+PDF_XMP_AUTHOR = "jane.example@example.com"
+
+_XMP_TEMPLATE = (
+    '<?xpacket begin="﻿" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+    '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    '<rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/">'
+    "<dc:creator>{author}</dc:creator></rdf:Description></rdf:RDF>"
+    "</x:xmpmeta>"
+    '<?xpacket end="w"?>'
+)
+
+
+def build_pdf(
+    *,
+    with_info: bool = True,
+    with_xmp: bool = True,
+    with_incremental_update: bool = True,
+    hex_title: bool = False,
+    encrypted: bool = False,
+) -> bytes:
+    """A small but structurally coherent PDF with metadata in both places.
+
+    Not a renderable document -- a byte-offset graph with a trailer, an
+    ``/Info`` object, an optional XMP packet and an optional incremental
+    update that redefines the ``/Info`` object, which is exactly the shape
+    ``binary/pdf_info.py`` has to walk.
+    """
+    title = (
+        "<" + PDF_TITLE.encode("ascii").hex() + ">" if hex_title else f"({PDF_TITLE})"
+    )
+    info_body = (
+        "1 0 obj\n<< "
+        f"/Title {title} "
+        f"/Author ({PDF_AUTHOR}) "
+        f"/Creator ({PDF_CREATOR}) "
+        f"/Producer ({PDF_PRODUCER}) "
+        f"/CreationDate ({PDF_DATE}) "
+        f"/ModDate ({PDF_DATE}) "
+        ">>\nendobj\n"
+    ) if with_info else "1 0 obj\n<< >>\nendobj\n"
+
+    parts = ["%PDF-1.7\n", info_body, "2 0 obj\n<< /Type /Catalog >>\nendobj\n"]
+    if with_xmp:
+        packet = _XMP_TEMPLATE.format(author=PDF_XMP_AUTHOR)
+        parts.append(f"3 0 obj\n<< /Type /Metadata /Subtype /XML >>\nstream\n{packet}\nendstream\nendobj\n")
+    trailer = "trailer\n<< /Size 4 /Root 2 0 R /Info 1 0 R"
+    if encrypted:
+        trailer += " /Encrypt 5 0 R"
+    trailer += " >>\nstartxref\n0\n%%EOF\n"
+    parts.append(trailer)
+
+    if with_incremental_update:
+        parts.append(
+            "1 0 obj\n<< /Author (Second Example) /Producer (Ghostscript) >>\nendobj\n"
+            "trailer\n<< /Size 4 /Root 2 0 R /Info 1 0 R /Prev 0 >>\nstartxref\n0\n%%EOF\n"
+        )
+    return "".join(parts).encode("utf-8")

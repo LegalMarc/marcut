@@ -16,7 +16,7 @@ import zlib
 import pytest
 
 from marcut.docx_pkg import binary
-from marcut.docx_pkg.binary import emf, gif, icc, jpeg, png, svg, tiff, webp
+from marcut.docx_pkg.binary import cfb, emf, gif, icc, jpeg, pdf_info, png, svg, tiff, webp
 from marcut.docx_pkg.binary._reader import BoundedReader
 from marcut.docx_pkg.binary._types import BinaryParseError, Format, text_excerpt
 from tests import binary_fixtures as fx
@@ -691,3 +691,150 @@ class TestWmf:
         result = emf.strip_wmf(broken)
         assert result.unsupported is not None
         assert result.data == broken and not result.changed
+
+
+class TestCfb:
+    """The OLE container: read the file system, patch in place, never move a byte."""
+
+    def test_directory_lists_every_stream(self):
+        parsed = cfb.CfbFile(fx.build_cfb())
+        assert set(parsed.stream_names) == {
+            "\x05SummaryInformation", "\x05DocumentSummaryInformation",
+            "\x01Ole10Native", "\x01CompObj", "Package",
+        }
+
+    def test_streams_read_back_byte_identical(self):
+        parsed = cfb.CfbFile(fx.build_cfb())
+        assert parsed.read_stream("\x01CompObj") == fx.build_compobj()
+        assert parsed.read_stream("Package") == fx.build_minimal_docx()
+
+    def test_inspect_finds_the_property_sets_paths_and_user_type(self):
+        found = _labels(cfb.inspect(fx.build_cfb()))
+        for expected in (
+            "SummaryInformation Author", "SummaryInformation Last author",
+            "SummaryInformation Created", "DocumentSummaryInformation Manager",
+            "DocumentSummaryInformation Company", "custom property",
+            "Ole10Native original file path", "Ole10Native temporary path",
+            "CompObj user type", "CompObj ProgID", "Package stream",
+        ):
+            assert expected in found, found
+
+    def test_values_are_reported_not_guessed(self):
+        values = {o.value for o in cfb.inspect(fx.build_cfb())}
+        assert fx.CFB_AUTHOR in values
+        assert fx.CFB_COMPANY in values
+
+    def test_strip_is_same_length_and_removes_the_values(self):
+        original = fx.build_cfb()
+        result = cfb.strip(original)
+        assert result.unsupported is None and result.changed
+        assert len(result.data) == len(original)
+        for gone in (
+            fx.CFB_AUTHOR.encode("cp1252"), fx.CFB_COMPANY.encode("cp1252"),
+            fx.CFB_MANAGER.encode("cp1252"), fx.CFB_ORIGINAL_PATH, fx.CFB_TEMP_PATH,
+            fx.CFB_CUSTOM_VALUE.encode("cp1252"),
+        ):
+            assert gone not in result.data, gone
+
+    def test_strip_keeps_the_nested_package_and_the_prog_id(self):
+        result = cfb.strip(fx.build_cfb())
+        parsed = cfb.CfbFile(result.data)
+        assert parsed.read_stream("Package") == fx.build_minimal_docx()
+        assert fx.CFB_PROG_ID.rstrip(b"\x00") in result.data
+
+    def test_strip_is_idempotent(self):
+        once = cfb.strip(fx.build_cfb())
+        twice = cfb.strip(once.data)
+        assert twice.data == once.data and not twice.changed
+
+    def test_timestamps_are_zeroed(self):
+        result = cfb.strip(fx.build_cfb())
+        assert struct.pack("<Q", fx.CFB_FILETIME) not in result.data
+
+    @pytest.mark.parametrize("mangle", [
+        lambda d: d[:400],
+        lambda d: d[:30] + struct.pack("<HH", 11, 6) + d[34:],   # unsupported sector size
+        lambda d: d[:48] + struct.pack("<I", 1 << 20) + d[52:],  # directory past the end
+        lambda d: b"NOTACFB!" + d[8:],
+    ])
+    def test_malformed_cfb_fails_closed(self, mangle):
+        broken = mangle(fx.build_cfb())
+        result = cfb.strip(broken)
+        assert result.unsupported is not None
+        assert result.data == broken and not result.changed
+
+    def test_an_unparseable_stream_is_reported_not_guessed_at(self):
+        """A stream we cannot read is ``partial``, never a silent success."""
+        streams = {"\x01Ole10Native": b"\x00\x00"}
+        data = fx.build_cfb(streams)
+        assert "could not be parsed" in _labels(cfb.inspect(data))
+        result = cfb.strip(data)
+        assert result.partial and not result.changed
+
+    def test_replace_stream_only_accepts_the_same_length(self):
+        original = fx.build_cfb()
+        package = fx.build_minimal_docx()
+        assert cfb.replace_stream(original, "Package", package + b"x") is None
+        replaced = cfb.replace_stream(original, "Package", b"Z" * len(package))
+        assert replaced is not None and len(replaced) == len(original)
+        assert cfb.CfbFile(replaced).read_stream("Package") == b"Z" * len(package)
+
+    def test_the_stream_budget_is_enforced(self, monkeypatch):
+        monkeypatch.setenv("MARCUT_NESTED_PACKAGE_MAX_BYTES", "64")
+        parsed = cfb.CfbFile(fx.build_cfb())
+        with pytest.raises(BinaryParseError):
+            parsed.read_stream("Package")
+
+
+class TestPdfInfo:
+    def test_inspect_finds_info_fields_and_the_xmp_packet(self):
+        found = _labels(pdf_info.inspect(fx.build_pdf()))
+        for expected in ("author", "title", "creator application",
+                         "producer application", "creation date", "XMP packet"):
+            assert expected in found, found
+
+    def test_incremental_updates_are_followed(self):
+        values = {o.value for o in pdf_info.inspect(fx.build_pdf())}
+        assert fx.PDF_AUTHOR in values
+        assert "Second Example" in values
+
+    def test_strip_is_same_length_and_removes_the_values(self):
+        original = fx.build_pdf()
+        result = pdf_info.strip(original)
+        assert result.unsupported is None and result.changed
+        assert len(result.data) == len(original)
+        for gone in (fx.PDF_AUTHOR, fx.PDF_TITLE, fx.PDF_CREATOR, fx.PDF_PRODUCER,
+                     fx.PDF_DATE, fx.PDF_XMP_AUTHOR, "Second Example"):
+            assert gone.encode("utf-8") not in result.data, gone
+        assert pdf_info.inspect(result.data) == []
+
+    def test_the_packet_delimiters_survive(self):
+        result = pdf_info.strip(fx.build_pdf())
+        assert b"<?xpacket begin=" in result.data
+        assert b"<?xpacket end=" in result.data
+
+    def test_a_hex_string_keeps_its_digits(self):
+        result = pdf_info.strip(fx.build_pdf(hex_title=True))
+        assert len(result.data) == len(fx.build_pdf(hex_title=True))
+        assert fx.PDF_TITLE.encode("ascii").hex().encode("ascii") not in result.data
+
+    def test_strip_is_idempotent(self):
+        once = pdf_info.strip(fx.build_pdf())
+        twice = pdf_info.strip(once.data)
+        assert twice.data == once.data and not twice.changed
+
+    def test_an_encrypted_pdf_is_unsupported(self):
+        encrypted = fx.build_pdf(encrypted=True)
+        result = pdf_info.strip(encrypted)
+        assert result.unsupported is not None
+        assert result.data == encrypted and not result.changed
+        assert pdf_info.inspect(encrypted) == []
+
+    def test_a_non_pdf_is_unsupported(self):
+        assert pdf_info.strip(b"not a pdf").unsupported is not None
+        assert pdf_info.inspect(b"not a pdf") == []
+
+    def test_object_streams_are_reported_partial(self):
+        data = fx.build_pdf().replace(b"/Type /Catalog", b"/Type /ObjStm")
+        result = pdf_info.strip(data)
+        assert result.partial and "object streams" in result.partial[0]
