@@ -17,7 +17,7 @@ from __future__ import annotations
 import pytest
 
 from marcut.docx_pkg import binary
-from marcut.docx_pkg.binary import icc, jpeg, png, tiff
+from marcut.docx_pkg.binary import emf, icc, jpeg, png, tiff
 from marcut.docx_pkg.binary._types import Format
 from tests import binary_fixtures as fx
 
@@ -61,13 +61,23 @@ tiff_files = st.builds(
 )
 webp_files = st.builds(fx.build_webp, with_exif=_flags, with_xmp=_flags, with_icc=_flags)
 icc_files = st.builds(fx.build_icc_profile, with_text_tags=_flags)
+svg_files = st.builds(fx.build_svg, with_metadata=_flags)
+wmf_files = st.builds(fx.build_wmf, with_comment=_flags, placeable=_flags)
+emf_files = st.builds(
+    fx.build_emf,
+    with_description=_flags, with_private_comment=_flags, with_emf_plus=_flags,
+    with_gdic_group=_flags, with_embedded_wmf=_flags,
+)
 #: TIFFs whose removable tag's value overlaps bytes that must survive. These
 #: must fail closed, so they are deliberately *not* part of ``valid_files``.
 tiff_overlap_files = st.builds(
     fx.build_tiff_overlapping, mode=st.sampled_from(["pixels", "shared"])
 )
 
-valid_files = st.one_of(jpeg_files, png_files, gif_files, tiff_files, webp_files, icc_files)
+valid_files = st.one_of(
+    jpeg_files, png_files, gif_files, tiff_files, webp_files, icc_files,
+    svg_files, emf_files, wmf_files,
+)
 
 
 # -- properties -----------------------------------------------------------
@@ -154,6 +164,28 @@ def test_single_byte_corruption_never_raises(data, offset, value):
     result = binary.strip_media(bytes(corrupted))
     if result.unsupported is not None:
         assert result.data == bytes(corrupted)
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(emf_files)
+def test_emf_drawing_records_survive(data):
+    """A strip may only remove comments: every other record is the picture."""
+    result = binary.strip_media(data)
+    assert result.unsupported is None, result.unsupported
+    kept = [r for _o, t, r in emf._emf_records(result.data) if t != emf._EMR_COMMENT]
+    before = [r for _o, t, r in emf._emf_records(data) if t != emf._EMR_COMMENT]
+    # The header is rewritten in place (description zeroed, totals
+    # recomputed); every other record is copied byte for byte.
+    assert kept[1:] == before[1:]
+    assert len(kept[0]) == len(before[0])
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(svg_files)
+def test_svg_drawing_content_survives(data):
+    result = binary.strip_media(data)
+    assert result.unsupported is None
+    assert b'fill="#336699"' in result.data
 
 
 def test_format_coverage_is_complete():

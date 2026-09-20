@@ -57,6 +57,10 @@ class Format(str, Enum):
     WDP = "wdp"
     WEBP = "webp"
     ICC = "icc"
+    #: Vector formats. SVG is XML; EMF/WMF are record recordings.
+    SVG = "svg"
+    EMF = "emf"
+    WMF = "wmf"
     UNKNOWN = "unknown"
 
 

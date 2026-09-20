@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Dict, List, Optional
 
-from . import gif, icc, jpeg, png, tiff, webp
+from . import emf, gif, icc, jpeg, png, svg, tiff, webp, wmf
 from ...inventory_schema import SEVERITY_ORDER
 from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
 
@@ -60,10 +60,19 @@ _MODULES: Dict[Format, object] = {
     Format.WDP: tiff,
     Format.WEBP: webp,
     Format.ICC: icc,
+    Format.SVG: svg,
+    Format.EMF: emf,
+    Format.WMF: wmf,
 }
 
 #: Formats whose metadata routinely carries device identity or coordinates.
-HIGH_RISK_FORMATS = frozenset({Format.JPEG, Format.TIFF, Format.WDP, Format.WEBP})
+HIGH_RISK_FORMATS = frozenset({
+    Format.JPEG, Format.TIFF, Format.WDP, Format.WEBP,
+    # A metafile's header description is the authoring application plus the
+    # document name on the author's disk, so an unparseable one is as bad as
+    # an unstripped Exif block.
+    Format.EMF, Format.WMF,
+})
 
 #: Exceptions a parser may raise that all mean the same thing: fail closed.
 _PARSE_FAILURES = (BinaryParseError, IndexError, ValueError, OverflowError, struct.error, zlib.error)
@@ -85,6 +94,12 @@ def sniff(data: bytes) -> Format:
         return Format.TIFF
     if icc.is_icc(data):
         return Format.ICC
+    if emf.is_emf(data):
+        return Format.EMF
+    if emf.is_wmf(data):
+        return Format.WMF
+    if svg.is_svg(data):
+        return Format.SVG
     return Format.UNKNOWN
 
 

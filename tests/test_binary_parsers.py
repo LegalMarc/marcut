@@ -10,12 +10,13 @@ unchanged with a reason -- that is the fail-closed contract of
 
 from __future__ import annotations
 
+import struct
 import zlib
 
 import pytest
 
 from marcut.docx_pkg import binary
-from marcut.docx_pkg.binary import gif, icc, jpeg, png, tiff, webp
+from marcut.docx_pkg.binary import emf, gif, icc, jpeg, png, svg, tiff, webp
 from marcut.docx_pkg.binary._reader import BoundedReader
 from marcut.docx_pkg.binary._types import BinaryParseError, Format, text_excerpt
 from tests import binary_fixtures as fx
@@ -57,6 +58,9 @@ class TestSniff:
         (fx.build_wdp, Format.WDP),
         (fx.build_webp, Format.WEBP),
         (fx.build_icc_profile, Format.ICC),
+        (fx.build_svg, Format.SVG),
+        (fx.build_emf, Format.EMF),
+        (fx.build_wmf, Format.WMF),
     ])
     def test_sniffed_by_magic_bytes(self, builder, expected):
         assert binary.sniff(builder()) is expected
@@ -508,7 +512,7 @@ class TestIcc:
 class TestStripMediaFacade:
     @pytest.mark.parametrize("builder", [
         fx.build_jpeg, fx.build_png, fx.build_gif, fx.build_tiff, fx.build_wdp,
-        fx.build_webp, fx.build_icc_profile,
+        fx.build_webp, fx.build_icc_profile, fx.build_svg, fx.build_emf, fx.build_wmf,
     ])
     def test_round_trip_through_the_facade(self, builder):
         original = builder()
@@ -521,3 +525,169 @@ class TestStripMediaFacade:
         for data in (b"", b"\x00", b"\xff\xd8", b"RIFF", b"\x89PNG\r\n\x1a\n", b"II\x2a\x00"):
             assert binary.strip_media(data).data == data
             assert binary.inspect_media(data) == []
+
+
+class TestSvg:
+    """SVG is XML, so the questions are the same but the surgery is not."""
+
+    def test_inspect_finds_every_injected_surface(self):
+        found = _labels(svg.inspect(fx.build_svg()))
+        for expected in ("<title>", "<desc>", "<metadata>", "<script>"):
+            assert expected in found, found
+        assert "sodipodi:docname" in found or "docname" in found
+        assert "external reference" in found
+        assert "comment" in found
+
+    def test_strip_removes_them_and_keeps_the_drawing(self):
+        result = svg.strip(fx.build_svg())
+        assert result.unsupported is None and result.changed
+        assert b"<rect" in result.data
+        assert b'fill="#336699"' in result.data
+        for gone in (b"<title", b"<desc", b"<metadata", b"<script", b"sodipodi:docname",
+                     b"jane.example", b"internal note"):
+            assert gone not in result.data, gone
+        assert svg.inspect(result.data) == []
+
+    def test_strip_is_idempotent(self):
+        once = svg.strip(fx.build_svg())
+        twice = svg.strip(once.data)
+        assert twice.data == once.data and not twice.changed
+
+    def test_a_clean_svg_is_left_byte_identical(self):
+        clean = fx.build_svg(with_metadata=False)
+        result = svg.strip(clean)
+        assert result.data == clean and not result.changed
+
+    def test_declaration_is_reproduced_only_when_it_was_there(self):
+        without = b'<svg xmlns="http://www.w3.org/2000/svg"><title>x</title></svg>'
+        assert not svg.strip(without).data.startswith(b"<?xml")
+        with_declaration = b'<?xml version="1.0" encoding="UTF-8"?>' + without
+        assert svg.strip(with_declaration).data.startswith(b"<?xml")
+
+    def test_malformed_svg_fails_closed(self):
+        broken = b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><rect'
+        result = svg.strip(broken)
+        assert result.unsupported is not None
+        assert result.data == broken and not result.changed
+        assert svg.inspect(broken) == []
+
+    def test_sniff_never_claims_an_ordinary_word_part(self):
+        document = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            b'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            b"<w:body><w:p><w:r><w:t>svg</w:t></w:r></w:p></w:body></w:document>"
+        )
+        assert not svg.is_svg(document)
+        assert binary.sniff(document) is Format.UNKNOWN
+
+    def test_external_link_detection_is_scheme_based(self):
+        local = (
+            b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            b'<image xlink:href="#fragment"/></svg>'
+        )
+        assert svg.inspect(local) == []
+        assert not svg.strip(local).changed
+
+
+class TestEmf:
+    def test_inspect_finds_description_comments_and_the_nested_wmf(self):
+        found = _labels(emf.inspect(fx.build_emf()))
+        assert "EMF header description" in found
+        assert "EMF private comment record" in found
+        assert "EMF GDI comment (type 0x00000002)" in found
+        assert "EMF+ EmfPlusComment record" in found
+        assert "embedded WMF -> WMF META_ESCAPE MFCOMMENT record" in found
+
+    def test_strip_removes_them_and_keeps_the_drawing_records(self):
+        original = fx.build_emf()
+        result = emf.strip(original)
+        assert result.unsupported is None and result.changed
+        assert fx.EMF_DESCRIPTION.encode("utf-16-le") not in result.data
+        assert fx.EMF_PRIVATE_COMMENT not in result.data
+        assert fx.EMF_PLUS_COMMENT not in result.data
+        assert fx.WMF_COMMENT not in result.data
+        # The EMF+ header record and the drawing record survive.
+        assert b"EMF+" in result.data
+        assert struct.pack("<ii", 64, 64) in result.data
+        assert emf.inspect(result.data) == []
+
+    def test_header_totals_are_recomputed(self):
+        result = emf.strip(fx.build_emf())
+        n_bytes, n_records = struct.unpack_from("<II", result.data, 48)
+        assert n_bytes == len(result.data)
+        assert n_records == len(emf._emf_records(result.data))
+
+    def test_strip_is_idempotent(self):
+        once = emf.strip(fx.build_emf())
+        twice = emf.strip(once.data)
+        assert twice.data == once.data and not twice.changed
+
+    def test_a_clean_emf_is_left_byte_identical(self):
+        clean = fx.build_emf(
+            with_description=False, with_private_comment=False,
+            with_emf_plus=False, with_gdic_group=False, with_embedded_wmf=False,
+        )
+        result = emf.strip(clean)
+        assert result.data == clean and not result.changed
+
+    @pytest.mark.parametrize("mangle", [
+        lambda d: d[:60],
+        lambda d: d[:4] + struct.pack("<I", 7) + d[8:],       # size below the minimum
+        lambda d: d[:4] + struct.pack("<I", 1 << 30) + d[8:],  # size past the end
+        lambda d: d[:-20],                                     # EOF record truncated
+    ])
+    def test_malformed_emf_fails_closed(self, mangle):
+        broken = mangle(fx.build_emf())
+        result = emf.strip(broken)
+        assert result.unsupported is not None
+        assert result.data == broken and not result.changed
+
+    def test_a_broken_embedded_wmf_fails_the_whole_strip(self):
+        """Fail closed rather than ship an EMF whose inner metafile we guessed at."""
+        broken_wmf = fx.build_wmf()[:30]
+        payload = fx.build_windows_metafile_comment(broken_wmf)
+        original = fx.build_emf(with_embedded_wmf=False)
+        # Splice the bad comment in just before the EOF record.
+        records = emf._emf_records(original)
+        body = b"".join(r for _o, _t, r in records[:-1])
+        comment = emf._emf_comment_record(payload)
+        spliced = bytearray(body + comment + records[-1][2])
+        struct.pack_into("<II", spliced, 48, len(spliced), len(records) + 1)
+        result = emf.strip(bytes(spliced))
+        assert result.unsupported is not None
+        assert result.data == bytes(spliced)
+
+
+class TestWmf:
+    @pytest.mark.parametrize("placeable", [True, False])
+    def test_inspect_and_strip_the_mfcomment(self, placeable):
+        original = fx.build_wmf(placeable=placeable)
+        assert binary.sniff(original) is Format.WMF
+        assert "MFCOMMENT" in _labels(emf.inspect_wmf(original))
+        result = emf.strip_wmf(original)
+        assert result.unsupported is None and result.changed
+        assert fx.WMF_COMMENT not in result.data
+        assert struct.pack("<IHhh", 5, 0x020C, 64, 64) in result.data
+        assert emf.inspect_wmf(result.data) == []
+
+    def test_header_size_fields_are_recomputed(self):
+        result = emf.strip_wmf(fx.build_wmf())
+        base = 22  # placeable header
+        size_words = struct.unpack_from("<I", result.data, base + 6)[0]
+        assert size_words * 2 == len(result.data) - base
+
+    def test_a_clean_wmf_is_left_byte_identical(self):
+        clean = fx.build_wmf(with_comment=False)
+        result = emf.strip_wmf(clean)
+        assert result.data == clean and not result.changed
+
+    @pytest.mark.parametrize("mangle", [
+        lambda d: d[:24],
+        lambda d: d[:22] + struct.pack("<HH", 1, 5) + d[26:],  # wrong header size
+        lambda d: d[:-6],                                      # META_EOF removed
+    ])
+    def test_malformed_wmf_fails_closed(self, mangle):
+        broken = mangle(fx.build_wmf())
+        result = emf.strip_wmf(broken)
+        assert result.unsupported is not None
+        assert result.data == broken and not result.changed

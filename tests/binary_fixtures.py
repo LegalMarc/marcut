@@ -451,3 +451,181 @@ def build_png_with_unscrubbable_icc() -> bytes:
     out.extend(png_chunk(b"IDAT", png_idat_payload(4, 4)))
     out.extend(png_chunk(b"IEND", b""))
     return bytes(out)
+
+
+# -- SVG ------------------------------------------------------------------
+
+SVG_TITLE = "Scan of the Example matter"
+SVG_DOCNAME = "/Users/jane.example/Documents/drawing.svg"
+SVG_EXTERNAL_HREF = "file:///Users/jane.example/Pictures/logo.png"
+
+_SVG_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<!-- Created with Inkscape by jane.example -->
+<svg xmlns="http://www.w3.org/2000/svg"
+     xmlns:xlink="http://www.w3.org/1999/xlink"
+     xmlns:dc="http://purl.org/dc/elements/1.1/"
+     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+     xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+     xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.0.dtd"
+     sodipodi:docname="{docname}"
+     inkscape:export-filename="/Users/jane.example/Desktop/export.png"
+     width="64" height="64">
+  <title>{title}</title>
+  <desc>Prepared by Jane Example</desc>
+  <metadata><rdf:RDF><dc:creator>Jane Example</dc:creator></rdf:RDF></metadata>
+  <sodipodi:namedview pagecolor="#ffffff"/>
+  <script>alert('hi')</script>
+  <!-- internal note: do not ship -->
+  <image xlink:href="{href}" width="16" height="16"/>
+  <rect x="1" y="1" width="62" height="62" fill="#336699"/>
+</svg>
+"""
+
+
+def build_svg(
+    *,
+    with_metadata: bool = True,
+    title: str = SVG_TITLE,
+    docname: str = SVG_DOCNAME,
+    href: str = SVG_EXTERNAL_HREF,
+) -> bytes:
+    """An Inkscape-flavoured SVG carrying every surface ``binary/svg.py`` drops."""
+    if not with_metadata:
+        return (
+            b'<?xml version="1.0" encoding="UTF-8"?>\n'
+            b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+            b'<rect x="1" y="1" width="62" height="62" fill="#336699"/></svg>'
+        )
+    return _SVG_TEMPLATE.format(title=title, docname=docname, href=href).encode("utf-8")
+
+
+# -- EMF / WMF ------------------------------------------------------------
+
+EMF_DESCRIPTION = "Marcut Fixture\x00Statement of Jane Example\x00\x00"
+WMF_COMMENT = b"WMF comment: prepared by jane.example"
+EMF_PRIVATE_COMMENT = b"private comment: \\\\server\\share\\matter"
+EMF_PLUS_COMMENT = b"EMF+ comment: jane.example"
+
+_EMR_HEADER = 1
+_EMR_EOF = 14
+_EMR_COMMENT = 70
+_EMR_SETWINDOWEXTEX = 9
+
+
+def _pad4(payload: bytes) -> bytes:
+    return payload + b"\x00" * (-len(payload) % 4)
+
+
+def _emf_record(record_type: int, payload: bytes) -> bytes:
+    padded = _pad4(payload)
+    return struct.pack("<II", record_type, 8 + len(padded)) + padded
+
+
+def _emf_comment(payload: bytes) -> bytes:
+    padded = _pad4(payload)
+    return struct.pack("<III", _EMR_COMMENT, 12 + len(padded), len(payload)) + padded
+
+
+def emf_plus_record(record_type: int, data: bytes) -> bytes:
+    """One EMF+ record: ``Type``, ``Flags``, ``Size``, ``DataSize``, data."""
+    padded = _pad4(data)
+    return struct.pack("<HHII", record_type, 0, 12 + len(padded), len(padded)) + padded
+
+
+def build_emf_plus_comment(*, with_comment: bool = True) -> bytes:
+    """An ``EMR_COMMENT`` payload holding EMF+ records."""
+    payload = b"EMF+" + emf_plus_record(0x4001, b"\x00" * 16)  # EmfPlusHeader
+    if with_comment:
+        payload += emf_plus_record(0x4003, EMF_PLUS_COMMENT)  # EmfPlusComment
+    return payload
+
+
+def build_gdic_comment(comment_type: int, body: bytes = b"\x00" * 16) -> bytes:
+    """A ``GDIC`` comment payload of the given type."""
+    return b"GDIC" + struct.pack("<I", comment_type) + body
+
+
+def build_windows_metafile_comment(wmf: bytes) -> bytes:
+    """The ``EMR_COMMENT_WINDOWS_METAFILE`` payload wrapping ``wmf``."""
+    return (
+        b"GDIC"
+        + struct.pack("<I", 0x80000001)
+        + struct.pack("<HHH", 1, 0, 0)  # Version, Reserved, Checksum
+        + struct.pack("<I", 0)  # Flags
+        + struct.pack("<I", len(wmf))
+        + wmf
+    )
+
+
+def build_wmf(*, with_comment: bool = True, placeable: bool = True) -> bytes:
+    """A minimal WMF, optionally carrying an ``MFCOMMENT`` escape record."""
+    records = []
+    if with_comment:
+        data = _pad4(WMF_COMMENT)
+        escape = struct.pack("<HH", 0x000F, len(WMF_COMMENT)) + data
+        records.append(
+            struct.pack("<IH", (6 + len(escape)) // 2, 0x0626) + escape
+        )
+    # META_SETWINDOWEXT: a drawing record that must survive untouched.
+    records.append(struct.pack("<IHhh", 5, 0x020C, 64, 64))
+    records.append(struct.pack("<IH", 3, 0x0000))  # META_EOF
+
+    body = b"".join(records)
+    max_record = max(len(record) // 2 for record in records)
+    header = struct.pack(
+        "<HHHIHIH",
+        1,  # MetafileType: memory
+        9,  # HeaderSize, in words
+        0x0300,  # Version
+        (18 + len(body)) // 2,  # Size, in words
+        0,  # NumberOfObjects
+        max_record,
+        0,  # NumberOfMembers
+    )
+    if not placeable:
+        return header + body
+    placeable_header = struct.pack(
+        "<IHhhhhHIH", 0x9AC6CDD7, 0, 0, 0, 64, 64, 96, 0, 0
+    )
+    return placeable_header + header + body
+
+
+def build_emf(
+    *,
+    with_description: bool = True,
+    with_private_comment: bool = True,
+    with_emf_plus: bool = True,
+    with_gdic_group: bool = True,
+    with_embedded_wmf: bool = True,
+) -> bytes:
+    """An EMF carrying a header description, comments and an embedded WMF."""
+    description = EMF_DESCRIPTION.encode("utf-16-le") if with_description else b""
+    header_fixed = 88
+    header = bytearray(header_fixed + len(_pad4(description)))
+    struct.pack_into("<I", header, 0, _EMR_HEADER)
+    struct.pack_into("<I", header, 4, len(header))
+    struct.pack_into("<I", header, 40, 0x464D4520)  # " EMF"
+    struct.pack_into("<I", header, 44, 0x00010000)  # nVersion
+    struct.pack_into("<H", header, 56, 1)  # nHandles
+    if description:
+        struct.pack_into("<I", header, 60, len(description) // 2)
+        struct.pack_into("<I", header, 64, header_fixed)
+        header[header_fixed:header_fixed + len(description)] = description
+
+    records = [bytes(header)]
+    # A drawing record that must survive byte for byte.
+    records.append(_emf_record(_EMR_SETWINDOWEXTEX, struct.pack("<ii", 64, 64)))
+    if with_private_comment:
+        records.append(_emf_comment(EMF_PRIVATE_COMMENT))
+    if with_gdic_group:
+        records.append(_emf_comment(build_gdic_comment(0x00000002)))  # BEGINGROUP
+    if with_emf_plus:
+        records.append(_emf_comment(build_emf_plus_comment()))
+    if with_embedded_wmf:
+        records.append(_emf_comment(build_windows_metafile_comment(build_wmf())))
+    records.append(_emf_record(_EMR_EOF, struct.pack("<III", 0, 0, 20)))
+
+    blob = bytearray(b"".join(records))
+    struct.pack_into("<I", blob, 48, len(blob))  # nBytes
+    struct.pack_into("<I", blob, 52, len(records))  # nRecords
+    return bytes(blob)

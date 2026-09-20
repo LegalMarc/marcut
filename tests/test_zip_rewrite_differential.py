@@ -34,8 +34,10 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from marcut.docx_pkg.binary import emf as emf_parser
 from marcut.docx_pkg.binary import jpeg as jpeg_parser
 from marcut.docx_pkg.binary import png as png_parser
+from marcut.docx_pkg.binary import svg as svg_parser
 from marcut.docx_pkg.opc.reltypes import is_hyperlink_relationship_type
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg import zip_postprocess as NEW
@@ -381,6 +383,101 @@ def _counts_within_removable_budget(old: Counter, new: Counter, droppable: Count
     return True
 
 
+#: SVG element local names and namespaces ``binary/svg.py`` documents as
+#: removable. Anything else that vanished from a picture is a loss.
+_SVG_REMOVABLE_TAGS = frozenset(svg_parser.REMOVED_TAGS)
+
+
+def _svg_tag_counts(data: bytes) -> Counter:
+    """``{local name: count}`` for one SVG, walked independently of the parser."""
+    counts: Counter = Counter()
+    root = ET.fromstring(data)
+    for element in root.iter():
+        tag = element.tag
+        if not isinstance(tag, str):
+            continue
+        namespace = tag[1:].partition("}")[0] if tag.startswith("{") else ""
+        if any(namespace.startswith(prefix) for prefix in svg_parser.METADATA_NAMESPACES):
+            continue
+        counts[tag.rpartition("}")[2]] += 1
+    return counts
+
+
+def _svg_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
+    """An SVG may lose only its documented metadata elements."""
+    try:
+        old_counts, new_counts = _svg_tag_counts(old_bytes), _svg_tag_counts(new_bytes)
+    except ET.ParseError:
+        return False
+    droppable = Counter({
+        tag: count for tag, count in old_counts.items() if tag in _SVG_REMOVABLE_TAGS
+    })
+    return _counts_within_removable_budget(old_counts, new_counts, droppable)
+
+
+def _emf_records(data: bytes) -> List[Tuple[int, bytes]]:
+    """``[(type, record)]`` -- this file's own EMF walker, not the parser's."""
+    records: List[Tuple[int, bytes]] = []
+    index = 0
+    while index + 8 <= len(data):
+        record_type, size = struct.unpack_from("<II", data, index)
+        if size < 8 or index + size > len(data):
+            break
+        records.append((record_type, data[index:index + size]))
+        index += size
+    return records
+
+
+def _emf_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
+    """An EMF may lose comment records and its header description, nothing else.
+
+    Every non-comment record has to survive byte for byte, in order. The
+    header is the one exception -- its description is zeroed and its totals
+    recomputed in place -- so it is compared by length.
+    """
+    old_records, new_records = _emf_records(old_bytes), _emf_records(new_bytes)
+    if not old_records or not new_records:
+        return False
+    old_kept = [r for t, r in old_records if t != 70]
+    new_kept = [r for t, r in new_records if t != 70]
+    if old_kept[1:] != new_kept[1:] or len(old_kept[0]) != len(new_kept[0]):
+        return False
+    old_comments = sum(1 for t, _r in old_records if t == 70)
+    new_comments = sum(1 for t, _r in new_records if t == 70)
+    return new_comments <= old_comments
+
+
+def _wmf_records(data: bytes) -> List[Tuple[int, bytes]]:
+    base = 22 if struct.unpack_from("<I", data, 0)[0] == 0x9AC6CDD7 else 0
+    index = base + 18
+    records: List[Tuple[int, bytes]] = []
+    while index + 6 <= len(data):
+        size_words, function = struct.unpack_from("<IH", data, index)
+        size = size_words * 2
+        if size < 6 or index + size > len(data):
+            break
+        records.append((function, data[index:index + size]))
+        index += size
+        if function == 0:
+            break
+    return records
+
+
+def _wmf_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
+    """A WMF may lose only ``META_ESCAPE``/``MFCOMMENT`` records."""
+    old_records, new_records = _wmf_records(old_bytes), _wmf_records(new_bytes)
+    if not old_records or not new_records:
+        return False
+
+    def _drawing(records):
+        return [
+            record for function, record in records
+            if not (function == 0x0626 and struct.unpack_from("<H", record, 6)[0] == 0x000F)
+        ]
+
+    return _drawing(old_records) == _drawing(new_records)
+
+
 def _media_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
     """One media entry's difference is the P3 deepening and nothing else.
 
@@ -415,7 +512,25 @@ def _media_difference_explained(old_bytes: bytes, new_bytes: bytes) -> bool:
             )
             and old_scan == new_scan
         )
+    # P4: the vector formats. The old pass never touched an SVG, EMF or WMF
+    # at all, so every difference in one is new work, and each format has
+    # its own documented removable set.
+    if old_bytes.startswith(b"\x01\x00\x00\x00") and new_bytes.startswith(b"\x01\x00\x00\x00"):
+        return _emf_difference_explained(old_bytes, new_bytes)
+    if _looks_like_wmf(old_bytes) and _looks_like_wmf(new_bytes):
+        return _wmf_difference_explained(old_bytes, new_bytes)
+    if b"<svg" in old_bytes[:4096] and b"<svg" in new_bytes[:4096]:
+        return _svg_difference_explained(old_bytes, new_bytes)
     return False
+
+
+def _looks_like_wmf(data: bytes) -> bool:
+    if len(data) < 18:
+        return False
+    if struct.unpack_from("<I", data, 0)[0] == 0x9AC6CDD7:
+        return True
+    metafile_type, header_size = struct.unpack_from("<HH", data, 0)
+    return metafile_type in (1, 2) and header_size == 9
 
 
 def _media_differences_explained(
@@ -683,3 +798,33 @@ class TestMediaDifferenceGate:
 
     def test_an_identical_part_passes(self):
         assert _media_difference_explained(_gate_png(), _gate_png()) is True
+
+
+class TestVectorMediaException:
+    """P4: the narrow, per-format allowance for SVG, EMF and WMF.
+
+    The gate's job is to catch a *loss*, so each case is asserted twice:
+    the real strip is explained, and a deliberate loss of drawing content is
+    not.
+    """
+
+    def test_svg_strip_is_explained_but_a_lost_rect_is_not(self):
+        original = bfx.build_svg()
+        stripped = svg_parser.strip(original).data
+        assert _media_difference_explained(original, stripped)
+        without_rect = stripped.replace(b'<rect x="1" y="1" width="62" height="62" fill="#336699"/>', b"")
+        assert not _media_difference_explained(original, without_rect)
+
+    def test_emf_strip_is_explained_but_a_lost_drawing_record_is_not(self):
+        original = bfx.build_emf()
+        stripped = emf_parser.strip(original).data
+        assert _media_difference_explained(original, stripped)
+        mangled = stripped.replace(struct.pack("<ii", 64, 64), struct.pack("<ii", 32, 32))
+        assert not _media_difference_explained(original, mangled)
+
+    def test_wmf_strip_is_explained_but_a_lost_record_is_not(self):
+        original = bfx.build_wmf()
+        stripped = emf_parser.strip_wmf(original).data
+        assert _media_difference_explained(original, stripped)
+        without_drawing = stripped.replace(struct.pack("<IHhh", 5, 0x020C, 64, 64), b"")
+        assert not _media_difference_explained(original, without_drawing)
