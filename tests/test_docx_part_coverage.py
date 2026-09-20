@@ -761,6 +761,44 @@ class TestDocxPartRedactionCoverage(unittest.TestCase):
         self.assertNotIn("[NAME_1]", diagram)
         self.assertIn(">Smith<", diagram)
 
+    def test_a_diagram_field_cache_is_indexed(self):
+        """An ``a:t`` inside an ``a:fld`` is the cached result of a
+        DrawingML field -- what the reader sees, so what must be scanned."""
+        from marcut.docx_pkg.document import DocxMap
+
+        path = os.path.join(self.work_dir, "fld.docx")
+        doc = Document()
+        doc.add_paragraph("Body text.")
+        doc.save(path)
+        data = (
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode()
+            + b'" xmlns:a="' + A_NS.encode() + b'">'
+            b'<dgm:ptLst><dgm:pt modelId="{01}"><dgm:t><a:p>'
+            b'<a:fld id="{9}" type="slidenum"><a:t>cached quinn@example.test</a:t>'
+            b'</a:fld></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+        )
+        content_types = self._add_content_type_override(
+            self._read_zip_entry(path, "[Content_Types].xml"),
+            "/word/diagrams/data1.xml", DIAGRAM_DATA_CT,
+        )
+        doc_rels = self._add_relationship(
+            self._read_zip_entry(path, "word/_rels/document.xml.rels"),
+            "rIdDiagram1", DIAGRAM_DATA_RELTYPE, "diagrams/data1.xml",
+        )
+        self._patch_zip(
+            path,
+            {
+                "[Content_Types].xml": content_types,
+                "word/_rels/document.xml.rels": doc_rels,
+            },
+            {"word/diagrams/data1.xml": data},
+        )
+
+        dm = DocxMap.load(path)
+        self.assertIn("cached quinn@example.test", dm.text)
+        self.assertTrue(dm._index.diagram_ranges)
+
     def test_a_document_without_diagrams_is_untouched(self):
         """No diagram parts, no warning, no report key -- the P9 code path
         must be invisible to the overwhelming majority of documents."""

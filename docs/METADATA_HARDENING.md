@@ -408,6 +408,15 @@ the parts that were touched. A diagram part is rewritten only when a
 replacement actually landed in it; a scrub-only run ships it byte for
 byte.
 
+Both copies really do survive a scrub to be read. `dsp:` (the drawing
+part's whole vocabulary) was classed as a Microsoft *extension*
+namespace, so `clean_microsoft_extension_xml` -- on by default and under
+`maximum` -- emptied `word/diagrams/drawing*.xml` to `<dsp:drawing/>`
+before anyone could look at it, which made "both copies are redacted"
+true only in the sense that the second copy had been deleted. It is
+content now (`opc/namespaces.py`), and the drawing part keeps its text
+under the default settings, `balanced` and `maximum` alike.
+
 ## Residual Scan (phase P7)
 
 Every setting above describes a surface and the code that cleans it. The

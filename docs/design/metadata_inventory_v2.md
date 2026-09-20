@@ -2445,6 +2445,22 @@ related to `data1.xml` rather than to `document.xml`, and a diagram
 anchored in a header hangs off the header part. Sorting keeps the
 character offsets independent of how a diagram happens to be anchored.
 
+The match is the literal `word/diagrams/` prefix (case-insensitively),
+not the diagram relationship types or content types. That is a deliberate
+trade: it is the name Word writes and the name every other pass in the
+codebase uses for these parts, and it cannot be fooled by a missing or
+wrong content-type override -- but a tool that puts a diagram somewhere
+else entirely would not be scanned. The backstop is the residual scan,
+which reads *every* part of the output as bytes: an identity the input
+revealed and a misplaced diagram still carries is reported as a residual
+rather than shipped silently.
+
+**`a:fld` cached text is indexed.** The walk is `para.iter(a:t)`, which
+reaches an `a:t` wherever it sits in the paragraph -- including inside an
+`a:fld`, the cached result of a DrawingML field. That is what should
+happen: the cache is what a reader sees, so it is text to scan, and a
+replacement into it is a replacement into the visible string.
+
 **How replacement works.** DrawingML has no `w:ins`/`w:del`. There is no
 revision markup in the vocabulary at all, so a diagram span cannot be a
 tracked change. `RevisionWriter` replaces it in place instead, splitting
@@ -2525,16 +2541,20 @@ byte-identical audit entries.
    after detection -- and the assertion is still the independent grep of
    the output bytes. The email token covers the full pipeline path.
 
-4. **`dsp:` is a Microsoft extension namespace, so
+4. **`dsp:` was classed as a Microsoft extension namespace, so
    `clean_microsoft_extension_xml` (on by default and under `maximum`)
-   prunes the drawing part's content at the ZIP layer.** That predates
-   P9 and is safe in the leak direction -- the cached copy is emptied
-   rather than shipped -- but it means the drawing part is the same class
-   of whole-part vocabulary as `cx:`/`cs:`, which `MS_CONTENT_PREFIXES`
-   already carves out. Not changed here: it is a scrub-layer decision
-   with its own golden coverage, and P9's tests isolate the redaction
-   with the `none` preset the way the rest of the part-coverage suite
-   does. Recorded as an open question for the scrub side.
+   pruned the drawing part's content at the ZIP layer.** P9 recorded that
+   as an open question for the scrub side, and it is now closed: `dsp:`
+   is the whole body of `word/diagrams/drawing*.xml`, the same class of
+   whole-part vocabulary as `cx:`/`cs:`, and it has joined
+   `MS_CONTENT_PREFIXES`. The defect was safe in the leak direction --
+   the cached copy was emptied rather than shipped -- but it deleted the
+   visible half of every SmartArt graphic from a scrubbed document, and
+   it made "both copies are redacted" true only because the second copy
+   was gone. `tests/test_namespace_allowlist.py` pins the drawing part's
+   survival under `balanced` and `maximum`; P9's own tests still isolate
+   the redaction with the `none` preset, the way the rest of the
+   part-coverage suite does.
 
 ## Verification
 

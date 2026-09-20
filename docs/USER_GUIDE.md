@@ -400,7 +400,10 @@ SmartArt diagram is scanned like any other text and replaced with the same
 diagram, because the diagram markup Word uses has no way to represent a
 tracked change -- so those edits do **not** appear in Word's review pane and
 cannot be accepted or rejected there. Word keeps the same text twice (the
-diagram's data and its cached drawing) and Marcut redacts both copies. Any run
+diagram's data and its cached drawing) and Marcut redacts both copies, and
+ships both: until this release the strongest metadata settings emptied the
+cached drawing outright, so what reached the reader was the redacted data
+copy and an empty rendering. Any run
 that edits a diagram says so in the JSON report with a
 `SMARTART_REDACTED_WITHOUT_TRACKING` warning naming the parts it changed;
 review those diagrams visually in the output before sending it.
