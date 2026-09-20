@@ -6410,6 +6410,45 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(focus.captionParagraph, 2)
     }
 
+    /// An RLE index that `sessions[]` never describes is not a session: it is
+    /// hatched like unattributed text, captioned with what little is known, and
+    /// called out in the section summary.
+    func testSessionIndexWithoutADescribedSessionIsHatchedAndNoticed() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 1], [7, 1]],
+        ]))
+
+        XCTAssertEqual(model.undescribedSessionIndices, [7])
+        XCTAssertFalse(model.isDescribed(session: 7))
+        XCTAssertEqual(model.sessionIndex(atParagraph: 1), 7, "the map still says what it says")
+        XCTAssertNil(model.describedSessionIndex(atParagraph: 1), "but it is not a session to select")
+        XCTAssertTrue(
+            try XCTUnwrap(model.caption(forParagraph: 1))
+                .contains("session 7 is not described by this report")
+        )
+
+        let size = CGSize(width: 200, height: 34)
+        let log = StripPaintLog()
+        var surface = RecordingStripSurface(log: log)
+        SessionStripRenderer(
+            model: model,
+            runs: model.drawableRuns(width: size.width),
+            opacity: { _ in 1 },
+            focusedParagraph: nil
+        )
+        .draw(into: &surface, size: size)
+        XCTAssertEqual(log.clipLayers.map(\.minX), [100], "the undescribed run is the hatched one")
+
+        // A described index is still painted flat.
+        let described = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 7, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 1], [7, 1]],
+        ]))
+        XCTAssertTrue(described.undescribedSessionIndices.isEmpty)
+        XCTAssertEqual(described.describedSessionIndex(atParagraph: 1), 7)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

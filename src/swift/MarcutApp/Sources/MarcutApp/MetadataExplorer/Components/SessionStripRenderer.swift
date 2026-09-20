@@ -68,9 +68,12 @@ struct SessionStripRenderer {
             // the strip silently does not show.
             let runWidth = max(step * CGFloat(run.length), 0.5)
             let rect = CGRect(x: x, y: 0, width: runWidth, height: size.height)
-            let opacity = opacity(run.sessionIndex)
+            // An index `sessions[]` does not describe is drawn like an unattributed
+            // stretch: hatched, with the caption saying which index it was.
+            let painted = run.sessionIndex.flatMap { model.isDescribed(session: $0) ? $0 : nil }
+            let opacity = opacity(painted)
 
-            if let sessionIndex = run.sessionIndex {
+            if let sessionIndex = painted {
                 surface.fill(
                     Path(rect),
                     color: SessionMapModel.style(forSession: sessionIndex).color.opacity(opacity)

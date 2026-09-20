@@ -96,6 +96,15 @@ struct SessionsSectionView: View {
                     systemImage: "exclamationmark.triangle"
                 )
             }
+            if !model.undescribedSessionIndices.isEmpty {
+                noticeRow(
+                    "The paragraph map attributes text to session(s) "
+                        + model.undescribedSessionIndices.map(String.init).joined(separator: ", ")
+                        + ", which this report does not describe. Those paragraphs are hatched in the "
+                        + "strip rather than coloured: the map knows an index for them, and nothing else.",
+                    systemImage: "questionmark.square.dashed"
+                )
+            }
             if !model.unlistedRsids.isEmpty {
                 noticeRow(
                     "\(model.unlistedRsids.count) rsid(s) appear in the document's text but are not listed "

@@ -143,6 +143,12 @@ enum SessionMapModel {
         let paragraphCount: Int
         let boundaries: [PartBoundary]
         let samples: [Sample]
+        /// Session indices the paragraph map refers to that `sessions[]` does not
+        /// describe, sorted. A report can say "paragraph 40 was written by session
+        /// 7" and then never mention session 7; painting one of those a real colour
+        /// and captioning it "Session 7" with every field blank claims a session
+        /// that is not there, so the strip hatches them and says so instead.
+        let undescribedSessionIndices: [Int]
         let unlistedRsids: [String]
         let truncated: Bool
 
@@ -155,6 +161,7 @@ enum SessionMapModel {
             paragraphCount: 0,
             boundaries: [],
             samples: [],
+            undescribedSessionIndices: [],
             unlistedRsids: [],
             truncated: false
         )
@@ -227,6 +234,20 @@ enum SessionMapModel {
                 case .paragraphs: "paragraphs"
                 }
             }
+        }
+
+        /// True when `sessions[]` actually carries this index.
+        func isDescribed(session index: Int) -> Bool {
+            sessionsByIndex[index] != nil
+        }
+
+        /// The session at a paragraph, but only when the report describes it. This
+        /// is what the strip paints and what a click selects: an index nothing
+        /// describes is not a session a reader can be shown or filter by.
+        func describedSessionIndex(atParagraph paragraph: Int) -> Int? {
+            guard let index = sessionIndex(atParagraph: paragraph), isDescribed(session: index)
+            else { return nil }
+            return index
         }
 
         func session(atParagraph paragraph: Int) -> InventorySession? {
@@ -344,6 +365,8 @@ enum SessionMapModel {
             byIndex[session.index] = session
         }
 
+        let undescribed = Set(runs.compactMap(\.sessionIndex)).subtracting(byIndex.keys).sorted()
+
         return Model(
             ordering: map.ordering,
             rsidRoot: map.rsidRoot,
@@ -359,6 +382,7 @@ enum SessionMapModel {
                     excerpt: $0.excerpt
                 )
             },
+            undescribedSessionIndices: undescribed,
             unlistedRsids: map.unlistedRsids,
             truncated: map.truncated
         )

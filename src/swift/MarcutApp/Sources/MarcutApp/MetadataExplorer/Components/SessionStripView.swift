@@ -64,7 +64,7 @@ struct SessionStripView: View {
                 paragraph, currentlyPinned: viewModel.pinnedParagraphIndex
             )
             viewModel.selectedSessionIndex = viewModel.pinnedParagraphIndex
-                .flatMap { model.sessionIndex(atParagraph: $0) }
+                .flatMap { model.describedSessionIndex(atParagraph: $0) }
         }
         // Only a pinned paragraph gets a popover, and it is anchored to that
         // paragraph's own column rather than to the whole strip.
@@ -154,12 +154,20 @@ struct SessionStripView: View {
         let sample = model.sample(atParagraph: paragraph)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                if let index = model.sessionIndex(atParagraph: paragraph) {
+                if let index = model.describedSessionIndex(atParagraph: paragraph) {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(SessionMapModel.style(forSession: index).color)
                         .frame(width: 12, height: 12)
                     Text("Session \(index)")
                         .font(.system(size: 12, weight: .semibold))
+                } else if let index = model.sessionIndex(atParagraph: paragraph) {
+                    // The map attributes this paragraph to an index the report never
+                    // describes. Saying "Session 7" over five blank fields would be
+                    // claiming a session that is not there.
+                    Text("Session \(index) is not described by this report")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text("No session")
                         .font(.system(size: 12, weight: .semibold))

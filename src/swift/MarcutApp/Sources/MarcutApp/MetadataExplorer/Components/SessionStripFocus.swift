@@ -44,7 +44,9 @@ extension SessionMapModel.Model {
         if let part = part(atParagraph: paragraph) {
             fields.append(part)
         }
-        if let index = sessionIndex(atParagraph: paragraph) {
+        if let index = sessionIndex(atParagraph: paragraph), !isDescribed(session: index) {
+            fields.append("session \(index) is not described by this report")
+        } else if let index = describedSessionIndex(atParagraph: paragraph) {
             let session = sessionsByIndex[index]
             let rsid = session?.rsid ?? ""
             fields.append(rsid.isEmpty ? "Session \(index)" : "Session \(index) · rsid \(rsid)")
