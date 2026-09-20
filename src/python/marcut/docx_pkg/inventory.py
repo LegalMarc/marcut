@@ -62,6 +62,7 @@ from .opc.package import OpcPackage, PartKind
 from .probes._util import APP_PART, NS, SETTINGS_PART
 from .probes.base import InspectContext, ProbeFinding, ScrubAction
 from .probes.registry import REGISTRY, ProbeRegistry
+from .probes.fingerprint import forensic_findings as probe_forensic_findings
 from .probes.sessions import build_session_map
 from .settings import MetadataCleaningSettings
 
@@ -977,6 +978,7 @@ def build_inventory(
         package_post = None
         diff = None
         residuals: List[Residual] = []
+        heuristics: List[Dict[str, Any]] = []
         residual_scan: Dict[str, Any] = {"performed": False, "reason": "no output package"}
         try:
             if inventory_mode is InventoryMode.SCRUB and output_path and os.path.exists(output_path):
@@ -1001,6 +1003,13 @@ def build_inventory(
                 collector=collector,
                 budgets=budgets,
                 warn=warn,
+            )
+
+            # P7: package-level forensic heuristics, which need both the
+            # input package and the identities the observation pass just
+            # collected from it.
+            heuristics = probe_forensic_findings(
+                pre_pkg, session_map=session_map, identities=collector.identities,
             )
 
             # P7: the residual scan. Tokens come from what the *input*
@@ -1090,7 +1099,9 @@ def build_inventory(
         residual_scan=residual_scan,
         warnings=inventory_warnings,
         forensic_findings=_forensic_findings_for_inventory(
-            _with_residual_finding(forensic_findings, residuals)
+            _with_residual_finding(
+                list(forensic_findings or []) + heuristics, residuals
+            )
         ),
         budgets=budgets.as_dict(),
     )
