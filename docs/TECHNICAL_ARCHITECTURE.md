@@ -58,17 +58,9 @@ Marcut is a native macOS redaction application that combines a deterministic rul
     plus an `NSCache` LRU of four decoded inventories / 64 MB, reloading from the
     report JSON off the main actor and clearing itself whenever
     `FileAccessCoordinator.clearMetadataReportCache()` runs.
-  - `MetadataExplorer/` is the native inventory viewer, opened from a document row,
-    the `Explore` button, `Metadata > Explore Metadata…` (⌘⇧E), or automatically
-    after a single-document Extract Metadata run. `MetadataExplorerViewModel` owns
-    the whole UI state and every derivation (memoized on a generation counter);
-    `Analysis/InventoryFilter` is the pure reducer behind search, the four facet
-    filters and the Before/After snapshot; the section views are thin.
-    `Security/ReportPathContainment` and `Security/ReportBurner`, shared with
-    `ReportViewer`, are the single definitions of "inside the report folder" and
-    of how a report is destroyed. There is deliberately no `WKWebView` and no HTML
-    construction anywhere in the explorer: a hostile document's metadata reaches
-    the screen only as a Swift `String` in a `Text`.
+  - `MetadataExplorer/` is the native inventory viewer. See
+    **Metadata Explorer (Swift)** below for its layout, its reducers and the
+    invariants that hold it to read-only.
 
 #### 2. Embedded Python Runtime
 - **Purpose**: Self-contained execution environment for all redaction logic.
@@ -77,6 +69,88 @@ Marcut is a native macOS redaction application that combines a deterministic rul
   - `python_site/` contains dependencies and the `marcut` package.
   - `python_stdlib/` is included as a controlled stdlib overlay.
 - **Pinned dependencies** (see `requirements-pinned.txt`): python-docx, lxml, regex, requests, numpy, dateparser, pydantic, rapidfuzz, tqdm.
+
+#### Metadata Explorer (Swift)
+
+The native reader for the v2 inventory, under
+`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`. Python produces the
+inventory; Swift only reads it. Nothing in the explorer parses a DOCX, and
+nothing it shows is computed from anything but the report JSON.
+
+**The layers, outermost first.**
+
+| Layer | Files | Responsibility |
+|---|---|---|
+| Store | `MetadataInventoryStore.swift` | One header-only `Record` per `(documentID, kind)` -- `inspect`, `scrub`, `postScrubInspect` -- with its JSON/HTML/scrubbed-output URLs, plus an `NSCache` LRU (4 inventories / 64 MB) that reloads a body from `jsonURL` off the main actor |
+| Contract mirror | `MetadataInventory.swift` | The `Decodable` mirror of `inventory_schema.py`: tolerant string enums, every list `decodeIfPresent ?? []`, timestamps kept as strings with a lazy `Date?` |
+| View model | `MetadataExplorer/MetadataExplorerViewModel.swift` | Every piece of UI state (load state, section, filter criteria, Before/After snapshot, selection) and every derivation, memoized on a generation counter bumped per load; the injected `ExplorerActions` struct of closures is its only way out |
+| Reducers | `MetadataExplorer/Analysis/*` | Pure value types, no SwiftUI: `InventoryFilter` (search, the four intersecting facets, snapshot semantics, histograms), `InventoryVocabulary` (display order and labels), `IdentityLinker`, `TimelineAnalyzer`, `PackageTreeBuilder`, `SessionMapModel`, `RecommendedSettingsDeriver` |
+| Sections | `MetadataExplorer/Sections/*`, `Components/*` | Twelve section views plus the shared badges, the bipartite link canvas, the session strip and the part inspector. They place marks and read the view model; they derive nothing |
+| Window / entry | `MetadataExplorerWindow.swift`, `MetadataExplorerLauncher.swift` | `LifecycleUtils.openMetadataExplorerWindow` (deduped on the record's represented URL) and the `DocumentRedactionViewModel` extension that supplies every outward action |
+| Security | `MetadataExplorer/Security/*` | `ReportPathContainment` and `ReportBurner`, shared with `ReportViewer` |
+
+Every derivation is pure and memoized on the generation key, so the strip, the
+charts and the tables are testable without a view and are not recomputed on a
+keystroke or a mouse move.
+
+**Security invariants**, each asserted by a test that greps the sources:
+
+- **No `WKWebView`, no `WebKit` import, no HTML construction anywhere in the
+  explorer.** A hostile document's metadata reaches the screen only as a Swift
+  `String` in a `Text`. (The HTML report still exists and is still Python's; it
+  is opened in `ReportViewer`, not here.)
+- **Every filesystem path goes through `ReportPathContainment`**, which resolves
+  symlinks before comparing and refuses an absolute path outright rather than
+  appending it to the report root. Nothing composes a path from report data by
+  hand.
+- **`NSWorkspace.shared.open` never appears**; `activateFileViewerSelecting`
+  (reveal in Finder) may. A file that came out of an untrusted document is never
+  handed to whatever application claims its type.
+- **A preview's format is decided by the bytes.** `RasterPreviewFormat` is an
+  allow-list matched on magic bytes -- PNG, JPEG, GIF, TIFF, BMP -- and only a
+  match reaches `NSImage(data:)`, capped at 25 MB. The part name, the content
+  type and the inventory's declared `media_format` are all attacker-chosen and
+  none of them is trusted. SVG renders as text and EMF/WMF as a hex summary:
+  both are instruction streams.
+- **`ReportBurner` never follows a link.** A symlink is unlinked rather than
+  opened for writing, and a file whose link count is above one is unlinked
+  without being overwritten, because overwriting would destroy data through a
+  name the app does not own.
+
+**Which environment each Python call carries.** `MARCUT_INVENTORY_V2`,
+`MARCUT_ENABLE_DEEP_EXPLORER` and `MARCUT_METADATA_ONLY` never touch the
+process-global environment. `PythonKitRunner.syncEmbeddedEnvToPython(_:extraEnv:)`
+applies them inside the worker-thread closure, under the GIL, for one call only,
+and the three live in `perOperationEnvKeys` (not `pythonEnvKeys`, which mirrors
+from `getenv`), so their absence from a given call means "cleared for this
+operation" no matter what another call just set.
+
+| Call | Entry point | Per-operation env |
+|---|---|---|
+| Inspect | `inspectMetadataAsync` (from `generateMetadataReport`) | `MARCUT_INVENTORY_V2`, `MARCUT_ENABLE_DEEP_EXPLORER` -- always: the subcommand exists to produce the inventory |
+| Scrub metadata only | `scrubMetadataOnlyAsync(includeInventoryV2Flags: true)` | both of those plus `MARCUT_METADATA_ONLY` |
+| Share final redacted copy | `scrubMetadataOnlyAsync(includeInventoryV2Flags: false)` | none of the three |
+| Redact | `runEnhancedOllama` / `runRulesMock` | none of the three (no `extraEnv` at all) |
+
+The redact and share paths must never carry `MARCUT_ENABLE_DEEP_EXPLORER`:
+`pipeline.py` answers it by exporting a byte-for-byte copy of every part of the
+*unredacted* source next to the user's output. A process-global `setenv` could
+have let an inspect leak it into whichever run the shared FIFO worker thread
+picked up next, which is the race this design removes rather than narrows.
+
+The `MARCUT_METADATA_*` settings keys are different: they *are* process-global,
+because that is the channel Python reads its settings from. A one-run override
+(the explorer's recommended scrub, and `DocumentShareService.shareFinalRedactedCopy`)
+therefore snapshots them with `ProcessRunner.snapshotMetadataSettingsEnvironment()`
+and restores them in a `defer` -- the snapshot stores `.some(nil)` for a key that
+was unset, so "was unset" and "was empty" stay distinct and a declined
+recommendation cannot outlive its run.
+
+The settings sheet, the registry that connects an observation's `setting` to a
+row in it, and the three checks that keep the two `MetadataCleaningSettings` from
+drifting are described under **Metadata Settings Parity** below.
+`docs/design/metadata_explorer_native.md` is the design record; the contract the
+explorer reads is `docs/design/metadata_inventory_v2.md`.
 
 #### Metadata Settings Parity (Python authoritative, Swift mirrors)
 - `MetadataCleaningSettings` exists on both sides -- `src/python/marcut/docx_pkg/settings.py` (93 fields, the `maximum`/`balanced`/`none` presets, `CLI_ARG_PAIRS`) and `MetadataCleaningSettings.swift` (the value the app persists, shows in the sheet and sends across the bridge as `MARCUT_METADATA_SETTINGS_JSON`/`MARCUT_METADATA_ARGS`). Python owns the names, the preset values and the flags; Swift mirrors them.
