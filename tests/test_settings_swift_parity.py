@@ -31,39 +31,16 @@ SWIFT_SETTINGS_FILE = (
     / "src/swift/MarcutApp/Sources/MarcutApp/MetadataCleaningSettings.swift"
 )
 
-#: Python fields whose Swift mirror has not landed yet, with the phase that
-#: lands it. Python is authoritative (plan decision D5) and its phases run
+#: Python fields whose Swift mirror has not landed yet, mapped to the phase
+#: that lands it. Python is authoritative (plan decision D5) and its phases run
 #: ahead of Swift's, so a Python-only window is expected -- but it must be
 #: *declared*, not discovered by this test failing, and it must be a window
-#: rather than a permanent exemption: every entry names the phase that
-#: closes it, and the entry is deleted in that phase's PR.
+#: rather than a permanent exemption: every entry names the phase that closes
+#: it, and the entry is deleted in that phase's PR.
 #:
+#: Empty since phase S6 mirrored the last 22 fields; Swift now covers all 93.
 #: docs/plans/2026-09-10-metadata-inventory-v2.md, phase S6.
-PENDING_SWIFT_MIRROR = {
-    "normalize_container": "S6",
-    "anonymize_revision_authors": "S6",
-    "replace_unparseable_media": "S6",
-    "scrub_nested_packages": "S6",
-    "clean_bookmarks_auto": "S6",
-    "clean_identity_fields": "S6",
-    "clean_field_caches": "S6",
-    "clean_editor_permissions": "S6",
-    "clean_para_ids": "S6",
-    "clean_original_filenames": "S6",
-    "clean_hidden_paste_provenance": "S6",
-    "clean_alt_chunks": "S6",
-    # P6 package-part settings.
-    "clean_dublin_core_extended": "S6",
-    "clean_editor_state": "S6",
-    "clean_style_fingerprint": "S6",
-    "clean_font_fingerprint": "S6",
-    "clean_theme_identity": "S6",
-    "clean_numbering_ids": "S6",
-    "clean_people_identities": "S6",
-    "clean_chart_caches": "S6",
-    "clean_web_extensions": "S6",
-    "clean_sensitivity_labels": "S6",
-}
+PENDING_SWIFT_MIRROR: dict = {}
 
 #: Swift-only coding keys with no Python field, and why they exist.
 SWIFT_ONLY_KEYS = {

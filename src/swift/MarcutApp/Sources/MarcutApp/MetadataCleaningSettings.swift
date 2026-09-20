@@ -133,6 +133,69 @@ struct MetadataCleaningSettings: Codable, Equatable {
     var cleanOrphanedParts: Bool = true
     var cleanAlternateContent: Bool = true
 
+    // MARK: - Fingerprints & Identifiers (metadata inventory v2, P5/P6)
+
+    /// `word/people.xml` -- the comment/revision author roster, whose `presenceInfo`
+    /// carries an Azure AD user id rather than a display name.
+    var cleanPeopleIdentities: Bool = true
+    /// Author, initials and date on every tracked change and comment that survives
+    /// the scrub.
+    var anonymizeRevisionAuthors: Bool = true
+    /// The named editor on a `w:permStart` editing range; the range itself survives.
+    var cleanEditorPermissions: Bool = true
+    /// `w14:paraId`/`w14:textId`, renumbered when comments are retained and removed
+    /// when they are not.
+    var cleanParaIDs: Bool = true
+    /// `w:nsid`/`w:tmpl` in `numbering.xml`, which tie a pasted list to its original.
+    var cleanNumberingIDs: Bool = true
+    /// View, zoom, proofing locale, shape-id map and track-changes state. Off in
+    /// Balanced: the view and zoom are how the document opens for the reader.
+    var cleanEditorState: Bool = true
+    /// Latent styles, per-style rsids, personal mail styles, unreferenced custom
+    /// styles. Off in Balanced: pruning a style table is a formatting change.
+    var cleanStyleFingerprint: Bool = true
+    /// `w:sig`/`w:panose1` and fonts nothing references. Off in Balanced.
+    var cleanFontFingerprint: Bool = true
+    /// Theme/scheme names, `thm15:themeFamily` and custom colour names.
+    var cleanThemeIdentity: Bool = true
+    /// Word's own `_GoBack`/`_Hlk*`/unreferenced `_Toc*` bookmarks.
+    var cleanBookmarksAuto: Bool = true
+    /// Field codes that name a user, template, path or external source.
+    var cleanIdentityFields: Bool = true
+    /// Cached DATE/SAVEDATE/EDITTIME/REVNUM results. Off in Balanced: the cache is
+    /// visible document text.
+    var cleanFieldCaches: Bool = true
+    /// What a paste left behind: `w:divs`, inline smart tags, content-control
+    /// alias/tag, embedded web-video HTML.
+    var cleanHiddenPasteProvenance: Bool = true
+    /// The original filename a picture carries, and external image links.
+    var cleanOriginalFilenames: Bool = true
+    /// The Dublin Core properties beyond creator/title/subject.
+    var cleanDublinCoreExtended: Bool = true
+    /// `docMetadata/LabelInfo.xml` and `MSIP_Label_*`. Off in *every* preset and
+    /// opt-in: removing an information-protection label is a policy decision, not a
+    /// privacy default (R4).
+    var cleanSensitivityLabels: Bool = false
+
+    // MARK: - Container & Nested Content (metadata inventory v2, P2/P3/P4/P6)
+
+    /// Rewrite the output package into Marcut's canonical shape.
+    var normalizeContainer: Bool = true
+    /// Scrub inside a retained embedded object, including a nested Office package.
+    var scrubNestedPackages: Bool = true
+    /// A chart's source: `c:f` formulas, `c:externalData`, `c:userShapes` externals.
+    /// Off in Balanced. The value cache is kept so the chart still renders.
+    var cleanChartCaches: Bool = true
+    /// Office add-in state: `webextensions/*`, `taskpanes.xml`, `intelligence*.xml`,
+    /// `documentTasks*.xml`.
+    var cleanWebExtensions: Bool = true
+    /// `w:altChunk` imported content and its `afchunk` part. Off in Balanced: this
+    /// deletes text the reader can see.
+    var cleanAltChunks: Bool = true
+    /// Replace an image Marcut could not parse with a `[REDACTED IMAGE]` run. Off in
+    /// every preset -- a fidelity trade the operator opts into.
+    var replaceUnparseableMedia: Bool = false
+
     // MARK: - Preset Application
 
     init() {}
@@ -191,6 +254,15 @@ struct MetadataCleaningSettings: Codable, Equatable {
         settings.cleanReviewCommentsVisible = false
         settings.cleanReviewCommentsHidden = true
         settings.cleanTrackChanges = false
+
+        // Fingerprint and container settings that change how the document reads or
+        // renders (P5/P6). Mirrors Python's `from_preset("balanced")` exactly.
+        settings.cleanEditorState = false
+        settings.cleanStyleFingerprint = false
+        settings.cleanFontFingerprint = false
+        settings.cleanFieldCaches = false
+        settings.cleanChartCaches = false
+        settings.cleanAltChunks = false
 
         // === LEAVE ON (identify info - cleaned) ===
         // Author, company, manager, last modified by - ON (cleaned)
@@ -278,6 +350,28 @@ struct MetadataCleaningSettings: Codable, Equatable {
         settings.cleanUnknownRelationships = false
         settings.cleanOrphanedParts = false
         settings.cleanAlternateContent = false
+        settings.cleanPeopleIdentities = false
+        settings.anonymizeRevisionAuthors = false
+        settings.cleanEditorPermissions = false
+        settings.cleanParaIDs = false
+        settings.cleanNumberingIDs = false
+        settings.cleanEditorState = false
+        settings.cleanStyleFingerprint = false
+        settings.cleanFontFingerprint = false
+        settings.cleanThemeIdentity = false
+        settings.cleanBookmarksAuto = false
+        settings.cleanIdentityFields = false
+        settings.cleanFieldCaches = false
+        settings.cleanHiddenPasteProvenance = false
+        settings.cleanOriginalFilenames = false
+        settings.cleanDublinCoreExtended = false
+        settings.cleanSensitivityLabels = false
+        settings.normalizeContainer = false
+        settings.scrubNestedPackages = false
+        settings.cleanChartCaches = false
+        settings.cleanWebExtensions = false
+        settings.cleanAltChunks = false
+        settings.replaceUnparseableMedia = false
         return settings
     }
 
@@ -297,6 +391,37 @@ struct MetadataCleaningSettings: Codable, Equatable {
         } else {
             .custom
         }
+    }
+
+    /// The settings value a preset stands for. Custom means "whatever Balanced is":
+    /// a custom profile has no preset shape to inherit from, and Balanced is the
+    /// app's default.
+    static func settings(for preset: MetadataCleaningPreset) -> MetadataCleaningSettings {
+        switch preset {
+        case .maximum: .maximumPrivacy
+        case .balanced: .balanced
+        case .none: .none
+        case .custom: .balanced
+        }
+    }
+
+    /// Which preset a value matches when only the 71 pre-P5/P6 fields are compared.
+    ///
+    /// `detectPreset()` compares the whole struct, which is what the sheet wants. The
+    /// decoder needs the weaker question (R2): a profile saved before the 22
+    /// inventory-v2 settings existed has nothing to say about them, so the preset it
+    /// was saved as has to be read off the fields it does carry.
+    static func legacyPreset(of candidate: MetadataCleaningSettings) -> MetadataCleaningPreset {
+        let legacyKeyPaths = fieldRegistry
+            .filter { !MetadataSettingField.inventoryV2Groups.contains($0.group) }
+            .map(\.keyPath)
+        for preset: MetadataCleaningPreset in [.maximum, .balanced, .none] {
+            let reference = settings(for: preset)
+            if legacyKeyPaths.allSatisfy({ candidate[keyPath: $0] == reference[keyPath: $0] }) {
+                return preset
+            }
+        }
+        return .custom
     }
 
     enum CodingKeys: String, CodingKey {
@@ -372,131 +497,237 @@ struct MetadataCleaningSettings: Codable, Equatable {
         case cleanUnknownRelationships
         case cleanOrphanedParts
         case cleanAlternateContent
+        case cleanPeopleIdentities
+        case anonymizeRevisionAuthors
+        case cleanEditorPermissions
+        case cleanParaIDs
+        case cleanNumberingIDs
+        case cleanEditorState
+        case cleanStyleFingerprint
+        case cleanFontFingerprint
+        case cleanThemeIdentity
+        case cleanBookmarksAuto
+        case cleanIdentityFields
+        case cleanFieldCaches
+        case cleanHiddenPasteProvenance
+        case cleanOriginalFilenames
+        case cleanDublinCoreExtended
+        case cleanSensitivityLabels
+        case normalizeContainer
+        case scrubNestedPackages
+        case cleanChartCaches
+        case cleanWebExtensions
+        case cleanAltChunks
+        case replaceUnparseableMedia
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let defaults = MetadataCleaningSettings.balanced
+        var legacy = MetadataCleaningSettings.balanced
 
-        cleanCompany = try container.decodeIfPresent(Bool.self, forKey: .cleanCompany) ?? defaults.cleanCompany
-        cleanManager = try container.decodeIfPresent(Bool.self, forKey: .cleanManager) ?? defaults.cleanManager
-        cleanTotalEditingTime = try container.decodeIfPresent(Bool.self, forKey: .cleanTotalEditingTime) ?? defaults
+        legacy.cleanCompany = try container.decodeIfPresent(Bool.self, forKey: .cleanCompany) ?? legacy.cleanCompany
+        legacy.cleanManager = try container.decodeIfPresent(Bool.self, forKey: .cleanManager) ?? legacy.cleanManager
+        legacy.cleanTotalEditingTime = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanTotalEditingTime) ?? legacy
             .cleanTotalEditingTime
-        cleanApplication = try container.decodeIfPresent(Bool.self, forKey: .cleanApplication) ?? defaults
+        legacy.cleanApplication = try container.decodeIfPresent(Bool.self, forKey: .cleanApplication) ?? legacy
             .cleanApplication
-        cleanAppVersion = try container.decodeIfPresent(Bool.self, forKey: .cleanAppVersion) ?? defaults.cleanAppVersion
-        cleanTemplate = try container.decodeIfPresent(Bool.self, forKey: .cleanTemplate) ?? defaults.cleanTemplate
-        cleanHyperlinkBase = try container.decodeIfPresent(Bool.self, forKey: .cleanHyperlinkBase) ?? defaults
+        legacy.cleanAppVersion = try container.decodeIfPresent(Bool.self, forKey: .cleanAppVersion) ?? legacy
+            .cleanAppVersion
+        legacy.cleanTemplate = try container.decodeIfPresent(Bool.self, forKey: .cleanTemplate) ?? legacy.cleanTemplate
+        legacy.cleanHyperlinkBase = try container.decodeIfPresent(Bool.self, forKey: .cleanHyperlinkBase) ?? legacy
             .cleanHyperlinkBase
-        cleanStatistics = try container.decodeIfPresent(Bool.self, forKey: .cleanStatistics) ?? defaults.cleanStatistics
-        cleanDocSecurity = try container.decodeIfPresent(Bool.self, forKey: .cleanDocSecurity) ?? defaults
+        legacy.cleanStatistics = try container.decodeIfPresent(Bool.self, forKey: .cleanStatistics) ?? legacy
+            .cleanStatistics
+        legacy.cleanDocSecurity = try container.decodeIfPresent(Bool.self, forKey: .cleanDocSecurity) ?? legacy
             .cleanDocSecurity
-        cleanScaleCrop = try container.decodeIfPresent(Bool.self, forKey: .cleanScaleCrop) ?? defaults.cleanScaleCrop
-        cleanLinksUpToDate = try container.decodeIfPresent(Bool.self, forKey: .cleanLinksUpToDate) ?? defaults
+        legacy.cleanScaleCrop = try container.decodeIfPresent(Bool.self, forKey: .cleanScaleCrop) ?? legacy
+            .cleanScaleCrop
+        legacy.cleanLinksUpToDate = try container.decodeIfPresent(Bool.self, forKey: .cleanLinksUpToDate) ?? legacy
             .cleanLinksUpToDate
-        cleanSharedDoc = try container.decodeIfPresent(Bool.self, forKey: .cleanSharedDoc) ?? defaults.cleanSharedDoc
-        cleanHyperlinksChanged = try container.decodeIfPresent(Bool.self, forKey: .cleanHyperlinksChanged) ?? defaults
+        legacy.cleanSharedDoc = try container.decodeIfPresent(Bool.self, forKey: .cleanSharedDoc) ?? legacy
+            .cleanSharedDoc
+        legacy.cleanHyperlinksChanged = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanHyperlinksChanged) ?? legacy
             .cleanHyperlinksChanged
 
-        cleanAuthor = try container.decodeIfPresent(Bool.self, forKey: .cleanAuthor) ?? defaults.cleanAuthor
-        cleanLastModifiedBy = try container.decodeIfPresent(Bool.self, forKey: .cleanLastModifiedBy) ?? defaults
+        legacy.cleanAuthor = try container.decodeIfPresent(Bool.self, forKey: .cleanAuthor) ?? legacy.cleanAuthor
+        legacy.cleanLastModifiedBy = try container.decodeIfPresent(Bool.self, forKey: .cleanLastModifiedBy) ?? legacy
             .cleanLastModifiedBy
-        cleanTitle = try container.decodeIfPresent(Bool.self, forKey: .cleanTitle) ?? defaults.cleanTitle
-        cleanSubject = try container.decodeIfPresent(Bool.self, forKey: .cleanSubject) ?? defaults.cleanSubject
-        cleanKeywords = try container.decodeIfPresent(Bool.self, forKey: .cleanKeywords) ?? defaults.cleanKeywords
-        cleanComments = try container.decodeIfPresent(Bool.self, forKey: .cleanComments) ?? defaults.cleanComments
-        cleanCategory = try container.decodeIfPresent(Bool.self, forKey: .cleanCategory) ?? defaults.cleanCategory
-        cleanContentStatus = try container.decodeIfPresent(Bool.self, forKey: .cleanContentStatus) ?? defaults
+        legacy.cleanTitle = try container.decodeIfPresent(Bool.self, forKey: .cleanTitle) ?? legacy.cleanTitle
+        legacy.cleanSubject = try container.decodeIfPresent(Bool.self, forKey: .cleanSubject) ?? legacy.cleanSubject
+        legacy.cleanKeywords = try container.decodeIfPresent(Bool.self, forKey: .cleanKeywords) ?? legacy.cleanKeywords
+        legacy.cleanComments = try container.decodeIfPresent(Bool.self, forKey: .cleanComments) ?? legacy.cleanComments
+        legacy.cleanCategory = try container.decodeIfPresent(Bool.self, forKey: .cleanCategory) ?? legacy.cleanCategory
+        legacy.cleanContentStatus = try container.decodeIfPresent(Bool.self, forKey: .cleanContentStatus) ?? legacy
             .cleanContentStatus
-        cleanCreatedDate = try container.decodeIfPresent(Bool.self, forKey: .cleanCreatedDate) ?? defaults
+        legacy.cleanCreatedDate = try container.decodeIfPresent(Bool.self, forKey: .cleanCreatedDate) ?? legacy
             .cleanCreatedDate
-        cleanModifiedDate = try container.decodeIfPresent(Bool.self, forKey: .cleanModifiedDate) ?? defaults
+        legacy.cleanModifiedDate = try container.decodeIfPresent(Bool.self, forKey: .cleanModifiedDate) ?? legacy
             .cleanModifiedDate
-        cleanLastPrinted = try container.decodeIfPresent(Bool.self, forKey: .cleanLastPrinted) ?? defaults
+        legacy.cleanLastPrinted = try container.decodeIfPresent(Bool.self, forKey: .cleanLastPrinted) ?? legacy
             .cleanLastPrinted
-        cleanRevisionNumber = try container.decodeIfPresent(Bool.self, forKey: .cleanRevisionNumber) ?? defaults
+        legacy.cleanRevisionNumber = try container.decodeIfPresent(Bool.self, forKey: .cleanRevisionNumber) ?? legacy
             .cleanRevisionNumber
-        cleanIdentifier = try container.decodeIfPresent(Bool.self, forKey: .cleanIdentifier) ?? defaults.cleanIdentifier
-        cleanLanguage = try container.decodeIfPresent(Bool.self, forKey: .cleanLanguage) ?? defaults.cleanLanguage
-        cleanVersion = try container.decodeIfPresent(Bool.self, forKey: .cleanVersion) ?? defaults.cleanVersion
+        legacy.cleanIdentifier = try container.decodeIfPresent(Bool.self, forKey: .cleanIdentifier) ?? legacy
+            .cleanIdentifier
+        legacy.cleanLanguage = try container.decodeIfPresent(Bool.self, forKey: .cleanLanguage) ?? legacy.cleanLanguage
+        legacy.cleanVersion = try container.decodeIfPresent(Bool.self, forKey: .cleanVersion) ?? legacy.cleanVersion
 
-        cleanCustomProperties = try container.decodeIfPresent(Bool.self, forKey: .cleanCustomProperties) ?? defaults
+        legacy.cleanCustomProperties = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanCustomProperties) ?? legacy
             .cleanCustomProperties
 
         let legacyReviewComments = try container.decodeIfPresent(Bool.self, forKey: .cleanReviewComments)
-        cleanReviewCommentsVisible = try container.decodeIfPresent(Bool.self, forKey: .cleanReviewCommentsVisible)
+        legacy.cleanReviewCommentsVisible = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .cleanReviewCommentsVisible
+        )
             ?? legacyReviewComments
-            ?? defaults.cleanReviewCommentsVisible
-        cleanReviewCommentsHidden = try container.decodeIfPresent(Bool.self, forKey: .cleanReviewCommentsHidden)
+            ?? legacy.cleanReviewCommentsVisible
+        legacy.cleanReviewCommentsHidden = try container.decodeIfPresent(Bool.self, forKey: .cleanReviewCommentsHidden)
             ?? legacyReviewComments
-            ?? defaults.cleanReviewCommentsHidden
-        cleanTrackChanges = try container.decodeIfPresent(Bool.self, forKey: .cleanTrackChanges) ?? defaults
+            ?? legacy.cleanReviewCommentsHidden
+        legacy.cleanTrackChanges = try container.decodeIfPresent(Bool.self, forKey: .cleanTrackChanges) ?? legacy
             .cleanTrackChanges
-        cleanRSIDs = try container.decodeIfPresent(Bool.self, forKey: .cleanRSIDs) ?? defaults.cleanRSIDs
-        cleanDocumentGUID = try container.decodeIfPresent(Bool.self, forKey: .cleanDocumentGUID) ?? defaults
+        legacy.cleanRSIDs = try container.decodeIfPresent(Bool.self, forKey: .cleanRSIDs) ?? legacy.cleanRSIDs
+        legacy.cleanDocumentGUID = try container.decodeIfPresent(Bool.self, forKey: .cleanDocumentGUID) ?? legacy
             .cleanDocumentGUID
-        cleanSpellGrammarState = try container.decodeIfPresent(Bool.self, forKey: .cleanSpellGrammarState) ?? defaults
+        legacy.cleanSpellGrammarState = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanSpellGrammarState) ?? legacy
             .cleanSpellGrammarState
-        cleanDocumentVariables = try container.decodeIfPresent(Bool.self, forKey: .cleanDocumentVariables) ?? defaults
+        legacy.cleanDocumentVariables = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanDocumentVariables) ?? legacy
             .cleanDocumentVariables
-        cleanMailMerge = try container.decodeIfPresent(Bool.self, forKey: .cleanMailMerge) ?? defaults.cleanMailMerge
-        cleanDataBindings = try container.decodeIfPresent(Bool.self, forKey: .cleanDataBindings) ?? defaults
+        legacy.cleanMailMerge = try container.decodeIfPresent(Bool.self, forKey: .cleanMailMerge) ?? legacy
+            .cleanMailMerge
+        legacy.cleanDataBindings = try container.decodeIfPresent(Bool.self, forKey: .cleanDataBindings) ?? legacy
             .cleanDataBindings
-        cleanDocumentVersions = try container.decodeIfPresent(Bool.self, forKey: .cleanDocumentVersions) ?? defaults
+        legacy.cleanDocumentVersions = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanDocumentVersions) ?? legacy
             .cleanDocumentVersions
-        cleanInkAnnotations = try container.decodeIfPresent(Bool.self, forKey: .cleanInkAnnotations) ?? defaults
+        legacy.cleanInkAnnotations = try container.decodeIfPresent(Bool.self, forKey: .cleanInkAnnotations) ?? legacy
             .cleanInkAnnotations
-        cleanHiddenText = try container.decodeIfPresent(Bool.self, forKey: .cleanHiddenText) ?? defaults.cleanHiddenText
-        cleanInvisibleObjects = try container.decodeIfPresent(Bool.self, forKey: .cleanInvisibleObjects) ?? defaults
+        legacy.cleanHiddenText = try container.decodeIfPresent(Bool.self, forKey: .cleanHiddenText) ?? legacy
+            .cleanHiddenText
+        legacy.cleanInvisibleObjects = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanInvisibleObjects) ?? legacy
             .cleanInvisibleObjects
-        cleanHeadersFooters = try container.decodeIfPresent(Bool.self, forKey: .cleanHeadersFooters) ?? defaults
+        legacy.cleanHeadersFooters = try container.decodeIfPresent(Bool.self, forKey: .cleanHeadersFooters) ?? legacy
             .cleanHeadersFooters
-        cleanWatermarks = try container.decodeIfPresent(Bool.self, forKey: .cleanWatermarks) ?? defaults.cleanWatermarks
+        legacy.cleanWatermarks = try container.decodeIfPresent(Bool.self, forKey: .cleanWatermarks) ?? legacy
+            .cleanWatermarks
 
-        cleanThumbnail = try container.decodeIfPresent(Bool.self, forKey: .cleanThumbnail) ?? defaults.cleanThumbnail
-        cleanHyperlinkURLs = try container.decodeIfPresent(Bool.self, forKey: .cleanHyperlinkURLs) ?? defaults
+        legacy.cleanThumbnail = try container.decodeIfPresent(Bool.self, forKey: .cleanThumbnail) ?? legacy
+            .cleanThumbnail
+        legacy.cleanHyperlinkURLs = try container.decodeIfPresent(Bool.self, forKey: .cleanHyperlinkURLs) ?? legacy
             .cleanHyperlinkURLs
-        cleanAltText = try container.decodeIfPresent(Bool.self, forKey: .cleanAltText) ?? defaults.cleanAltText
-        cleanOLEObjects = try container.decodeIfPresent(Bool.self, forKey: .cleanOLEObjects) ?? defaults.cleanOLEObjects
-        cleanVBAMacros = try container.decodeIfPresent(Bool.self, forKey: .cleanVBAMacros) ?? defaults.cleanVBAMacros
-        cleanDigitalSignatures = try container.decodeIfPresent(Bool.self, forKey: .cleanDigitalSignatures) ?? defaults
+        legacy.cleanAltText = try container.decodeIfPresent(Bool.self, forKey: .cleanAltText) ?? legacy.cleanAltText
+        legacy.cleanOLEObjects = try container.decodeIfPresent(Bool.self, forKey: .cleanOLEObjects) ?? legacy
+            .cleanOLEObjects
+        legacy.cleanVBAMacros = try container.decodeIfPresent(Bool.self, forKey: .cleanVBAMacros) ?? legacy
+            .cleanVBAMacros
+        legacy.cleanDigitalSignatures = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanDigitalSignatures) ?? legacy
             .cleanDigitalSignatures
-        cleanPrinterSettings = try container.decodeIfPresent(Bool.self, forKey: .cleanPrinterSettings) ?? defaults
+        legacy.cleanPrinterSettings = try container.decodeIfPresent(Bool.self, forKey: .cleanPrinterSettings) ?? legacy
             .cleanPrinterSettings
-        cleanEmbeddedFonts = try container.decodeIfPresent(Bool.self, forKey: .cleanEmbeddedFonts) ?? defaults
+        legacy.cleanEmbeddedFonts = try container.decodeIfPresent(Bool.self, forKey: .cleanEmbeddedFonts) ?? legacy
             .cleanEmbeddedFonts
-        cleanGlossary = try container.decodeIfPresent(Bool.self, forKey: .cleanGlossary) ?? defaults.cleanGlossary
-        cleanFastSaveData = try container.decodeIfPresent(Bool.self, forKey: .cleanFastSaveData) ?? defaults
+        legacy.cleanGlossary = try container.decodeIfPresent(Bool.self, forKey: .cleanGlossary) ?? legacy.cleanGlossary
+        legacy.cleanFastSaveData = try container.decodeIfPresent(Bool.self, forKey: .cleanFastSaveData) ?? legacy
             .cleanFastSaveData
 
-        cleanExternalLinks = try container.decodeIfPresent(Bool.self, forKey: .cleanExternalLinks) ?? defaults
+        legacy.cleanExternalLinks = try container.decodeIfPresent(Bool.self, forKey: .cleanExternalLinks) ?? legacy
             .cleanExternalLinks
-        cleanUNCPaths = try container.decodeIfPresent(Bool.self, forKey: .cleanUNCPaths) ?? defaults.cleanUNCPaths
-        cleanUserPaths = try container.decodeIfPresent(Bool.self, forKey: .cleanUserPaths) ?? defaults.cleanUserPaths
-        cleanInternalURLs = try container.decodeIfPresent(Bool.self, forKey: .cleanInternalURLs) ?? defaults
+        legacy.cleanUNCPaths = try container.decodeIfPresent(Bool.self, forKey: .cleanUNCPaths) ?? legacy.cleanUNCPaths
+        legacy.cleanUserPaths = try container.decodeIfPresent(Bool.self, forKey: .cleanUserPaths) ?? legacy
+            .cleanUserPaths
+        legacy.cleanInternalURLs = try container.decodeIfPresent(Bool.self, forKey: .cleanInternalURLs) ?? legacy
             .cleanInternalURLs
-        cleanOLESources = try container.decodeIfPresent(Bool.self, forKey: .cleanOLESources) ?? defaults.cleanOLESources
-        cleanImageEXIF = try container.decodeIfPresent(Bool.self, forKey: .cleanImageEXIF) ?? defaults.cleanImageEXIF
-        cleanStyleNames = try container.decodeIfPresent(Bool.self, forKey: .cleanStyleNames) ?? defaults.cleanStyleNames
-        cleanChartLabels = try container.decodeIfPresent(Bool.self, forKey: .cleanChartLabels) ?? defaults
+        legacy.cleanOLESources = try container.decodeIfPresent(Bool.self, forKey: .cleanOLESources) ?? legacy
+            .cleanOLESources
+        legacy.cleanImageEXIF = try container.decodeIfPresent(Bool.self, forKey: .cleanImageEXIF) ?? legacy
+            .cleanImageEXIF
+        legacy.cleanStyleNames = try container.decodeIfPresent(Bool.self, forKey: .cleanStyleNames) ?? legacy
+            .cleanStyleNames
+        legacy.cleanChartLabels = try container.decodeIfPresent(Bool.self, forKey: .cleanChartLabels) ?? legacy
             .cleanChartLabels
-        cleanFormDefaults = try container.decodeIfPresent(Bool.self, forKey: .cleanFormDefaults) ?? defaults
+        legacy.cleanFormDefaults = try container.decodeIfPresent(Bool.self, forKey: .cleanFormDefaults) ?? legacy
             .cleanFormDefaults
-        cleanLanguageSettings = try container.decodeIfPresent(Bool.self, forKey: .cleanLanguageSettings) ?? defaults
+        legacy.cleanLanguageSettings = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanLanguageSettings) ?? legacy
             .cleanLanguageSettings
-        cleanActiveX = try container.decodeIfPresent(Bool.self, forKey: .cleanActiveX) ?? defaults.cleanActiveX
-        cleanCustomXMLParts = try container.decodeIfPresent(Bool.self, forKey: .cleanCustomXMLParts) ?? defaults
+        legacy.cleanActiveX = try container.decodeIfPresent(Bool.self, forKey: .cleanActiveX) ?? legacy.cleanActiveX
+        legacy.cleanCustomXMLParts = try container.decodeIfPresent(Bool.self, forKey: .cleanCustomXMLParts) ?? legacy
             .cleanCustomXMLParts
-        cleanNonstandardXML = try container.decodeIfPresent(Bool.self, forKey: .cleanNonstandardXML) ?? defaults
+        legacy.cleanNonstandardXML = try container.decodeIfPresent(Bool.self, forKey: .cleanNonstandardXML) ?? legacy
             .cleanNonstandardXML
-        cleanMicrosoftExtensionXML = try container
-            .decodeIfPresent(Bool.self, forKey: .cleanMicrosoftExtensionXML) ?? defaults.cleanMicrosoftExtensionXML
-        cleanUnknownRelationships = try container
-            .decodeIfPresent(Bool.self, forKey: .cleanUnknownRelationships) ?? defaults.cleanUnknownRelationships
-        cleanOrphanedParts = try container.decodeIfPresent(Bool.self, forKey: .cleanOrphanedParts) ?? defaults
+        legacy.cleanMicrosoftExtensionXML = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanMicrosoftExtensionXML) ?? legacy.cleanMicrosoftExtensionXML
+        legacy.cleanUnknownRelationships = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanUnknownRelationships) ?? legacy.cleanUnknownRelationships
+        legacy.cleanOrphanedParts = try container.decodeIfPresent(Bool.self, forKey: .cleanOrphanedParts) ?? legacy
             .cleanOrphanedParts
-        cleanAlternateContent = try container.decodeIfPresent(Bool.self, forKey: .cleanAlternateContent) ?? defaults
+        legacy.cleanAlternateContent = try container
+            .decodeIfPresent(Bool.self, forKey: .cleanAlternateContent) ?? legacy
             .cleanAlternateContent
+
+        // R2 -- the upgrade rule. A profile persisted before the P5/P6 settings
+        // existed carries only the 71 legacy keys. Defaulting the 22 new ones to
+        // the struct's own defaults would turn a saved "Maximum Privacy" profile
+        // into Custom the first time this build read it (Maximum and the defaults
+        // disagree on the created/modified dates), and a saved Balanced profile
+        // into Custom too (Balanced turns six of the new fields off). So the
+        // legacy half is matched against the presets *on the legacy fields alone*
+        // and the new fields are defaulted from whichever preset that was --
+        // Balanced for a genuinely custom profile, which is what `.default` is.
+        let inheritedPreset = MetadataCleaningSettings.legacyPreset(of: legacy)
+        let inherited = MetadataCleaningSettings.settings(for: inheritedPreset)
+        self = legacy
+
+        cleanPeopleIdentities = try container.decodeIfPresent(Bool.self, forKey: .cleanPeopleIdentities)
+            ?? inherited.cleanPeopleIdentities
+        anonymizeRevisionAuthors = try container.decodeIfPresent(Bool.self, forKey: .anonymizeRevisionAuthors)
+            ?? inherited.anonymizeRevisionAuthors
+        cleanEditorPermissions = try container.decodeIfPresent(Bool.self, forKey: .cleanEditorPermissions)
+            ?? inherited.cleanEditorPermissions
+        cleanParaIDs = try container.decodeIfPresent(Bool.self, forKey: .cleanParaIDs) ?? inherited.cleanParaIDs
+        cleanNumberingIDs = try container.decodeIfPresent(Bool.self, forKey: .cleanNumberingIDs)
+            ?? inherited.cleanNumberingIDs
+        cleanEditorState = try container.decodeIfPresent(Bool.self, forKey: .cleanEditorState)
+            ?? inherited.cleanEditorState
+        cleanStyleFingerprint = try container.decodeIfPresent(Bool.self, forKey: .cleanStyleFingerprint)
+            ?? inherited.cleanStyleFingerprint
+        cleanFontFingerprint = try container.decodeIfPresent(Bool.self, forKey: .cleanFontFingerprint)
+            ?? inherited.cleanFontFingerprint
+        cleanThemeIdentity = try container.decodeIfPresent(Bool.self, forKey: .cleanThemeIdentity)
+            ?? inherited.cleanThemeIdentity
+        cleanBookmarksAuto = try container.decodeIfPresent(Bool.self, forKey: .cleanBookmarksAuto)
+            ?? inherited.cleanBookmarksAuto
+        cleanIdentityFields = try container.decodeIfPresent(Bool.self, forKey: .cleanIdentityFields)
+            ?? inherited.cleanIdentityFields
+        cleanFieldCaches = try container.decodeIfPresent(Bool.self, forKey: .cleanFieldCaches)
+            ?? inherited.cleanFieldCaches
+        cleanHiddenPasteProvenance = try container.decodeIfPresent(Bool.self, forKey: .cleanHiddenPasteProvenance)
+            ?? inherited.cleanHiddenPasteProvenance
+        cleanOriginalFilenames = try container.decodeIfPresent(Bool.self, forKey: .cleanOriginalFilenames)
+            ?? inherited.cleanOriginalFilenames
+        cleanDublinCoreExtended = try container.decodeIfPresent(Bool.self, forKey: .cleanDublinCoreExtended)
+            ?? inherited.cleanDublinCoreExtended
+        cleanSensitivityLabels = try container.decodeIfPresent(Bool.self, forKey: .cleanSensitivityLabels)
+            ?? inherited.cleanSensitivityLabels
+        normalizeContainer = try container.decodeIfPresent(Bool.self, forKey: .normalizeContainer)
+            ?? inherited.normalizeContainer
+        scrubNestedPackages = try container.decodeIfPresent(Bool.self, forKey: .scrubNestedPackages)
+            ?? inherited.scrubNestedPackages
+        cleanChartCaches = try container.decodeIfPresent(Bool.self, forKey: .cleanChartCaches)
+            ?? inherited.cleanChartCaches
+        cleanWebExtensions = try container.decodeIfPresent(Bool.self, forKey: .cleanWebExtensions)
+            ?? inherited.cleanWebExtensions
+        cleanAltChunks = try container.decodeIfPresent(Bool.self, forKey: .cleanAltChunks) ?? inherited.cleanAltChunks
+        replaceUnparseableMedia = try container.decodeIfPresent(Bool.self, forKey: .replaceUnparseableMedia)
+            ?? inherited.replaceUnparseableMedia
     }
 
     func encode(to encoder: Encoder) throws {
@@ -577,6 +808,29 @@ struct MetadataCleaningSettings: Codable, Equatable {
         try container.encode(cleanUnknownRelationships, forKey: .cleanUnknownRelationships)
         try container.encode(cleanOrphanedParts, forKey: .cleanOrphanedParts)
         try container.encode(cleanAlternateContent, forKey: .cleanAlternateContent)
+
+        try container.encode(cleanPeopleIdentities, forKey: .cleanPeopleIdentities)
+        try container.encode(anonymizeRevisionAuthors, forKey: .anonymizeRevisionAuthors)
+        try container.encode(cleanEditorPermissions, forKey: .cleanEditorPermissions)
+        try container.encode(cleanParaIDs, forKey: .cleanParaIDs)
+        try container.encode(cleanNumberingIDs, forKey: .cleanNumberingIDs)
+        try container.encode(cleanEditorState, forKey: .cleanEditorState)
+        try container.encode(cleanStyleFingerprint, forKey: .cleanStyleFingerprint)
+        try container.encode(cleanFontFingerprint, forKey: .cleanFontFingerprint)
+        try container.encode(cleanThemeIdentity, forKey: .cleanThemeIdentity)
+        try container.encode(cleanBookmarksAuto, forKey: .cleanBookmarksAuto)
+        try container.encode(cleanIdentityFields, forKey: .cleanIdentityFields)
+        try container.encode(cleanFieldCaches, forKey: .cleanFieldCaches)
+        try container.encode(cleanHiddenPasteProvenance, forKey: .cleanHiddenPasteProvenance)
+        try container.encode(cleanOriginalFilenames, forKey: .cleanOriginalFilenames)
+        try container.encode(cleanDublinCoreExtended, forKey: .cleanDublinCoreExtended)
+        try container.encode(cleanSensitivityLabels, forKey: .cleanSensitivityLabels)
+        try container.encode(normalizeContainer, forKey: .normalizeContainer)
+        try container.encode(scrubNestedPackages, forKey: .scrubNestedPackages)
+        try container.encode(cleanChartCaches, forKey: .cleanChartCaches)
+        try container.encode(cleanWebExtensions, forKey: .cleanWebExtensions)
+        try container.encode(cleanAltChunks, forKey: .cleanAltChunks)
+        try container.encode(replaceUnparseableMedia, forKey: .replaceUnparseableMedia)
     }
 
     // MARK: - Persistence
@@ -824,6 +1078,77 @@ struct MetadataCleaningSettings: Codable, Equatable {
         }
         if !cleanDocumentVariables {
             args.append("--no-clean-doc-vars")
+        }
+
+        // Fingerprints & Identifiers and Container & Nested Content (P2-P6). The
+        // settings JSON already carries all 93 fields; these flags keep the CLI
+        // channel a complete second expression of the same choice rather than a
+        // 71-field subset of it.
+        if !cleanPeopleIdentities {
+            args.append("--no-clean-people-identities")
+        }
+        if !anonymizeRevisionAuthors {
+            args.append("--no-anonymize-revision-authors")
+        }
+        if !cleanEditorPermissions {
+            args.append("--no-clean-editor-permissions")
+        }
+        if !cleanParaIDs {
+            args.append("--no-clean-para-ids")
+        }
+        if !cleanNumberingIDs {
+            args.append("--no-clean-numbering-ids")
+        }
+        if !cleanEditorState {
+            args.append("--no-clean-editor-state")
+        }
+        if !cleanStyleFingerprint {
+            args.append("--no-clean-style-fingerprint")
+        }
+        if !cleanFontFingerprint {
+            args.append("--no-clean-font-fingerprint")
+        }
+        if !cleanThemeIdentity {
+            args.append("--no-clean-theme-identity")
+        }
+        if !cleanBookmarksAuto {
+            args.append("--no-clean-bookmarks-auto")
+        }
+        if !cleanIdentityFields {
+            args.append("--no-clean-identity-fields")
+        }
+        if !cleanFieldCaches {
+            args.append("--no-clean-field-caches")
+        }
+        if !cleanHiddenPasteProvenance {
+            args.append("--no-clean-hidden-paste-provenance")
+        }
+        if !cleanOriginalFilenames {
+            args.append("--no-clean-original-filenames")
+        }
+        if !cleanDublinCoreExtended {
+            args.append("--no-clean-dublin-core-extended")
+        }
+        if !cleanSensitivityLabels {
+            args.append("--no-clean-sensitivity-labels")
+        }
+        if !normalizeContainer {
+            args.append("--no-normalize-container")
+        }
+        if !scrubNestedPackages {
+            args.append("--no-scrub-nested-packages")
+        }
+        if !cleanChartCaches {
+            args.append("--no-clean-chart-caches")
+        }
+        if !cleanWebExtensions {
+            args.append("--no-clean-web-extensions")
+        }
+        if !cleanAltChunks {
+            args.append("--no-clean-alt-chunks")
+        }
+        if !replaceUnparseableMedia {
+            args.append("--no-replace-unparseable-media")
         }
 
         return args
