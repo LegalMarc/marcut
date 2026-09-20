@@ -427,3 +427,27 @@ def build_tiff_overlapping(*, mode: str = "pixels") -> bytes:
         )
 
     raise ValueError(f"unknown overlap mode {mode!r}")
+
+
+def build_unscrubbable_icc_profile() -> bytes:
+    """A profile that sniffs as ICC but whose tag table will not parse.
+
+    Real files carry these: a truncated or vendor-mangled profile still
+    passes the ``acsp`` magic. ``icc.scrub`` refuses it, and the format that
+    embeds it keeps it rather than change how the image renders.
+    """
+    profile = bytearray(build_icc_profile())
+    profile[128:132] = (10_000).to_bytes(4, "big")  # tag count past MAX_ENTRIES
+    return bytes(profile)
+
+
+def build_png_with_unscrubbable_icc() -> bytes:
+    """A valid PNG whose ``iCCP`` profile ``icc.scrub`` will not touch."""
+    out = bytearray(PNG_MAGIC)
+    out.extend(png_chunk(b"IHDR", struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)))
+    profile = zlib.compress(build_unscrubbable_icc_profile(), 9)
+    out.extend(png_chunk(b"iCCP", b"Marcut Fixture\x00\x00" + profile))
+    out.extend(png_chunk(b"tEXt", PNG_TEXT))
+    out.extend(png_chunk(b"IDAT", png_idat_payload(4, 4)))
+    out.extend(png_chunk(b"IEND", b""))
+    return bytes(out)

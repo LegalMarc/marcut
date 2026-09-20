@@ -432,14 +432,20 @@ def _rewrite_directory(
     return labels
 
 
-def _scrub_icc_tags(buffer: bytearray, data: bytes, directory: _Directory) -> List[str]:
+def _scrub_icc_tags(
+    buffer: bytearray, data: bytes, directory: _Directory, partial: List[str]
+) -> List[str]:
+    """Scrub each embedded ICC profile in place; note the ones that refuse."""
     removed: List[str] = []
     for entry in directory.entries:
         if entry.tag != ICC_PROFILE_TAG or entry.is_inline:
             continue
         start, length = entry.raw_value, entry.value_bytes
         result = icc.scrub(bytes(data[start:start + length]))
-        if result.unsupported or not result.changed:
+        if result.unsupported:
+            partial.append(f"TIFF ICC profile not scrubbed ({result.unsupported})")
+            continue
+        if not result.changed:
             continue
         buffer[start:start + length] = result.data
         removed.extend(result.removed)
@@ -477,11 +483,12 @@ def strip(data: bytes) -> StripResult:
 
     buffer = bytearray(data)
     removed: List[str] = []
+    partial: List[str] = []
     try:
         for directory, _is_sub in directories:
             if directory.offset in orphaned:
                 continue
-            removed.extend(_scrub_icc_tags(buffer, data, directory))
+            removed.extend(_scrub_icc_tags(buffer, data, directory, partial))
             removed.extend(_rewrite_directory(buffer, data, directory, little))
         for directory, _is_sub in directories:
             for entry in directory.entries:
@@ -497,7 +504,9 @@ def strip(data: bytes) -> StripResult:
         _verify_pixels(data, bytes(buffer))
     except (BinaryParseError, IndexError, ValueError, OverflowError) as exc:
         return StripResult.untouched(data, f"tiff: post-strip verification failed: {exc}")
-    return StripResult(data=bytes(buffer), changed=bool(removed), removed=removed)
+    return StripResult(
+        data=bytes(buffer), changed=bool(removed), removed=removed, partial=partial
+    )
 
 
 FORMAT = Format.TIFF

@@ -268,26 +268,32 @@ def _trimmed_jfif(payload: bytes) -> bytes:
     return bytes(kept)
 
 
-def _scrubbed_icc_chunks(segments: List[_Segment]) -> Optional[List[bytes]]:
-    """Per-chunk payloads for the ICC profile, scrubbed. ``None`` if untouched.
+def _scrubbed_icc_chunks(
+    segments: List[_Segment],
+) -> Tuple[Optional[List[bytes]], Optional[str]]:
+    """``(per-chunk scrubbed payloads, reason it was left alone)``.
 
     The profile may be split across several ``APP2`` segments. They are
     concatenated, scrubbed as one profile (ICC scrubbing never changes the
-    length), and re-split at exactly the original boundaries.
+    length), and re-split at exactly the original boundaries. A profile the
+    scrubber refuses is kept verbatim -- dropping it changes how the image
+    renders -- and the reason is handed back so the caller can say so.
     """
     chunks = _icc_segments(segments)
     if not chunks:
-        return None
+        return None, None
     result = icc.scrub(b"".join(c.payload[_ICC_HEADER_LEN:] for c in chunks))
-    if result.unsupported or not result.changed:
-        return None
+    if result.unsupported:
+        return None, result.unsupported
+    if not result.changed:
+        return None, None
     payloads: List[bytes] = []
     cursor = 0
     for chunk in chunks:
         size = len(chunk.payload) - _ICC_HEADER_LEN
         payloads.append(chunk.payload[:_ICC_HEADER_LEN] + result.data[cursor:cursor + size])
         cursor += size
-    return payloads
+    return payloads, None
 
 
 def _emit(out: bytearray, segment: _Segment, payload: bytes) -> None:
@@ -306,10 +312,14 @@ def strip(data: bytes) -> StripResult:
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"jpeg: {exc}")
 
-    icc_payloads = _scrubbed_icc_chunks(segments)
+    icc_payloads, icc_unsupported = _scrubbed_icc_chunks(segments)
     icc_index = 0
     out = bytearray(MAGIC)
     removed: List[str] = []
+    partial: List[str] = (
+        [f"JPEG APP2 ICC profile not scrubbed ({icc_unsupported})"]
+        if icc_unsupported else []
+    )
     for segment in segments:
         payload = segment.payload
         if _is_dropped(segment):
@@ -330,7 +340,9 @@ def strip(data: bytes) -> StripResult:
     if end_of_image < len(data):
         removed.append(f"JPEG trailing bytes after EOI ({len(data) - end_of_image} bytes)")
 
-    return StripResult(data=bytes(out), changed=bytes(out) != data, removed=removed)
+    return StripResult(
+        data=bytes(out), changed=bytes(out) != data, removed=removed, partial=partial
+    )
 
 
 FORMAT = Format.JPEG

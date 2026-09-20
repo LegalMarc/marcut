@@ -198,6 +198,7 @@ def strip(data: bytes) -> StripResult:
 
     out = bytearray(MAGIC)
     removed: List[str] = []
+    partial: List[str] = []
     for _offset, chunk_type, payload in chunks:
         name = chunk_type.decode("ascii", "replace")
         if chunk_type in KEPT_CHUNKS:
@@ -213,6 +214,8 @@ def strip(data: bytes) -> StripResult:
                 return StripResult.untouched(data, f"png: iCCP: {exc}")
             scrubbed = icc.scrub(profile)
             if scrubbed.unsupported:
+                # Keep the profile: dropping it changes how the image renders.
+                partial.append(f"PNG iCCP profile not scrubbed ({scrubbed.unsupported})")
                 out.extend(_chunk_bytes(chunk_type, payload))
                 continue
             out.extend(_chunk_bytes(chunk_type, prefix + zlib.compress(scrubbed.data, 9)))
@@ -226,7 +229,7 @@ def strip(data: bytes) -> StripResult:
         removed.append(f"PNG trailing bytes after IEND ({len(data) - trailer_offset} bytes)")
 
     changed = bytes(out) != data
-    return StripResult(data=bytes(out), changed=changed, removed=removed)
+    return StripResult(data=bytes(out), changed=changed, removed=removed, partial=partial)
 
 
 FORMAT = Format.PNG

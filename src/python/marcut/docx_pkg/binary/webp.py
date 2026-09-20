@@ -110,6 +110,7 @@ def strip(data: bytes) -> StripResult:
 
     dropped_flags = 0
     removed: List[str] = []
+    partial: List[str] = []
     body = bytearray()
     vp8x_index = -1
     for _offset, chunk_id, payload in chunks:
@@ -119,7 +120,9 @@ def strip(data: bytes) -> StripResult:
             continue
         if chunk_id == _ICCP:
             scrubbed = icc.scrub(payload)
-            if not scrubbed.unsupported and scrubbed.changed:
+            if scrubbed.unsupported:
+                partial.append(f"WebP ICCP profile not scrubbed ({scrubbed.unsupported})")
+            elif scrubbed.changed:
                 payload = scrubbed.data
                 removed.extend(scrubbed.removed)
         if chunk_id == _VP8X:
@@ -131,7 +134,7 @@ def strip(data: bytes) -> StripResult:
         body[flag_offset] &= ~dropped_flags & 0xFF
 
     out = _RIFF + (len(_WEBP) + len(body)).to_bytes(4, "little") + _WEBP + bytes(body)
-    return StripResult(data=out, changed=out != data, removed=removed)
+    return StripResult(data=out, changed=out != data, removed=removed, partial=partial)
 
 
 FORMAT = Format.WEBP

@@ -380,6 +380,20 @@ class MediaProbe:
                 detail=result.unsupported, locator_value=f"{name}#metadata",
             )
             return False
+        if result.partial:
+            ctx.warnings.append({
+                "code": "MEDIA_ICC_UNSUPPORTED",
+                "message": (
+                    "An embedded colour profile could not be scrubbed, so its "
+                    "device identity was left in place."
+                ),
+                "details": f"{name}: " + "; ".join(result.partial[:4]),
+            })
+            ctx.record(
+                self.spec.id, Action.UNSUPPORTED, part=name,
+                detail="; ".join(result.partial[:4]),
+                locator_value=f"{name}#icc",
+            )
         if not result.changed:
             return False
         editor.data = result.data

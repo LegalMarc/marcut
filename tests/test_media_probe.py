@@ -359,6 +359,35 @@ class TestAlternateContentQuarantine:
             assert parent is not None and parent.tag == _qn(W_NS, "r")
 
 
+class TestPartialScrub:
+    """A profile the scrubber refuses leaves identity behind: say so."""
+
+    def _apply(self, name: str, data: bytes):
+        settings = _scrub_settings()
+        warnings: list = []
+        ctx = ScrubContext(settings=settings, warnings=warnings)
+        editor = PartEditor(name, data)
+        changed = MediaProbe().apply(editor, settings, RemovalPlan(), ctx)
+        return changed, editor, warnings, ctx
+
+    def test_an_unscrubbable_profile_warns_and_records(self):
+        data = bfx.build_png_with_unscrubbable_icc()
+        changed, editor, warnings, ctx = self._apply("word/media/icc.png", data)
+
+        assert changed is True, "the rest of the PNG was still scrubbed"
+        assert b"tEXt" not in editor.data
+        assert [w["code"] for w in warnings] == ["MEDIA_ICC_UNSUPPORTED"]
+        unsupported = [a for a in ctx.actions if a.action.value == "unsupported"]
+        assert [a.locator_value for a in unsupported] == ["word/media/icc.png#icc"]
+
+    def test_a_clean_image_warns_about_nothing(self):
+        _changed, _editor, warnings, ctx = self._apply(
+            "word/media/plain.png", bfx.build_png()
+        )
+        assert warnings == []
+        assert [a for a in ctx.actions if a.action.value == "unsupported"] == []
+
+
 class TestOversizedMedia:
     """A part over the budget is skipped -- but never silently (ADR 0003)."""
 

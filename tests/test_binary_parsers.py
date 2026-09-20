@@ -163,6 +163,40 @@ class TestPng:
         assert png.inspect(png.strip(fx.build_png()).data) == []
 
 
+class TestPartialStrip:
+    """A nested profile we cannot scrub is kept -- and said out loud."""
+
+    def test_png_reports_an_unscrubbable_iccp_as_partial(self):
+        original = fx.build_png_with_unscrubbable_icc()
+        result = png.strip(original)
+
+        assert result.unsupported is None, "the PNG itself parses fine"
+        assert result.changed, "the tEXt chunk still came out"
+        assert b"tEXt" not in result.data
+        assert b"iCCP" in result.data, "the profile is kept, not dropped"
+        assert len(result.partial) == 1
+        assert "iCCP profile not scrubbed" in result.partial[0]
+
+    def test_a_scrubbable_iccp_reports_nothing_partial(self):
+        assert png.strip(fx.build_png()).partial == []
+
+    def test_webp_reports_an_unscrubbable_iccp_as_partial(self):
+        body = bytearray()
+        body += fx._riff_chunk(b"VP8X", bytes([0x20]) + b"\x00" * 3 + b"\x03\x00\x00\x03\x00\x00")
+        body += fx._riff_chunk(b"ICCP", fx.build_unscrubbable_icc_profile())
+        body += fx._riff_chunk(b"VP8 ", b"\x00" * 16)
+        original = b"RIFF" + (4 + len(body)).to_bytes(4, "little") + b"WEBP" + bytes(body)
+        result = webp.strip(original)
+
+        assert result.unsupported is None
+        assert len(result.partial) == 1
+        assert "ICCP profile not scrubbed" in result.partial[0]
+
+    def test_the_facade_carries_partial_through(self):
+        result = binary.strip_media(fx.build_png_with_unscrubbable_icc())
+        assert result.partial and result.unsupported is None
+
+
 class TestChunkCaps:
     """Pixel chunks are not metadata, and must not be counted as such."""
 

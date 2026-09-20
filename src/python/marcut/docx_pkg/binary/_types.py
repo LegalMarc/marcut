@@ -77,12 +77,20 @@ class StripResult:
     ``unsupported`` set means nothing was written: ``data`` is the input
     bytes unchanged and ``changed`` is ``False``. That is the only failure
     mode -- a parser never returns partially rewritten bytes.
+
+    ``partial`` is the other half of honesty: the strip *succeeded*, but
+    something nested inside it did not come out. A colour profile embedded
+    in a PNG, WebP, TIFF or JPEG that :mod:`.icc` refuses is kept verbatim
+    rather than dropped, because dropping it changes how the image renders
+    -- so the caller has to be told it is still there.
     """
 
     data: bytes
     changed: bool = False
     removed: List[str] = field(default_factory=list)
     unsupported: Optional[str] = None
+    #: Metadata this strip could not remove, though the rewrite succeeded.
+    partial: List[str] = field(default_factory=list)
 
     @classmethod
     def untouched(cls, data: bytes, reason: Optional[str] = None) -> "StripResult":
