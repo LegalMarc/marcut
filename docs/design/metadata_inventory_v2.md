@@ -1,7 +1,8 @@
 # Metadata inventory v2
 
 Status: **Phases P1, S1, P2, P3, P4 and P5 implemented; the P4 review
-(F1-F14, Q2) and the P5 fix pass (A-G, Q1) are closed**. The P5 fix pass
+(F1-F14, Q2), the P5 fix pass (A-G, Q1) and the P5 review closure
+(F1-F15) are closed**. The P5 fix pass
 found one bug that predates this whole branch and shipped:
 `zip_postprocess`'s namespace allow-list listed ten namespaces and
 everything else was removed, so `clean_nonstandard_xml` (the dataclass
@@ -896,6 +897,92 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   when a fixture later grows one of those surfaces. It now does:
   `test_no_fixture_carries_a_p5_deepened_surface` fails with the surface,
   the part and the setting to pin.
+
+## P5 review closure (F1-F15)
+
+A second review of the P5 story-part work. Every item is fixed with its
+own behavior test and its own commit; the numbering is the review's.
+
+- **F1 (namespace allow-list)** was already fixed when the pass began. Its
+  gate grew assertions for the SmartArt anchor (`dgm:relIds`) surviving
+  both `balanced` and `maximum`, and for the `dgm:`/`m:`/`ds:`/`w10:`
+  classifications.
+- **F2 `w16cid:paraId` in `commentsIds.xml` was never renumbered.**
+  `ParagraphIdsProbe` covered `document.xml` and `commentsExtended.xml`
+  only, while `probes/revisions.py` already renumbered that part's
+  `durableId` -- so the part was half-rewritten and the paragraph
+  correlation id survived. The part predicate and the attribute tuple are
+  now one definition each, keyed into the shared `w14:paraId` map.
+- **F3 `_unwrap` promoted the wrapper's property child.** Unwrapping
+  `w:smartTag`/`w:customXml` moved `w:smartTagPr`/`w:customXmlPr` into the
+  paragraph, which `w:p`'s content model does not allow. The property
+  child is dropped with its wrapper.
+- **F4 an identity field's cache was judged by its value alone.** `FILENAME`
+  without `\p`, `TEMPLATE`, and `DOCPROPERTY Author`/`LastAuthor`/
+  `Manager`/`Company`/`LastSavedBy`/`HyperlinkBase` wrote their cache back
+  as plain text: the field code went and the secret stayed. Those keywords
+  are now sensitive by keyword; `Title`, `Subject`, `Status` and the counts
+  are content and still survive as text.
+- **F5 the External image relationship outlived the blip link.** Dropping
+  `a:blip @r:link` left the address in `document.xml.rels`.
+  `OriginalFilenamesProbe` gained a plan phase that resolves those
+  relationships from the `.rels` parts (a `.rels` entry can be written
+  before the story part that references it is streamed, so this cannot be
+  discovered in `apply`), a new `RemovalPlan.removed_relationship_ids`
+  carries them, and `_scrub_rels` deletes them. Any other `r:` attribute
+  naming a dropped id goes too, so nothing dangles.
+- **F6 a `HYPERLINK`'s bookmark comes from `\l`, not from its first
+  token.** Reading the first non-switch token took the tooltip or the URL,
+  so the `\l` anchor was never seen and a referenced `_Toc` was deleted as
+  unreferenced. A switch is consumed with its argument and the scan
+  continues.
+- **F7 a field inside a tracked deletion had no keyword.** Word writes its
+  instruction as `w:delInstrText`, which the parser did not read, so no
+  probe matched it and the cached identity shipped under every preset that
+  retains track changes. A replacement run inserted into a `w:del` now
+  carries `w:delText`.
+- **F8 altChunk parts were found by filename.** `"afchunk" in name` is a
+  guess about what Word called the file; a chunk named anything else
+  produced no finding, no excerpt and no `ALTCHUNK_NOT_SCANNED` warning.
+  The part is resolved through its `aFChunk` relationship, as `plan()`
+  already did.
+- **F9 `kitchen_sink_v2_balanced`** joins the v2 goldens. It is the only
+  preset that reaches the paragraph-id *renumber* branch, the retained
+  field cache and the retained altChunk.
+- **F10 `\p` is not `\* MERGEFORMAT`.** `FieldInstance.arguments` skipped
+  two tokens for every switch, so a flag swallowed the token after it --
+  the path in `INCLUDEPICTURE \p "C:\..."` vanished from the reported
+  locations. `fields.SWITCHES_WITH_ARGUMENT` names the switches whose next
+  token is theirs.
+- **F11 a too-deep field's `end` closed an outer field.** Past
+  `MAX_FIELD_DEPTH` the `begin` was dropped but the `end` still popped the
+  stack, truncating every enclosing field's extent (112 of 120 runs on a
+  40-deep input). A suppressed-depth counter swallows those ends.
+- **F12 `strip_hyperlink_target` dropped an unknown switch's argument.**
+  The switch was re-emitted alone and its argument fell through to the
+  address branch, so `\@ "d MMMM yyyy"` came back as a bare `\@`.
+- **F13 a reference from a part the scrub deletes is not a reference.**
+  `_bookmark_scan` counted references from headers `clean_headers_footers`
+  was about to remove, keeping the bookmark and emitting a warning naming
+  a part that is not in the output. The plan phase's per-part removal
+  rules are now one predicate, `zip_postprocess.part_is_removed_by_settings`,
+  shared by `_plan_removals` and the bookmark scan.
+- **F14 anchor-only hyperlinks are kept, as this document always said they
+  were.** `hardening._unlink_hyperlinks` unwrapped every `w:hyperlink`;
+  one with no `r:id` carries no address at all and points at a bookmark in
+  the same file, so `clean_hyperlink_urls` was breaking every
+  table-of-contents entry and cross-reference. The claim in the probe
+  docstring, here, and in the glossary is now true. The v1 goldens do not
+  move (that fixture has no anchor-only hyperlink); the two v2 goldens do,
+  by exactly the retained hyperlink, its bookmark, and the
+  `BOOKMARK_REFERENCED_TOC_RETAINED` warning that follows.
+- **F15 one parse per part per stream pass.** `PartEditor.parse()`
+  reparsed the current bytes on every call, so ten story probes meant ten
+  full parses of `word/document.xml` per document (measured). The tree is
+  cached on the editor; a probe that mutates it publishes through the new
+  `editor.write(root)`, which keeps the cache valid, while a raw
+  `editor.data` assignment still drops it. Goldens and the differential
+  gate are unchanged.
 
 ## Deferred from the P2 review (do not implement without re-scoping)
 
