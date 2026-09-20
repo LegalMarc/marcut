@@ -4,10 +4,13 @@ import SwiftUI
 /// post-scrub scan still found, and the package-integrity issues the validator
 /// recorded.
 ///
-/// Both are populated: the residual scan runs after every scrub (it takes the identity
-/// tokens the *input* revealed and greps the *output* for them, XML and binary alike)
-/// and the integrity list is the package validator's result. An empty residual table on
-/// a scrub report is therefore a real answer -- nothing survived -- not a missing feature.
+/// The residual scan runs after every scrub (it takes the identity tokens the *input*
+/// revealed and greps the *output* for them, XML and binary alike) and the integrity
+/// list is the package validator's result. An empty residual table on a *performed*
+/// scan is therefore a real answer -- nothing survived -- not a missing feature; on an
+/// inspection report, or after a failed scan, it is not an answer at all, which is why
+/// the empty state comes from `viewModel.residualEmptyState` rather than being a fixed
+/// sentence (F1, S7 review).
 struct ResidualsIntegritySectionView: View {
     @ObservedObject var viewModel: MetadataExplorerViewModel
     let residuals: [InventoryResidual]
@@ -29,13 +32,8 @@ struct ResidualsIntegritySectionView: View {
         VStack(alignment: .leading, spacing: 0) {
             sectionHeader("Residual tokens", count: residuals.count)
             if residuals.isEmpty {
-                ExplorerEmptyState(
-                    systemImage: "text.magnifyingglass",
-                    title: "No residual tokens",
-                    message: "The post-scrub residual scan searched the output for every identity "
-                        + "token the input revealed, in the XML and in the raw bytes, and found none."
-                )
-                .frame(minHeight: 140)
+                ExplorerEmptyState(viewModel.residualEmptyState)
+                    .frame(minHeight: 140)
             } else {
                 Table(viewModel.sortedResiduals(order: sortOrder), selection: $viewModel.selectedResidualIDs,
                       sortOrder: $sortOrder)

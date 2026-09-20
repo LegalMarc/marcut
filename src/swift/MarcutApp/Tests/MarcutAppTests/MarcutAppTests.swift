@@ -4296,6 +4296,83 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertGreaterThan(viewModel.recomputeCount, generationRecomputes, "the generation key actually changed")
     }
 
+    /// F1 (S7 review): the empty residual table used to claim, unconditionally, that
+    /// the post-scrub scan had run and found nothing. On an inspection report the scan
+    /// never runs at all, and a failed scan is not a clean result either, so the empty
+    /// state must say which of the three it is.
+    func testResidualEmptyStateDistinguishesScanPerformedNotPerformedAndFailed() throws {
+        let performed = try makeInventoryJSON(mode: "scrub", residualScan: ["performed": true, "residuals": 0])
+        let notPerformed = try makeInventoryJSON(
+            residualScan: ["performed": false, "reason": "no output package"]
+        )
+        let failed = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": false, "reason": "scan failed"],
+            warnings: [["code": "RESIDUAL_SCAN_FAILED", "message": "boom"]]
+        )
+
+        XCTAssertEqual(performed.residualScanPerformed, true)
+        XCTAssertNil(performed.residualScanReason)
+        XCTAssertEqual(notPerformed.residualScanPerformed, false)
+        XCTAssertEqual(notPerformed.residualScanReason, "no output package")
+        XCTAssertEqual(failed.residualScanReason, "scan failed")
+
+        let viewModel = makeExplorerViewModel()
+
+        viewModel.apply(performed)
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("found none"))
+        XCTAssertFalse(viewModel.residualEmptyState.message.contains("Warnings"))
+
+        viewModel.apply(notPerformed)
+        XCTAssertEqual(viewModel.residualEmptyState.title, "No residual scan")
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("inspection report"))
+        XCTAssertFalse(
+            viewModel.residualEmptyState.message.contains("found none"),
+            "an inspection report must not claim a scan that never ran"
+        )
+
+        viewModel.apply(failed)
+        XCTAssertEqual(viewModel.residualEmptyState.title, "The residual scan did not complete")
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("Warnings"))
+    }
+
+    /// F1 (S7 review): a scan that ran but skipped a part, or ran out of byte budget,
+    /// found none *of what it looked at* -- the empty state has to qualify itself and
+    /// point at the warning that says what was skipped.
+    func testResidualEmptyStateQualifiesATruncatedScan() throws {
+        let skippedPart = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": ["word/media/huge.tiff"]],
+            warnings: [["code": "RESIDUAL_SCAN_PART_SKIPPED", "message": "too large"]]
+        )
+        XCTAssertTrue(skippedPart.residualScanTruncated)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(skippedPart)
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("did not reach every part"))
+        XCTAssertTrue(viewModel.residualEmptyState.message.contains("Warnings"))
+
+        let exhausted = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "budget_exhausted": true],
+            warnings: [["code": "RESIDUAL_SCAN_BUDGET_EXHAUSTED", "message": "budget"]]
+        )
+        XCTAssertTrue(exhausted.residualScanTruncated)
+
+        // The stats alone are enough, for a writer that emitted them without a warning.
+        let statsOnly = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": ["word/media/huge.tiff"]]
+        )
+        XCTAssertTrue(statsOnly.residualScanTruncated)
+
+        let clean = try makeInventoryJSON(
+            mode: "scrub",
+            residualScan: ["performed": true, "parts_skipped": [], "budget_exhausted": false]
+        )
+        XCTAssertFalse(clean.residualScanTruncated)
+    }
+
     /// N6: residual rows are memoized on the same (derivedKey, sortOrder) cache the
     /// observations use, instead of `ResidualsIntegritySectionView` sorting inline in
     /// its `body` on every render.
@@ -5748,7 +5825,9 @@ final class MarcutAppTests: XCTestCase {
         softwareFingerprint: [String: Any] = [:],
         package: [String: Any]? = nil,
         diff: [String: Any]? = nil,
-        sessions: [String: Any]? = nil
+        sessions: [String: Any]? = nil,
+        residualScan: [String: Any]? = nil,
+        warnings: [[String: Any]] = []
     ) throws -> MetadataInventory {
         var body: [String: Any] = [
             "inventory_version": 2,
@@ -5770,6 +5849,12 @@ final class MarcutAppTests: XCTestCase {
         }
         if let sessions {
             body["sessions"] = sessions
+        }
+        if let residualScan {
+            body["residual_scan"] = residualScan
+        }
+        if !warnings.isEmpty {
+            body["warnings"] = warnings
         }
 
         let data = try JSONSerialization.data(withJSONObject: body)

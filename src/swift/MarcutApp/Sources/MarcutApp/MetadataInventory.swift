@@ -1205,6 +1205,43 @@ struct MetadataInventory: Decodable {
         }
     }
 
+    /// `residual_scan.performed`. `nil` when the report carries no `residual_scan`
+    /// object at all (a pre-P7 inventory), which is a different statement from
+    /// `false` ("the scan did not run, and here is why").
+    ///
+    /// Python writes `{"performed": false, "reason": "no output package"}` for
+    /// every inspect-mode report -- there is no scrubbed output to scan -- and
+    /// `{"performed": false, "reason": "scan failed"}` when the scan itself threw.
+    /// An empty residual table therefore only means "nothing survived the scrub"
+    /// when this is `true` (F1, S7 review).
+    var residualScanPerformed: Bool? {
+        residualScan["performed"]?.boolValue
+    }
+
+    /// `residual_scan.reason` -- only written alongside `performed: false`.
+    var residualScanReason: String? {
+        residualScan["reason"]?.stringValue
+    }
+
+    /// True when a scan that did run did not cover the whole package: a part was
+    /// too large (`RESIDUAL_SCAN_PART_SKIPPED`) or the total byte budget ran out
+    /// (`RESIDUAL_SCAN_BUDGET_EXHAUSTED`). The warning codes are authoritative
+    /// here; `residual_scan`'s own `parts_skipped`/`budget_exhausted` stats are
+    /// read as a fallback for a writer that emitted the stats without the warning.
+    var residualScanTruncated: Bool {
+        let codes: Set<String> = ["RESIDUAL_SCAN_PART_SKIPPED", "RESIDUAL_SCAN_BUDGET_EXHAUSTED"]
+        if warnings.contains(where: { codes.contains($0["code"]?.stringValue ?? "") }) {
+            return true
+        }
+        if residualScan["budget_exhausted"]?.boolValue == true {
+            return true
+        }
+        if case let .array(skipped)? = residualScan["parts_skipped"] {
+            return !skipped.isEmpty
+        }
+        return false
+    }
+
     /// The most severe severity actually observed, or `nil` for an empty inventory.
     var topSeverity: InventorySeverity? {
         InventorySeverity.displayOrder.first { severity in

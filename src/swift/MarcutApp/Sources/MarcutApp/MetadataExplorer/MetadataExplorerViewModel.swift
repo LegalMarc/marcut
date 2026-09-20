@@ -985,6 +985,58 @@ final class MetadataExplorerViewModel: ObservableObject {
         return cachedSortedObservations
     }
 
+    // MARK: F1 -- what an empty residual table actually means
+
+    /// The Residuals table's empty state. An empty table is not one statement:
+    /// the post-scrub scan can have run and found nothing, can never have run at
+    /// all (an inspection report has no scrubbed output to scan), or can have
+    /// failed outright. Saying "the scan searched the output and found none" in
+    /// all three cases claims a verification that did not happen (F1, S7 review).
+    var residualEmptyState: ExplorerEmptyStateContent {
+        guard let inventory else {
+            return ExplorerEmptyStateContent(
+                systemImage: "text.magnifyingglass",
+                title: "No residual tokens",
+                message: "This report carries no residual scan."
+            )
+        }
+        switch inventory.residualScanPerformed {
+        case .some(true):
+            var message = "The post-scrub residual scan searched the output for every identity "
+                + "token the input revealed, in the XML and in the raw bytes, and found none."
+            if inventory.residualScanTruncated {
+                message += " The scan did not reach every part, though: see Warnings for what it skipped."
+            }
+            return ExplorerEmptyStateContent(
+                systemImage: "text.magnifyingglass",
+                title: "No residual tokens",
+                message: message
+            )
+        case .some(false) where inventory.residualScanReason == "scan failed":
+            return ExplorerEmptyStateContent(
+                systemImage: "exclamationmark.triangle",
+                title: "The residual scan did not complete",
+                message: "The scan failed, so this empty table is not a clean result. "
+                    + "See Warnings for the failure."
+            )
+        case .some(false):
+            return ExplorerEmptyStateContent(
+                systemImage: "text.magnifyingglass",
+                title: "No residual scan",
+                message: "No scrubbed output to check: this is an inspection report, "
+                    + "so no residual scan ran."
+            )
+        case .none:
+            // No `residual_scan` object at all: a writer older than P7. Nothing is
+            // known either way, so claim nothing.
+            return ExplorerEmptyStateContent(
+                systemImage: "text.magnifyingglass",
+                title: "No residual tokens",
+                message: "This report carries no residual scan."
+            )
+        }
+    }
+
     private var cachedSortedResiduals: [InventoryResidual] = []
     private var cachedResidualSortOrder: [KeyPathComparator<InventoryResidual>] = []
     private var cachedResidualSortDerivedKey: DerivedKey?
