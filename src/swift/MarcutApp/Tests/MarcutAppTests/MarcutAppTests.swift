@@ -5146,6 +5146,60 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(getenv(emptyKey).map { String(cString: $0) }, "")
     }
 
+    /// N2: the busy gate at the top of `startMetadataScrub` is checked before an `await`,
+    /// so on its own it describes the app as it was when the user clicked. A batch (or a
+    /// second explorer scrub) that starts while `resolveOutputDirectory` is suspended must
+    /// not find this run already past its gate -- both would then queue on the one FIFO
+    /// Python worker thread and the second would sit there until the bridge watchdog
+    /// reported a failure that was really a queue. The hook makes that window happen on
+    /// demand: it flips the app to busy mid-resolution, and the run must bail without
+    /// reaching the bridge.
+    @MainActor
+    func testMetadataScrubBailsWhenTheAppGoesBusyDuringOutputResolution() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let source = tempDir.appendingPathComponent("Input.docx")
+        try Data("not really a docx".utf8).write(to: source)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+        defaults.set(OutputSaveLocation.sameAsOriginal.rawValue, forKey: DefaultsKey.outputSaveLocationPreference.key)
+
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        viewModel.runnerProvider = { runner }
+        viewModel.isPythonInitializing = false
+        let item = DocumentItem(url: source)
+        item.status = .validDocument
+        viewModel.items = [item]
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // Nothing is busy at the click, so the entry gate passes; the app goes busy while
+        // the output directory is being resolved.
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+        viewModel.metadataScrubResolutionHook = { [weak viewModel] in
+            viewModel?.isPythonInitializing = true
+        }
+
+        let ran = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+        XCTAssertFalse(ran, "a scrub whose app went busy mid-resolution must bail, not queue")
+        XCTAssertTrue(
+            runner.recorder.events.filter { $0.method == "scrubMetadataOnlyAsync" }.isEmpty,
+            "nothing may reach the Python worker thread once the re-check fails"
+        )
+
+        // The same run with no interruption still goes through, so the re-check is not
+        // simply blocking the action.
+        viewModel.metadataScrubResolutionHook = nil
+        viewModel.isPythonInitializing = false
+        let secondRun = await viewModel.startMetadataScrub(for: item, overridingSettings: nil)
+        XCTAssertTrue(secondRun)
+        XCTAssertEqual(runner.recorder.events.filter { $0.method == "scrubMetadataOnlyAsync" }.count, 1)
+    }
+
     /// The explorer's action persists only when the checkbox asked it to, and
     /// persists before the run rather than after it.
     @MainActor

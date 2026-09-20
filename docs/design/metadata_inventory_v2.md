@@ -2087,6 +2087,17 @@ asked for it.
   (F2) took the half that mattered: their **labels** now come from the registry
   through `legacyItem(_:description:warning:binding:)`, so nothing spells a label
   twice, while their descriptions and bindings stay hand-written.
+- **The explorer's scrub gate is re-checked after the output-directory resolution
+  (N2).** `startMetadataScrub` checked `isBusyForPythonWork` and then awaited
+  `OutputArtifactManager.resolveOutputDirectory`, which suspends -- under the Downloads
+  preference it awaits a real file-access grant, which takes as long as the user takes.
+  A batch, or a second explorer scrub, starting inside that window passed its own entry
+  check while this run sat suspended past its own, and both then queued on the single
+  FIFO Python worker thread, where the second waits out the 120 s bridge watchdog and is
+  reported as a failure that is really a queue (S4's F3, one method along). The predicate
+  is re-checked on the near side of the call and the run bails rather than queueing. The
+  suspension is made to happen on demand by `metadataScrubResolutionHook`, a seam
+  production never installs, in the same spirit as `presentInventoryWindow`.
 - **"Setting not available in this version" is kept, not deleted.** It is now
   unreachable for any key this Python version emits (a test walks all 93), but an
   inventory written by a newer engine can still name one, and silently opening an

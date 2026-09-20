@@ -314,6 +314,16 @@ extension DocumentRedactionViewModel {
             updateState()
             return false
         }
+        await metadataScrubResolutionHook?()
+        // N2: the busy gate above was checked before an `await`, so it only described the
+        // app as it was when the menu item was clicked. `resolveOutputDirectory` suspends
+        // (under the Downloads preference it awaits a file-access grant), and a batch or a
+        // second explorer scrub starting in that window would pass its own entry check while
+        // this one was suspended -- both then queue on the single FIFO Python worker thread,
+        // where the second sits until the bridge watchdog reports a failure that is really a
+        // queue. Re-checked on the near side of the call, the same way S4's F3 re-checks
+        // re-inspect at the click.
+        guard !isBusyForPythonWork else { return false }
         await processRunner.scrubDocumentMetadataOnly(
             item,
             destination: destination,
