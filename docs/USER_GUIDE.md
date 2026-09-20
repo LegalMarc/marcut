@@ -308,6 +308,58 @@ rsids, so the same map is shown on both sides of a Before/After switch, marked
 After a single-document Extract Metadata the explorer opens on its own; a batch
 never opens windows automatically.
 
+#### Scrub with Recommended Settings
+
+The explorer's Actions menu can turn what a report found into the settings that
+would have removed it. **Scrub with Recommended Settings...** reads every finding
+the report marked *preserved* or *report only* at medium severity or above, maps
+each to the metadata option that governs it, and shows you the list before
+anything runs.
+
+Three things are true of that list, by design:
+
+- **It only ever turns options on.** Options you have switched off deliberately
+  are never switched back on by accepting a recommendation, and nothing you have
+  on is turned off.
+- **Sensitivity labels are their own checkbox.** If the document carries a
+  Microsoft Information Protection label, removing it is offered separately and
+  left off unless you tick it, for the reasons above.
+- **It does not change your saved settings** unless you tick *Save these as my
+  settings*. Without that, the run uses the recommended options once and your
+  own settings are untouched.
+
+Findings that name an option this version of Marcut does not have are counted at
+the bottom of the sheet rather than silently ignored. The action is unavailable
+while Marcut is busy with another document.
+
+### Metadata cleaning options
+
+Settings > Metadata Cleaning lists every option by group, with a short
+description and -- where turning it on changes something the reader of the
+document can see -- an orange consequence line. Two groups cover the surfaces
+beyond the classic document properties:
+
+- **Fingerprints & Identifiers** -- who and which machine, rather than what the
+  document says: the comment/revision author roster and its directory user ids,
+  revision-author anonymization, editing-range editors, paragraph and list ids,
+  the editor state (view, zoom, proofing locale, track-changes state), the style,
+  font and theme fingerprints, Word's automatic bookmarks, identity and path
+  field codes, date and revision field caches, hidden paste provenance, original
+  image filenames, the extended Dublin Core properties a document-management
+  system writes, and sensitivity labels.
+- **Container & Nested Content** -- the package rather than the text:
+  normalizing the output container, scrubbing inside embedded objects and nested
+  Office packages, chart source formulas and cached workbooks, Office add-in
+  state, imported `altChunk` content, and replacing images Marcut could not
+  parse.
+
+Six of these are off under **Balanced** because they change how the document
+reads or renders -- field caches, imported `altChunk` content, the editor state,
+the style and font fingerprints, and chart sources -- and on under **Maximum**.
+Two are off under *every* preset: **Sensitivity Labels**, for the policy reason
+above, and **Replace Unparseable Images**, which drops a picture rather than
+shipping one Marcut could not read.
+
 ### Redaction coverage by document part
 
 The rules/LLM detection pipeline scans -- and, when a match is found, writes

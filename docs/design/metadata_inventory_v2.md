@@ -333,8 +333,11 @@ Before/After rule (`Analysis/PackageTreeBuilder`), the part inspector with its
 magic-byte-verified raster preview, text excerpt and hex summary
 (`Components/PartPreviewView`), `reveal(part:)` selecting a tree node, and the
 Reveal/Re-inspect actions on a scrubbed output. Phases P3-P9
-and S5-S7 remain (see the plan,
-`docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
+and S7 remain (see the plan,
+`docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table). S5:
+the Editing Sessions section. S6: the Swift settings mirror -- all 93 fields,
+the two registry-built sheet groups, the upgrade-safe decoder, the Python
+parity fixture and its CI hook, and the recommended-settings scrub.
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
 This document is the condensed contract a reader needs to work on the code.
@@ -1700,6 +1703,70 @@ Six leftovers from the second S2 review, each with its own test:
 - **N6** the residuals table sorted inline in its `body`; it now uses
   `sortedResiduals(order:)`, the same memoized cache the observations table uses.
 
+## Swift settings mirror (S6)
+
+The last 22 Python settings reach Swift, and with them the two mechanisms that
+keep the two `MetadataCleaningSettings` from drifting again.
+
+| File | Owns |
+|---|---|
+| `MetadataCleaningSettings.swift` | The 93 mirrored fields, the three presets, `settings(for:)`/`legacyPreset(of:)`, the upgrade-safe `init(from:)`, and the CLI flags |
+| `MetadataSettingField.swift` | The registry: Python key, coding key, keyPath, sheet group, label, description, warning, anchor id -- 93 entries |
+| `MetadataCleaningSheet.swift` | Groups 7 ("Fingerprints & Identifiers", 16 rows) and 8 ("Container & Nested Content", 6), rendered from the registry; the six legacy groups stay hand-built |
+| `scripts/dump_metadata_settings_keys.py` | `--write`/`--check` for `Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` (names + every field's value under each preset) |
+| `MetadataExplorer/Analysis/RecommendedSettingsDeriver.swift` | The pure rule turning findings into toggles |
+| `MetadataExplorer/Components/RecommendedScrubSheet.swift` | The confirmation: what it would enable, the label opt-in, the persist checkbox |
+
+**The R2 upgrade rule.** A profile persisted before these fields existed carries
+71 keys. Defaulting the missing 22 to the struct's own defaults would turn a
+saved Maximum profile into Custom (Maximum and the defaults disagree about the
+created/modified dates) and a saved Balanced one into Custom too (Balanced turns
+six of the new fields off). `init(from:)` therefore decodes the legacy half
+first, matches it against the presets **on the legacy fields alone**
+(`legacyPreset(of:)`, which reads the registry's non-inventory-v2 groups), and
+defaults the new fields from whichever preset that was -- Balanced when the
+legacy half is genuinely custom, which is what `.default` already is.
+
+**The recommendation rule**, in full: an observation contributes a toggle only
+when its action is `preserved` or `report_only` (not `unsupported`/`failed`,
+which describe a parser outcome no setting changes), its severity is `medium` or
+above, and its `setting` resolves in the registry. It never clears a setting, so
+accepting a recommendation cannot re-open something the user closed.
+`clean_sensitivity_labels` is held back behind its own checkbox (R4), and a
+setting this build does not mirror is counted as `unmapped` rather than dropped.
+The run goes through `DocumentRedactionViewModel.startMetadataScrub(for:overridingSettings:)`
+-- the same `MARCUT_METADATA_SETTINGS_JSON` path as any other settings value,
+for one document, without writing UserDefaults unless the sheet's third checkbox
+asked for it.
+
+## Deviations from the plan (S6)
+
+- **The CLI flags are mirrored too.** The plan only asked for fields, presets and
+  the Swift property. `toCLIArguments()` now also emits the 22 `--no-...` flags,
+  so `MARCUT_METADATA_ARGS` is a complete second expression of the same choice
+  rather than a 71-field subset of the JSON's 93. Nothing depended on the subset
+  -- the JSON is applied first and the args after -- but a partial channel is a
+  trap for whoever next debugs a settings mismatch from a log line.
+- **The registry, not the sheet, is what the fixture test checks.** The plan
+  named `testSettingsRegistryMatchesPythonKeyFixture` as a key-and-preset check.
+  It also asserts distinct coding keys per entry and that the encoded payload has
+  as many keys as the fixture, because the failure that actually matters is a
+  *property that exists but is missing from the registry*: the Python-side parity
+  test sees the `CodingKeys` enum and would pass, while the sheet would have no
+  row for the field and "jump to setting" would refuse a key Python emits.
+- **`MetadataSettingField.description` is spelled `fieldDescription`.**
+  `description` on a type that also conforms to `Hashable` collides with
+  `CustomStringConvertible`'s in a way that reads as a bug at the use site.
+- **The six legacy groups were not migrated.** The plan allowed for it
+  ("migrate opportunistically"); doing it would have rewritten ~470 lines of
+  sheet for no behaviour change, in the same PR as the mirror. The registry
+  already carries their labels and anchors, so the migration is mechanical
+  whenever it is wanted.
+- **"Setting not available in this version" is kept, not deleted.** It is now
+  unreachable for any key this Python version emits (a test walks all 93), but an
+  inventory written by a newer engine can still name one, and silently opening an
+  unfocused sheet would be worse than saying so.
+
 ## Verification
 
 ```bash
@@ -1739,8 +1806,17 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-309 tests, 4 skipped, 0 failures as of the S3 review closure (2026-09-19),
-up from 296 at S3 landing.
+382 tests, 4 skipped, 0 failures as of S6, up from 363 at the S5 review
+closure and 309 at the S3 review closure (2026-09-19).
+
+S6 adds: the inventory-v2 preset values and the three legacy-profile upgrade
+cases (Maximum, Balanced, None) plus the custom one, the profile export/import
+round-trip over the new fields, the CLI-flag coverage, the registry-vs-Python
+fixture check (names, count, distinct keyPaths and all three presets), the
+sheet's group coverage, all 93 keys resolving to an anchor, the four
+`RecommendedSettingsDeriver` rules, the confirmation model, the busy gate, and
+the non-persisting `startMetadataScrub(for:overridingSettings:)` asserted on the
+settings JSON the fake runner recorded at the moment of the bridge call.
 
 The `Metadata inventory v2` section of `MarcutAppTests.swift` decodes both
 committed fixtures whole (`Tests/MarcutAppTests/Fixtures/`, generated by
