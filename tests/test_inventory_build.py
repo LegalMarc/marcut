@@ -174,6 +174,46 @@ class TestInspectMode:
         codes = {warning["code"] for warning in inventory.warnings}
         assert "INVENTORY_CORRELATION_IDS_TRUNCATED" in codes
 
+    def test_rsids_cannot_starve_the_correlation_cap(self, tmp_path):
+        """F5: a heavily edited document carries thousands of rsids. They
+        are collected last and may take at most half the cap, so the
+        identifiers that actually link two documents still fit."""
+        from docx import Document
+
+        from tests.docx_io_golden import fixtures as fx
+
+        W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+        W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        doc_guid = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+        root_rsid = "00FF0001"
+        rsids = "".join(
+            f'<w:rsid w:val="00{index:06X}"/>' for index in range(1, 1000)
+        )
+        settings_xml = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:settings xmlns:w="{W}" xmlns:w15="{W15}">'
+            f'<w15:docId w15:val="{doc_guid}"/>'
+            f'<w:rsids><w:rsidRoot w:val="{root_rsid}"/>{rsids}</w:rsids>'
+            f'</w:settings>'
+        ).encode("utf-8")
+        path = tmp_path / "many_rsids.docx"
+        Document().save(str(path))
+        fx._patch_zip(str(path), {"word/settings.xml": settings_xml})
+
+        inventory = build_inventory(
+            str(path), None, MetadataCleaningSettings(), mode="inspect"
+        )
+
+        by_kind = {}
+        for entry in inventory.correlation_ids:
+            by_kind.setdefault(entry.kind, []).append(entry.value)
+        assert "document_guid" in by_kind, sorted(by_kind)
+        assert by_kind["rsid_root"] == [root_rsid]
+        cap = Budgets().max_correlation_ids
+        assert len(by_kind["rsid"]) + 1 <= cap // 2
+        codes = {warning["code"] for warning in inventory.warnings}
+        assert "INVENTORY_CORRELATION_IDS_TRUNCATED" in codes
+
     def test_content_leakage_is_populated_from_the_story_probes(self, kitchen_sink):
         """P5: text that ships in the output, with whether the redaction
         pipeline ever scanned it. The kitchen sink carries hidden text

@@ -971,7 +971,6 @@ def build_inventory(
         # rsids left to map. ``sessions.build_session_map`` memoizes per
         # package, so the probe's own ``inspect`` above shared this walk.
         session_map = build_session_map(pre_pkg, ctx)
-        _collect_session_correlations(session_map, collector)
 
         post_pkg = None
         after_findings: Dict[str, List[ProbeFinding]] = {}
@@ -1004,6 +1003,12 @@ def build_inventory(
                 budgets=budgets,
                 warn=warn,
             )
+
+            # F5: rsids last. A document with two thousand editing
+            # sessions carries two thousand rsids, which would otherwise
+            # take the whole correlation-id cap before a single document
+            # id, tenant id or theme id reached it.
+            _collect_session_correlations(session_map, collector)
 
             # P7: package-level forensic heuristics, which need both the
             # input package and the identities the observation pass just
@@ -1118,12 +1123,26 @@ def _collect_session_correlations(session_map, collector: "_Collector") -> None:
     """
     if session_map is None:
         return
-    for session in session_map.sessions:
-        collector.add_correlation(
+    # F5: at most half the cap, so the rsids of a heavily edited document
+    # cannot starve every other kind of correlation id. ``rsidRoot`` is
+    # the one that identifies the *document*, so it goes first and is
+    # always kept.
+    limit = collector.budgets.max_correlation_ids
+    rsid_budget = max(1, limit // 2) if limit else 0
+    ordered = sorted(
+        session_map.sessions, key=lambda session: (not session.is_root, session.index)
+    )
+    added = 0
+    for session in ordered:
+        if rsid_budget and added >= rsid_budget:
+            collector.correlations_truncated = True
+            break
+        if collector.add_correlation(
             "rsid_root" if session.is_root else "rsid",
             session.rsid,
             "sessions.rsid_map",
-        )
+        ) is not None:
+            added += 1
 
 
 def _run_residual_scan(
