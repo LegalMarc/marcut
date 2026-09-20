@@ -6272,6 +6272,73 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// A surface that records what the strip would paint, so the drawing routine is
+    /// asserted on rather than assumed.
+    final class StripPaintLog {
+        var fills: [CGRect] = []
+        var strokes: [CGRect] = []
+        var clipLayers: [CGRect] = []
+        var strokesInsideClip = 0
+    }
+
+    struct RecordingStripSurface: SessionStripSurface {
+        let log: StripPaintLog
+        var clipDepth = 0
+
+        mutating func fill(_ path: Path, color _: Color) {
+            log.fills.append(path.boundingRect)
+        }
+
+        mutating func stroke(_ path: Path, color _: Color, lineWidth _: CGFloat) {
+            log.strokes.append(path.boundingRect)
+            if clipDepth > 0 { log.strokesInsideClip += 1 }
+        }
+
+        mutating func clipped(to rect: CGRect, _ body: (inout RecordingStripSurface) -> Void) {
+            log.clipLayers.append(rect)
+            var inner = RecordingStripSurface(log: log, clipDepth: clipDepth + 1)
+            body(&inner)
+        }
+    }
+
+    /// The hatch drawn over an unattributed stretch has to be clipped to that
+    /// stretch, and `GraphicsContext.clip` accumulates -- so clipping it inline left
+    /// every later run confined to the unattributed run's rectangle and the strip
+    /// rendered mostly blank. The hatch goes in its own layer, and everything after
+    /// it still paints.
+    func testSessionStripPaintsEveryRunAfterAnUnattributedOne() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 1], [-1, 1], [1, 1], [0, 1]],
+            "paragraph_parts": [["word/document.xml", 0, 2], ["word/footnotes.xml", 2, 2]],
+        ])
+        let model = SessionMapModel.build(map)
+        let size = CGSize(width: 400, height: 34)
+        let log = StripPaintLog()
+        var surface = RecordingStripSurface(log: log)
+        SessionStripRenderer(
+            model: model,
+            runs: model.drawableRuns(width: size.width),
+            opacity: { _ in 1 },
+            focusedParagraph: nil
+        )
+        .draw(into: &surface, size: size)
+
+        XCTAssertEqual(log.fills.count, 4, "one fill per run, the unattributed one included")
+        // The unattributed run is paragraph 1, which is 100...200 points in.
+        XCTAssertEqual(
+            log.fills.filter { $0.minX >= 199 }.count, 2,
+            "every run after the unattributed one still paints"
+        )
+        XCTAssertEqual(log.clipLayers.count, 1, "only the hatch is clipped")
+        XCTAssertEqual(log.clipLayers.first?.minX, 100)
+        XCTAssertEqual(log.clipLayers.first?.maxX, 200)
+        XCTAssertEqual(log.strokesInsideClip, 1, "the hatch, and nothing else, draws inside the layer")
+        XCTAssertEqual(
+            log.strokes.count, 2, "the hatch plus the one part boundary tick, drawn unclipped"
+        )
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

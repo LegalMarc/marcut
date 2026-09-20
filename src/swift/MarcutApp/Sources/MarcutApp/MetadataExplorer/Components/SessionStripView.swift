@@ -83,62 +83,17 @@ struct SessionStripView: View {
 
     // MARK: Painting
 
+    /// The drawing itself lives in `SessionStripRenderer`, which is pure and
+    /// testable; the view only hands it the current state.
     private func draw(in context: inout GraphicsContext, size: CGSize) {
-        guard model.paragraphCount > 0, size.width > 0 else { return }
-        let runs = model.drawableRuns(width: size.width)
-        let step = size.width / CGFloat(model.paragraphCount)
-
-        for run in runs {
-            let x = CGFloat(run.firstParagraph) * step
-            // At least a hairline: a run rounded to zero width would be a paragraph
-            // the strip silently does not show.
-            let runWidth = max(step * CGFloat(run.length), 0.5)
-            let rect = CGRect(x: x, y: 0, width: runWidth, height: size.height)
-            let opacity = viewModel.sessionOpacity(forSession: run.sessionIndex)
-
-            if let sessionIndex = run.sessionIndex {
-                context.fill(
-                    Path(rect),
-                    with: .color(SessionMapModel.style(forSession: sessionIndex).color.opacity(opacity))
-                )
-            } else {
-                // Unattributed: hatched grey, never a flat colour. "No rsid here" must
-                // not look like a thirteenth session.
-                context.fill(Path(rect), with: .color(SessionMapModel.unattributedColor.opacity(0.12 * opacity)))
-                var hatch = Path()
-                var offset = rect.minX - rect.height
-                while offset < rect.maxX {
-                    hatch.move(to: CGPoint(x: offset, y: rect.maxY))
-                    hatch.addLine(to: CGPoint(x: offset + rect.height, y: rect.minY))
-                    offset += 5
-                }
-                context.clip(to: Path(rect))
-                context.stroke(
-                    hatch,
-                    with: .color(SessionMapModel.unattributedColor.opacity(0.5 * opacity)),
-                    lineWidth: 1
-                )
-                context.clip(to: Path(CGRect(origin: .zero, size: size)))
-            }
-        }
-
-        // Part boundaries: a tick at the first paragraph of each part after the
-        // first, so a reader can see where the body ends and the footnotes begin.
-        for boundary in model.boundaries.dropFirst() {
-            let x = CGFloat(boundary.firstParagraph) * step
-            var tick = Path()
-            tick.move(to: CGPoint(x: x, y: 0))
-            tick.addLine(to: CGPoint(x: x, y: size.height))
-            context.stroke(tick, with: .color(.primary.opacity(0.55)), lineWidth: 1)
-        }
-
-        if let focusedParagraph, let range = model.xRange(forParagraph: focusedParagraph, width: size.width) {
-            let rect = CGRect(
-                x: range.lowerBound, y: 0,
-                width: max(range.upperBound - range.lowerBound, 1.5), height: size.height
-            )
-            context.stroke(Path(rect), with: .color(.primary), lineWidth: 1.5)
-        }
+        var surface = GraphicsContextStripSurface(context: context)
+        SessionStripRenderer(
+            model: model,
+            runs: model.drawableRuns(width: size.width),
+            opacity: viewModel.sessionOpacity(forSession:),
+            focusedParagraph: focusedParagraph
+        )
+        .draw(into: &surface, size: size)
     }
 
     // MARK: Labels and popover
