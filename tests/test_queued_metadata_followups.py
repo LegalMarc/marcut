@@ -154,3 +154,69 @@ class TestCommentIdsAreScopedToTheirStory:
             clean_review_comments_hidden=True,
         )
         assert _marker_ids(parts["word/glossary/document.xml"]) == [b"2"]
+
+
+# -- Q4: the matrix reports only what a toggle introduced -------------------
+
+
+def _load_matrix_module():
+    import importlib.util
+
+    script = Path(__file__).resolve().parents[1] / "tests" / "scripts" / (
+        "run_metadata_matrix.py"
+    )
+    spec = importlib.util.spec_from_file_location("_matrix_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture()
+def already_broken_docx(tmp_path: Path) -> Path:
+    """An input with a dangling comment marker and no comments part.
+
+    The sample corpus carries pre-existing integrity issues of its own, and
+    a matrix row that inherits one says nothing about the toggle it names.
+    """
+    path = _base_docx(tmp_path, "already-broken.docx")
+    document = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:document {_NSDECL}><w:body>"
+        f"<w:p>{_marker(7)}</w:p><w:sectPr/>"
+        f"</w:body></w:document>"
+    ).encode()
+    _patch_zip(path, {"word/document.xml": document})
+    return path
+
+
+class TestMatrixValidationBaseline:
+    def test_an_issue_the_input_already_had_is_counted_not_listed(
+        self, already_broken_docx: Path
+    ):
+        matrix = _load_matrix_module()
+        baseline = matrix.input_baseline(already_broken_docx)
+        assert baseline is not None
+        assert [i.code for i in baseline.issues] == ["COMMENT_REF_DANGLING"]
+
+        issues, preexisting = matrix.validate_docx(already_broken_docx, baseline)
+        assert issues == []
+        assert preexisting == 1
+
+    def test_without_a_baseline_every_issue_reads_as_new(
+        self, already_broken_docx: Path
+    ):
+        matrix = _load_matrix_module()
+        issues, preexisting = matrix.validate_docx(already_broken_docx, None)
+        assert preexisting == 0
+        assert [i.split(":", 1)[0] for i in issues] == ["COMMENT_REF_DANGLING"]
+
+    def test_an_unreadable_input_never_fails_the_run(self, tmp_path: Path):
+        """The baseline answers "was this already broken?"; it must never be
+        the thing that stops the matrix."""
+        matrix = _load_matrix_module()
+        broken = tmp_path / "not-a-docx.docx"
+        broken.write_bytes(b"not a zip")
+        baseline = matrix.input_baseline(broken)
+        assert baseline is None or [i.code for i in baseline.issues] == [
+            "ZIP_UNREADABLE"
+        ]

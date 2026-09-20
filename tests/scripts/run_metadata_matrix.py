@@ -36,20 +36,48 @@ def read_baseline_args(log_path: Path) -> List[str]:
     return []
 
 
-def validate_docx(path: Path) -> List[str]:
-    """Package-integrity issues for one matrix output.
+def input_baseline(path: Path):
+    """What was already wrong with the matrix input (Q4).
+
+    The matrix exists to find issues a *toggle* introduces, and the
+    sample corpus carries pre-existing ones of its own (a dangling
+    `w:styleLink`, an undeclared latent style). Reporting them against
+    every one of the ninety-odd toggle rows buries the one row that
+    actually broke something. The same baseline diff the pipeline itself
+    applies (``_package_validation_baseline``) is applied here.
+
+    Like the pipeline's, this must never be the thing that fails the run:
+    an unreadable input yields no baseline, and every output issue is
+    then reported as new.
+    """
+    try:
+        return validate_package(path)
+    except Exception:
+        return None
+
+
+def validate_docx(path: Path, baseline=None) -> Tuple[List[str], int]:
+    """``(new issues, pre-existing count)`` for one matrix output.
 
     P2: this used to be a hand-rolled re-implementation of relationship,
     r:id and proofState checking that had drifted from what the pipeline
     itself enforces. It now calls the same validator the pipeline fails
     closed on (``opc/validate.py``), so the matrix can never report a
     package clean that a real run would reject, or vice versa.
+
+    Q4: an issue whose key the *input* already had is counted, not
+    listed -- it is not this toggle's doing.
     """
     result = validate_package(path)
-    return [
-        f"{issue.code}: {issue.part or '(package)'} ({issue.detail})"
-        for issue in result.issues
-    ]
+    known = baseline.keys() if baseline is not None else set()
+    new: List[str] = []
+    preexisting = 0
+    for issue in result.issues:
+        if issue.key() in known:
+            preexisting += 1
+            continue
+        new.append(f"{issue.code}: {issue.part or '(package)'} ({issue.detail})")
+    return new, preexisting
 
 
 def residual_summary(report: Dict) -> Tuple[int, int, List[str]]:
@@ -137,10 +165,13 @@ def main() -> int:
 
     results = []
 
+    # Q4: what the input was already guilty of, so no row inherits it.
+    package_baseline = input_baseline(input_path)
+
     # Baseline run
     baseline_output = out_dir / "baseline.docx"
     success, error, report = run_scrub(input_path, baseline_output, baseline_settings)
-    issues = validate_docx(baseline_output)
+    issues, preexisting = validate_docx(baseline_output, package_baseline)
     residuals, preserved, samples = residual_summary(report)
     results.append({
         "field": "baseline",
@@ -148,6 +179,7 @@ def main() -> int:
         "success": success,
         "error": error,
         "issues": issues,
+        "preexisting_issues": preexisting,
         "residuals": residuals,
         "expected_preserved": preserved,
         "residual_samples": samples,
@@ -163,7 +195,7 @@ def main() -> int:
         output_name = f"{field_name}-{'on' if not base_value else 'off'}.docx"
         output_path = out_dir / output_name
         success, error, report = run_scrub(input_path, output_path, test_settings)
-        issues = validate_docx(output_path)
+        issues, preexisting = validate_docx(output_path, package_baseline)
         residuals, preserved, samples = residual_summary(report)
 
         results.append({
@@ -172,6 +204,7 @@ def main() -> int:
             "success": success,
             "error": error,
             "issues": issues,
+            "preexisting_issues": preexisting,
             "residuals": residuals,
             "expected_preserved": preserved,
             "residual_samples": samples,
@@ -186,6 +219,7 @@ def main() -> int:
         writer = csv.writer(f)
         writer.writerow([
             "field", "value", "success", "error", "issue_count", "issues",
+            "preexisting_issues",
             "residuals", "expected_preserved", "residual_samples",
         ])
         for row in results:
@@ -196,6 +230,7 @@ def main() -> int:
                 row["error"],
                 len(row["issues"]),
                 "; ".join(row["issues"]),
+                row["preexisting_issues"],
                 row["residuals"],
                 row["expected_preserved"],
                 "; ".join(row["residual_samples"]),

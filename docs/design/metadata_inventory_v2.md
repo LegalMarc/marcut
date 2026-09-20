@@ -2155,6 +2155,14 @@ slice, each with its own commit and behavior test
   audit trail Marcut would prefer to keep. The flags left
   `EDITOR_STATE_TAGS`; `PRIVACY_FLAG_TAGS` is now report-only, and
   `inspect` reports a document that carries nothing but the flags.
+- **Q4 the matrix reports only what a toggle introduced.** Every matrix
+  row re-listed the integrity issues the *input* already had (the sample
+  corpus's dangling `w:styleLink`s and undeclared latent styles), which
+  buried the one row that actually broke something. The script computes
+  an input baseline once and applies the same key diff the pipeline does;
+  an issue the input already had is counted in a separate
+  `preexisting_issues` column instead of listed. An unreadable input
+  never fails the run.
 
 ## Verification
 
