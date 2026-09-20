@@ -4739,8 +4739,15 @@ def _build_scrub_report(
     max_explorer_part_bytes = _env_int("MARCUT_DEEP_EXPLORER_MAX_PART_BYTES", 512 * 1024)
     max_explorer_text_chars = _env_int("MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS", 20_000)
 
-    def _nested_entries(data: bytes, depth: int = 1):
-        """``(inner name, bytes, depth)`` for every nested package below ``data``.
+    def _nested_entries(
+        data: bytes,
+        depth: int = 1,
+        *,
+        budget: Optional[Dict[str, Optional[int]]] = None,
+        label: str = "",
+        outer_name: str = "",
+    ):
+        """Yield ``(inner name, bytes, depth)`` for every nested package below ``data``.
 
         Only what the embeddings probe already recognizes as a package: a
         ZIP with content types, or the ``Package`` stream inside an OLE
@@ -4751,6 +4758,17 @@ def _build_scrub_report(
         follow the same cap, and a part deeper than it is listed by neither.
         Inner names are joined with ``!`` at every level, the naming the
         inventory and the Swift explorer's package tree already use.
+
+        A generator, and the budgets are applied *here*, while walking, not
+        by the caller afterwards. This used to build a list of every entry
+        of every nested package before the caller filtered it, so a 4 KB
+        DOCX holding eight nested copies of itself reached 608 MB RSS on
+        the shipping Inspect path (1.1 GB at sixteen). ``budget`` carries
+        the explorer's remaining part count and byte allowance -- ``None``
+        for either means unlimited -- and is decremented as entries are
+        yielded, so the recursion stops against the same totals the outer
+        loop is spending, and an oversized entry is skipped on its
+        declared ``file_size`` without ever being read.
         """
         try:
             from .docx_pkg.inventory import _cfb_package_stream
@@ -4758,18 +4776,27 @@ def _build_scrub_report(
                 container_kind, max_nested_bytes, max_nested_depth,
             )
         except Exception:
-            return []
+            return
         if depth > max_nested_depth():
-            return []
+            return
         if not data or len(data) > max_nested_bytes():
-            return []
-        kind = container_kind(data[:8], data)
-        package = data if kind == "opc" else (
-            _cfb_package_stream(data) if kind == "cfb" else None
-        )
+            return
+        try:
+            kind = container_kind(data[:8], data)
+            package = data if kind == "opc" else (
+                _cfb_package_stream(data) if kind == "cfb" else None
+            )
+        except Exception:
+            return
         if package is None:
-            return []
-        entries = []
+            return
+
+        def _exhausted(key: str) -> bool:
+            if budget is None:
+                return False
+            remaining = budget.get(key)
+            return remaining is not None and remaining <= 0
+
         try:
             import io
             import zipfile as _zipfile
@@ -4778,17 +4805,51 @@ def _build_scrub_report(
                 for info in nested_zip.infolist():
                     if info.is_dir():
                         continue
-                    payload = nested_zip.read(info.filename)
-                    entries.append((info.filename, payload, depth))
-                    for deeper_name, deeper_data, deeper_depth in _nested_entries(
-                        payload, depth + 1
-                    ):
-                        entries.append(
-                            (f"{info.filename}!{deeper_name}", deeper_data, deeper_depth)
+                    if _exhausted("parts"):
+                        _add_report_warning(
+                            "DEEP_EXPLORER_PART_COUNT_LIMIT",
+                            "Forensic explorer stopped copying package parts because the part count limit was reached.",
+                            f"{label}/{outer_name}: limit={max_explorer_parts}",
                         )
+                        return
+                    size = int(getattr(info, "file_size", 0) or 0)
+                    if max_explorer_part_bytes and size > max_explorer_part_bytes:
+                        _add_report_warning(
+                            "DEEP_EXPLORER_PART_SIZE_LIMIT",
+                            "A forensic explorer package part was skipped because it exceeded the per-part size limit.",
+                            f"{label}/{outer_name}!{info.filename}: "
+                            f"{size} bytes > {max_explorer_part_bytes} bytes",
+                        )
+                        continue
+                    remaining_bytes = None if budget is None else budget.get("bytes")
+                    if remaining_bytes is not None and size > remaining_bytes:
+                        _add_report_warning(
+                            "DEEP_EXPLORER_TOTAL_SIZE_LIMIT",
+                            "Forensic explorer stopped copying package parts because the byte limit was reached.",
+                            f"{label}: limit={max_explorer_total_bytes}",
+                        )
+                        return
+                    try:
+                        payload = nested_zip.read(info.filename)
+                    except Exception:
+                        continue
+                    if budget is not None:
+                        if budget.get("parts") is not None:
+                            budget["parts"] -= 1
+                        if budget.get("bytes") is not None:
+                            budget["bytes"] -= len(payload)
+                    yield (info.filename, payload, depth)
+                    for deeper_name, deeper_data, deeper_depth in _nested_entries(
+                        payload,
+                        depth + 1,
+                        budget=budget,
+                        label=label,
+                        outer_name=f"{outer_name}!{info.filename}" if outer_name else info.filename,
+                    ):
+                        yield (f"{info.filename}!{deeper_name}", deeper_data, deeper_depth)
+                    del payload
         except Exception:
-            return []
-        return entries
+            return
 
     def _build_deep_explorer(package_path: Optional[str], label: str) -> Optional[Dict[str, Any]]:
         if not deep_explorer_enabled:
@@ -4933,17 +4994,24 @@ def _build_scrub_report(
                         # inventory and the Swift explorer's package tree
                         # already use for nesting. Counted against the same
                         # part/byte budgets as everything else.
-                        for nested_name, nested_data, nested_depth_level in _nested_entries(data):
-                            if max_explorer_parts and copied_count >= max_explorer_parts:
-                                break
+                        # The budgets are spent inside the walk (see
+                        # ``_nested_entries``): what reaches this loop is
+                        # already within the remaining part count and byte
+                        # allowance, so nothing oversized is ever read.
+                        nested_budget: Dict[str, Optional[int]] = {
+                            "parts": (
+                                max_explorer_parts - copied_count
+                                if max_explorer_parts else None
+                            ),
+                            "bytes": (
+                                max_explorer_total_bytes - copied_bytes
+                                if max_explorer_total_bytes else None
+                            ),
+                        }
+                        for nested_name, nested_data, nested_depth_level in _nested_entries(
+                            data, budget=nested_budget, label=label, outer_name=name
+                        ):
                             nested_size = len(nested_data)
-                            if max_explorer_part_bytes and nested_size > max_explorer_part_bytes:
-                                continue
-                            if (
-                                max_explorer_total_bytes
-                                and copied_bytes + nested_size > max_explorer_total_bytes
-                            ):
-                                break
                             full_name = f"{name}!{nested_name}"
                             nested_path = _safe_output_path(explorer_root, full_name)
                             if not nested_path:

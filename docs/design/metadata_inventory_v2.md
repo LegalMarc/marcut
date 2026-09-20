@@ -171,8 +171,15 @@ and the extents `StripOffsets`/`TileOffsets`/`JPEGInterchangeFormat` point
 at, and TIFF, ICC, PNG and WebP all re-parse what they wrote and compare
 the pixel payload before returning it (F1, F7, part of F14). `jpeg._walk`
 stopped at the first `FF D9`, so a premature EOI inside entropy data
-silently truncated the image; it now prefers the last one, while an
-appended second image still counts as a trailer (F11). `MAX_CHUNKS`
+silently truncated the image; F11 changed it to prefer the last one, while
+an appended second image still counted as a trailer. **Superseded by the P3
+re-review**: preferring the last EOI shipped whatever sat between the two
+markers, which is exactly the appended payload the trailer rule exists to
+drop, and no decoder reads past the first EOI either. The image ends at the
+*first* EOI again; a later EOI no longer extends it, and the gap is
+reported as a trailer (and, when it looks like a truncation rather than an
+append, flagged as `cut_short` rather than passed over silently) -- see
+`binary/jpeg.py`'s `_classify_trailer`. `MAX_CHUNKS`
 counted `IDAT`/`fdAT` against the metadata cap, refusing an ordinary 20 MB
 PNG written in 4 KB chunks; pixel-carrying structures have their own
 `MAX_PIXEL_CHUNKS` (F6). `is_jpeg` sniffed on the two-byte SOI, reporting
@@ -268,18 +275,33 @@ Q2's follow-up landed with them: `kind="software"` observations -- a
 through a new `ProbeFinding.software_values`.
 
 **Deferred from the P4 review, deliberately.** *F7*: the differential gate's
-SVG exception compares element and attribute *sets* rather than counts, so a
-regression that dropped one of several identical sibling attributes would
-pass it. Tightening it means teaching the gate SVG's own identity rules
+SVG branch compares *element counts only* -- it counts each element name on
+both sides and ignores attributes and text entirely -- so a regression that
+changed or dropped an attribute, or altered text content, while leaving the
+element count intact would pass it. (The earlier wording here, "one of
+several identical sibling attributes", understated it: attributes are not
+compared at all.) Tightening it means teaching the gate SVG's own identity rules
 (order-insensitive, namespace-aware, presentation attributes versus
 properties), which is a bigger change than the risk it covers -- `svg.strip`'s
-own suite pins every removal individually. *F14*: a nested-package
-performance test (a deep or wide embedding tree against a wall-clock bound)
-is worth having, but `tests/test_large_docx_performance.py`'s peak-RSS
-harness is built around one large part, not a recursion, and the bounds here
-(`MARCUT_NESTED_PACKAGE_MAX_DEPTH`, `_MAX_BYTES`, `MAX_NESTED_FINDINGS`) are
-already pinned by behavioural tests. Both belong with the P7 residual-scan
-work, which touches the same harness.
+own suite pins every removal individually. *F14*: **superseded -- the claim was wrong and the
+test is now written.** The deferral said a nested-package performance test
+was worth having but unnecessary, because the bounds
+(`MARCUT_NESTED_PACKAGE_MAX_DEPTH`, `_MAX_BYTES`, `MAX_NESTED_FINDINGS`)
+were "already pinned by behavioural tests". They were not pinned on the
+path that mattered: `pipeline._build_scrub_report`'s `_nested_entries`
+read *every* entry of *every* nested package into a list and handed the
+whole list to the caller, which only then applied the explorer's
+`MAX_PARTS`/`MAX_BYTES`/`MAX_PART_BYTES`. Depth was bounded; size was not.
+Because a ZIP compresses zeros to nothing, a 41 KB docx-in-docx-in-docx
+with sixteen inner copies peaked 135 MB above baseline on the shipping
+Inspect path (and a 4 KB file with eight copies, 608 MB; 1.1 GB at
+sixteen). `_nested_entries` is now a generator that spends the explorer's
+remaining part count and byte allowance *inside* the recursion and skips
+an oversized entry on its declared `file_size` without reading it, and
+`tests/test_deep_explorer_nested_memory.py` holds the peak under 64 MB in
+a subprocess, `ru_maxrss`-measured like the large-DOCX harness, while
+requiring a budget warning to be reported. F7 still belongs with the P7
+residual-scan work.
 
 Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/adr/0002-deterministic-container-normalization.md`. S2: the native
