@@ -140,10 +140,35 @@ def _settings_rsids(pkg) -> Tuple[Optional[str], List[str]]:
     return root_rsid, listed
 
 
+def _nearest_ancestor(element, local: str):
+    """The closest enclosing element with this local name, or ``None``.
+
+    F4: a text box nests a whole paragraph (and its runs) *inside* a run
+    of the paragraph that hosts it, so ``iter()`` from either one reaches
+    the other's content. Every count here is therefore attributed to the
+    nearest owner rather than to every ancestor, or a document with text
+    boxes reports each nested character and run once per level.
+    """
+    parent = element.getparent()
+    while parent is not None:
+        if local_name(parent.tag) == local:
+            return parent
+        parent = parent.getparent()
+    return None
+
+
+def _own_runs(paragraph) -> List[Any]:
+    """The runs this paragraph owns, excluding any nested paragraph's."""
+    return [
+        run for run in paragraph.iter(_qn("r"))
+        if _nearest_ancestor(run, "p") is paragraph
+    ]
+
+
 def _run_chars(run) -> int:
     total = 0
     for element in run.iter():
-        if local_name(element.tag) in _TEXT_TAGS:
+        if local_name(element.tag) in _TEXT_TAGS and _nearest_ancestor(element, "r") is run:
             total += len(element.text or "")
     return total
 
@@ -153,6 +178,8 @@ def _paragraph_text(paragraph, limit: int) -> str:
     length = 0
     for element in paragraph.iter():
         if local_name(element.tag) != "t":
+            continue
+        if _nearest_ancestor(element, "p") is not paragraph:
             continue
         text = element.text or ""
         if not text:
@@ -230,7 +257,7 @@ class _Walker:
                 self.first_paragraph[owner] = (
                     index, _paragraph_text(paragraph, self.ctx.max_excerpt_chars)
                 )
-        for run in paragraph.iter(_qn("r")):
+        for run in _own_runs(paragraph):
             self._run(run, default)
 
     def _run(self, run, default: Optional[str]) -> None:

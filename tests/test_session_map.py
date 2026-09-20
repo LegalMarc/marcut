@@ -195,3 +195,53 @@ class TestSamples:
         with OpcPackage.open(path) as pkg:
             session_map = build_session_map(pkg, ctx)
         assert all(len(sample.excerpt) <= 4 for sample in session_map.samples)
+
+
+_NESTED_TEXTBOX = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="{W}">
+  <w:body>
+    <w:p w:rsidR="{A}" w:rsidRDefault="{A}">
+      <w:r w:rsidR="{A}">
+        <w:t>Alpha</w:t>
+        <w:pict>
+          <w:txbxContent>
+            <w:p w:rsidR="{B}" w:rsidRDefault="{B}">
+              <w:r w:rsidR="{B}"><w:t>BravoBravo</w:t></w:r>
+            </w:p>
+          </w:txbxContent>
+        </w:pict>
+      </w:r>
+    </w:p>
+  </w:body>
+</w:document>
+""".encode("utf-8")
+
+
+class TestNestedTextBox:
+    """F4: a text box nests a paragraph inside a run of the paragraph that
+    hosts it, so an unqualified ``iter()`` counts the inner content twice."""
+
+    @pytest.fixture()
+    def nested_map(self, tmp_path):
+        path = tmp_path / "textbox.docx"
+        Document().save(str(path))
+        fx._patch_zip(str(path), {
+            "word/document.xml": _NESTED_TEXTBOX,
+            "word/settings.xml": _settings(
+                f'<w:rsids><w:rsid w:val="{A}"/><w:rsid w:val="{B}"/></w:rsids>'
+            ),
+        })
+        return _map(str(path))
+
+    def test_each_session_counts_only_the_content_it_owns(self, nested_map):
+        by_rsid = {s.rsid: s for s in nested_map.sessions}
+        assert by_rsid[A].char_count == len("Alpha")
+        assert by_rsid[A].run_count == 1
+        assert by_rsid[B].char_count == len("BravoBravo")
+        assert by_rsid[B].run_count == 1
+
+    def test_the_excerpt_stops_at_the_nested_paragraph(self, nested_map):
+        by_session = {s.session_index: s for s in nested_map.samples}
+        index_of = {s.rsid: s.index for s in nested_map.sessions}
+        assert by_session[index_of[A]].excerpt == "Alpha"
+        assert by_session[index_of[B]].excerpt == "BravoBravo"
