@@ -6484,6 +6484,39 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
     }
 
+    /// The session map describes the loaded document, not the search box or the
+    /// Before/After snapshot, so typing must not rebuild it.
+    func testSessionModelIsBuiltOncePerLoadedReport() throws {
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
+            "paragraph_sessions_rle": [[0, 2]],
+        ]))
+
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        let builds = viewModel.sessionModelBuildCount
+        XCTAssertEqual(builds, 1)
+
+        viewModel.criteria.query = "Dana"
+        XCTAssertEqual(viewModel.filteredSessions.count, 1)
+        viewModel.criteria.query = "nobody"
+        XCTAssertTrue(viewModel.filteredSessions.isEmpty, "the search box still filters the table")
+        viewModel.snapshot = .after
+        _ = viewModel.sessionModel
+        XCTAssertEqual(
+            viewModel.sessionModelBuildCount, builds,
+            "searching and switching snapshot re-filter, they do not rebuild the map"
+        )
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00C3"), sessionJSON(index: 1, rsid: "00D4")],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ]))
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 2)
+        XCTAssertEqual(viewModel.sessionModelBuildCount, builds + 1, "a new report is a real rebuild")
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

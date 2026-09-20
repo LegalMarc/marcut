@@ -360,7 +360,6 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedCorrelationIDs = []
             cachedContentLeaks = []
             cachedPackageTree = .empty
-            cachedSessionModel = .empty
             cachedFilteredSessions = []
             return
         }
@@ -438,8 +437,9 @@ final class MetadataExplorerViewModel: ObservableObject {
         // document)" rather than silently implying the After package was measured.
         // The search box does filter the table (by rsid and author), the way it
         // filters every other insight section's list.
-        cachedSessionModel = SessionMapModel.build(inventory.sessions)
-        cachedFilteredSessions = InventoryFilter.sessions(cachedSessionModel.sessions, query: query)
+        cachedFilteredSessions = InventoryFilter.sessions(
+            sessionModel(forGeneration: inventory).sessions, query: query
+        )
 
         // F7: section badges must equal what the section body actually shows --
         // computed after the snapshot/search-filtered collections above exist,
@@ -533,9 +533,26 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     // MARK: Editing sessions (S5)
 
-    /// The session strip's whole model, memoized per generation.
+    private var cachedSessionModelGeneration: Int?
+    /// Bumped once per actual build of the session map, for the F9 test.
+    private(set) var sessionModelBuildCount = 0
+
+    /// The session strip's whole model, built once per loaded report.
+    ///
+    /// F9: it was keyed on the same (generation, criteria, snapshot) key as every
+    /// filtered collection, though it depends on the generation alone -- the map
+    /// describes the input document in both snapshots and the search box filters
+    /// only the table. Typing in the search box rebuilt the whole strip.
     var sessionModel: SessionMapModel.Model {
         recomputeIfNeeded()
+        return sessionModel(forGeneration: inventory)
+    }
+
+    private func sessionModel(forGeneration inventory: MetadataInventory?) -> SessionMapModel.Model {
+        if cachedSessionModelGeneration == generation { return cachedSessionModel }
+        cachedSessionModelGeneration = generation
+        sessionModelBuildCount += 1
+        cachedSessionModel = SessionMapModel.build(inventory?.sessions)
         return cachedSessionModel
     }
 
