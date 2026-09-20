@@ -336,6 +336,34 @@ def _update_content_types(xml_bytes: bytes, removed: Iterable[str]) -> Tuple[byt
     return xml_bytes, False
 
 
+def part_is_removed_by_settings(name: str, settings: MetadataCleaningSettings) -> bool:
+    """Would these settings delete this part outright?
+
+    The single definition of the plan phase's per-part removal rules.
+    ``probes/story.py`` asks it too: a bookmark referenced only from a
+    header that this scrub is about to delete is not referenced at all,
+    and counting that reference kept the bookmark and warned about it.
+    """
+    clean_comments_all = (
+        settings.clean_review_comments_visible and settings.clean_review_comments_hidden
+    )
+    remove_custom_xml = settings.clean_custom_properties or settings.clean_custom_xml_parts
+    return bool(
+        (settings.clean_thumbnail and name.startswith("docProps/thumbnail"))
+        or (settings.clean_custom_properties and name == "docProps/custom.xml")
+        or (remove_custom_xml and name.startswith("customXml/"))
+        or (clean_comments_all and name.startswith("word/comments"))
+        or (settings.clean_ole_objects and name.startswith("word/embeddings/"))
+        or (settings.clean_activex and (
+            name.startswith("word/activeX/") or name.startswith("word/controls/")))
+        or (settings.clean_embedded_fonts and name.startswith("word/fonts/"))
+        or (settings.clean_headers_footers and (
+            name.startswith("word/header") or name.startswith("word/footer")))
+        or (settings.clean_document_versions and name.startswith("word/versions"))
+        or (settings.clean_ink_annotations and name.startswith("word/ink"))
+    )
+
+
 def _plan_removals(
     zin: zipfile.ZipFile,
     items,
@@ -351,33 +379,10 @@ def _plan_removals(
     from .probes.base import RemovalPlan
 
     plan = RemovalPlan()
-    clean_comments_all = (
-        settings.clean_review_comments_visible and settings.clean_review_comments_hidden
-    )
     removed_parts = plan.removed_parts
-    remove_custom_xml = settings.clean_custom_properties or settings.clean_custom_xml_parts
     for item in items:
-        name = item.filename
-        if settings.clean_thumbnail and name.startswith("docProps/thumbnail"):
-            removed_parts.add(name)
-        if settings.clean_custom_properties and name == "docProps/custom.xml":
-            removed_parts.add(name)
-        if remove_custom_xml and name.startswith("customXml/"):
-            removed_parts.add(name)
-        if clean_comments_all and name.startswith("word/comments"):
-            removed_parts.add(name)
-        if settings.clean_ole_objects and name.startswith("word/embeddings/"):
-            removed_parts.add(name)
-        if settings.clean_activex and (name.startswith("word/activeX/") or name.startswith("word/controls/")):
-            removed_parts.add(name)
-        if settings.clean_embedded_fonts and name.startswith("word/fonts/"):
-            removed_parts.add(name)
-        if settings.clean_headers_footers and (name.startswith("word/header") or name.startswith("word/footer")):
-            removed_parts.add(name)
-        if settings.clean_document_versions and name.startswith("word/versions"):
-            removed_parts.add(name)
-        if settings.clean_ink_annotations and name.startswith("word/ink"):
-            removed_parts.add(name)
+        if part_is_removed_by_settings(item.filename, settings):
+            removed_parts.add(item.filename)
 
     if settings.clean_orphaned_parts:
         referenced_parts = set()

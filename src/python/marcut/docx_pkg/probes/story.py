@@ -540,11 +540,23 @@ def _bookmarks_in_instruction(instruction: str) -> set:
     return found
 
 
-def _bookmark_scan(zin, items) -> Tuple[set, bool]:
+def _bookmark_scan(zin, items, settings) -> Tuple[set, bool]:
+    """Bookmark names still referenced *in the output*.
+
+    A part this scrub deletes cannot reference anything: counting a
+    reference from a header ``clean_headers_footers`` is about to remove
+    kept the bookmark alive and emitted a
+    ``BOOKMARK_REFERENCED_TOC_RETAINED`` warning that named a part the
+    reader would not find.
+    """
+    from ..zip_postprocess import part_is_removed_by_settings
+
     referenced: set = set()
     complete = True
     for item in items:
         if not is_story_entry(item.filename):
+            continue
+        if part_is_removed_by_settings(item.filename, settings):
             continue
         if item.file_size > MAX_BOOKMARK_SCAN_BYTES:
             complete = False
@@ -631,7 +643,7 @@ class AutomaticBookmarksProbe:
         plan = RemovalPlan()
         if not settings.clean_bookmarks_auto:
             return plan
-        referenced, complete = _bookmark_scan(zin, items)
+        referenced, complete = _bookmark_scan(zin, items, settings)
         plan.referenced_bookmarks.update(referenced)
         plan.bookmark_scan_complete = complete
         return plan

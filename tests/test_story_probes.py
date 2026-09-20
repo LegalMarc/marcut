@@ -223,6 +223,42 @@ class TestBookmarks:
         assert not result.errors, result.as_inventory_dict()
 
 
+class TestBookmarkReferencesFromRemovedParts:
+    """A reference from a part this scrub deletes is not a reference.
+
+    Counting it kept the _Toc bookmark and warned that it had been
+    retained because something still pointed at it -- naming a header
+    that is not in the output."""
+
+    def _docx(self, tmp_path) -> str:
+        header = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:hdr {NSDECL}><w:p><w:fldSimple w:instr=" PAGEREF _Toc222 \h ">'
+            f"<w:r><w:t>7</w:t></w:r></w:fldSimple></w:p></w:hdr>"
+        ).encode("utf-8")
+        return build_docx(
+            str(tmp_path / "removed_header.docx"),
+            BOOKMARKS_BODY,
+            extra_entries={"word/header9.xml": header},
+        )
+
+    def test_the_bookmark_goes_with_the_header(self, tmp_path):
+        path = self._docx(tmp_path)
+        _actions, warnings = scrub_verbose(
+            path, clean_bookmarks_auto=True, clean_headers_footers=True
+        )
+        assert "_Toc222" not in _bookmark_names(path)
+        retained = [
+            w for w in warnings if w["code"] == "BOOKMARK_REFERENCED_TOC_RETAINED"
+        ]
+        assert not [w for w in retained if "_Toc222" in w.get("details", "")]
+
+    def test_the_header_reference_still_counts_when_the_header_stays(self, tmp_path):
+        path = self._docx(tmp_path)
+        scrub(path, clean_bookmarks_auto=True, clean_headers_footers=False)
+        assert "_Toc222" in _bookmark_names(path)
+
+
 class TestBookmarkReferencesInInstructions:
     """A HYPERLINK names its bookmark through ``\\l`` and nothing else.
 
