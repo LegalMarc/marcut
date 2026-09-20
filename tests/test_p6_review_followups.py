@@ -217,15 +217,17 @@ class TestChartExLabels:
         assert b">41<" in chart and b">17<" in chart
 
 
-# -- F4: the two Word privacy flags are removed, never set ------------------
+# -- F4 (superseded by Q3): the two Word privacy flags are left alone -------
 
-class TestPrivacyFlagsAreNotSet:
+class TestPrivacyFlagsAreLeftAlone:
     """``w:removePersonalInformation``/``w:removeDateAndTime`` instruct Word
     to rewrite every revision author to "Author" and drop every ``w:date``
-    on the reviewer's next save. That is Marcut's own track-changes audit
-    trail, so the scrub removes the flags rather than setting them."""
+    on the reviewer's next save. Marcut never *sets* them -- that is its own
+    track-changes audit trail. It never *removes* them either: a flag
+    already in the document is the author's own standing instruction, and
+    deleting it is a privacy downgrade (Q3)."""
 
-    def test_the_flags_are_absent_after_a_scrub(self, tmp_path: Path):
+    def test_a_flag_the_author_set_survives_the_scrub(self, tmp_path: Path):
         path = _base_docx(tmp_path, "privacy-flags.docx")
         with zipfile.ZipFile(path) as zin:
             settings_xml = zin.read("word/settings.xml").decode()
@@ -238,8 +240,10 @@ class TestPrivacyFlagsAreNotSet:
         _patch_zip(path, {"word/settings.xml": settings_xml.encode()})
 
         parts = _scrub(path, clean_editor_state=True)
-        assert b"removePersonalInformation" not in parts["word/settings.xml"]
-        assert b"removeDateAndTime" not in parts["word/settings.xml"]
+        assert b"removePersonalInformation" in parts["word/settings.xml"]
+        assert b"removeDateAndTime" in parts["word/settings.xml"]
+        # The rest of the editor state still goes.
+        assert b"trackRevisions" not in parts["word/settings.xml"]
 
     def test_a_document_without_them_does_not_gain_them(self, tmp_path: Path):
         path = _base_docx(tmp_path, "no-privacy-flags.docx")

@@ -222,8 +222,6 @@ EDITOR_STATE_TAGS: Tuple[str, ...] = (
     "stylePaneFormatFilter", "stylePaneSortMethod",
     "trackRevisions", "doNotTrackMoves", "doNotTrackFormatting",
     "documentType", "linkStyles", "captions",
-    # Removed, never set: see PRIVACY_FLAG_TAGS.
-    "removePersonalInformation", "removeDateAndTime",
 )
 
 #: ``word/webSettings.xml`` children in the same class.
@@ -232,17 +230,25 @@ WEB_EDITOR_STATE_TAGS: Tuple[str, ...] = ("encoding", "targetScreenSz", "framese
 #: ``w15:chartTrackingRefBased`` lives in the 2012 namespace.
 _W15_EDITOR_STATE_TAGS: Tuple[str, ...] = ("chartTrackingRefBased",)
 
-#: Reported by ``inspect`` and *removed* by the scrub, never set.
+#: Reported by ``inspect`` and left exactly as found: never added, never
+#: removed (Q3, superseding P6-F4).
 #:
-#: They read as a privacy win -- they tell Word to stop recording identity
-#: on the next save -- and that is exactly the problem. Word honours them
-#: by rewriting every existing revision's author to "Author" and dropping
-#: every ``w:date`` the next time the reviewer saves, which destroys
-#: Marcut's own audit trail: the ``w:ins``/``w:del`` track changes the
-#: redaction writes are the evidence of what was redacted and by whom.
-#: Trading that for a flag Word would apply on a save the reviewer may
-#: never make is not a trade Marcut gets to choose, so the flags go out
-#: with the rest of the editor state (P6-F4).
+#: Marcut does not *set* them. They read as a privacy win -- they tell
+#: Word to stop recording identity on the next save -- and that is the
+#: problem: Word honours them by rewriting every existing revision's
+#: author to "Author" and dropping every ``w:date`` the next time the
+#: reviewer saves, which destroys Marcut's own audit trail, since the
+#: ``w:ins``/``w:del`` track changes the redaction writes are the evidence
+#: of what was redacted.
+#:
+#: Marcut does not *remove* them either. A flag already in the document
+#: was set by the author, in Word's own Document Inspector or its
+#: "Remove personal information from file properties on save" checkbox,
+#: and it expresses their standing instruction about their own document.
+#: Deleting it silently turns that protection off for every later save --
+#: a privacy downgrade, and the one direction a metadata scrubber must
+#: never move. The author's choice outranks the audit trail Marcut would
+#: prefer to keep, so the flags are reported and left alone.
 PRIVACY_FLAG_TAGS: Tuple[str, ...] = ("removePersonalInformation", "removeDateAndTime")
 
 _LAST_RENDERED_PAGE_BREAK = f"{{{_W}}}lastRenderedPageBreak"
@@ -284,7 +290,7 @@ def _editor_state_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             for tag in PRIVACY_FLAG_TAGS
             for element in root.iter(f"{{{_W}}}{tag}")
         }
-        if not present and not idmaps:
+        if not present and not idmaps and not privacy:
             continue
         findings.append(ProbeFinding(
             part=part_name,
@@ -369,6 +375,8 @@ class EditorStateProbe:
         return True
 
     def _apply_settings(self, editor, ctx) -> bool:
+        """``EDITOR_STATE_TAGS`` only: ``PRIVACY_FLAG_TAGS`` is not in it,
+        and this pass never adds or removes those two (Q3)."""
         root = editor.parse()
         if root is None:
             return False

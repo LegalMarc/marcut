@@ -1349,6 +1349,7 @@ decision rather than a line of scrub code.
   `METADATA_HARDENING.md` and the report glossary say so, and say what
   removing `w:trackRevisions` means: the reviewer's own later edits are no
   longer tracked automatically until they turn track changes back on.
+  **Superseded by Q3 (below): the flags are now left exactly as found.**
 - **F6 `pid` renumbering.** The R4 retention deletes every custom property
   that is not an MSIP label and kept the survivors' original `pid`
   values, so a label that had been at `pid` 7 stayed there with nothing at
@@ -2120,6 +2121,40 @@ test:
 - **F4 -- groups 7 and 8 had no dividers.** Groups 1-6 are separated by
   `Divider()`; the two registry-built groups ran into group 6 and into each
   other. The test counts the dividers in the sheet body's static view-tree type.
+
+## Queued follow-ups landed before P8 (Q1-Q7)
+
+Seven small items raised in review after P7 and landed ahead of the P8
+slice, each with its own commit and behavior test
+(`tests/test_queued_metadata_followups.py` unless named otherwise).
+
+- **Q1 comment ids are scoped to their story.** A comment id is unique
+  only inside its own document, and `word/comments.xml` and
+  `word/glossary/comments.xml` both number from zero. The part-removal
+  prefix a comment scrub uses matches `word/comments*` only, so the
+  glossary's comments part routinely survives a scrub that removes the
+  main document's -- and with one global `RemovalPlan.surviving_comment_ids`
+  set, a surviving glossary comment 2 shielded the main document's marker
+  2 and a bare `rewrite_docx_zip()` left a dangling reference
+  (`COMMENT_REF_DANGLING`). The set is a dict keyed by story scope
+  (`word`, `word/glossary`) now, and the stream pass resolves each marker
+  against its own scope.
+- **Q2** the `clean_editor_state` field docstring still described the
+  pre-P6-F4 behavior (that it *sets* the two Word privacy flags).
+- **Q3 the two Word privacy flags are left exactly as found** -- neither
+  set nor removed, superseding P6-F4's decision to remove them. Marcut
+  still never *sets* `w:removePersonalInformation`/`w:removeDateAndTime`,
+  for F4's reason: Word honours them by rewriting every revision's author
+  to "Author" and dropping every `w:date` on the reviewer's next save,
+  which is the `w:ins`/`w:del` audit trail the redaction itself writes.
+  But removing one the author already set is a privacy *downgrade*: the
+  flag is their standing instruction about their own document, set in
+  Word's own Document Inspector or its save-time checkbox, and deleting it
+  silently turns that protection off for every later save. A scrubber does
+  not get to move in that direction, and the author's choice outranks the
+  audit trail Marcut would prefer to keep. The flags left
+  `EDITOR_STATE_TAGS`; `PRIVACY_FLAG_TAGS` is now report-only, and
+  `inspect` reports a document that carries nothing but the flags.
 
 ## Verification
 

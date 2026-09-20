@@ -484,12 +484,15 @@ class MetadataCleaningSettings:
     #: zoom, the revision view, the active writing style and proofing
     #: locale, the ``o:idmap`` shape-id allocation, schema libraries and
     #: smart-tag types, the style-pane filter, the document type and
-    #: whether track changes was on. Also sets
-    #: ``w:removePersonalInformation`` and ``w:removeDateAndTime``, which
-    #: tell Word itself not to record identity on the next save, and drops
+    #: whether track changes was on. Also drops
     #: ``w:lastRenderedPageBreak`` (where the authoring machine's printer
-    #: and fonts broke the page). Off in ``balanced``: the view and zoom
-    #: are how the document opens for the reader.
+    #: and fonts broke the page). It neither sets nor removes
+    #: ``w:removePersonalInformation``/``w:removeDateAndTime``: setting
+    #: them would make Word destroy the redaction's own track-changes
+    #: audit trail on the reviewer's next save, and removing one the
+    #: author set would turn their own protection off (Q3). Off in
+    #: ``balanced``: the view and zoom are how the document opens for the
+    #: reader.
     clean_editor_state: bool = True
     #: The style table's fingerprint rather than its names: ``w:latentStyles``
     #: (Word's own per-version latent-style table), the ``w:rsid`` on each
