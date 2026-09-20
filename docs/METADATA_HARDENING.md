@@ -235,14 +235,35 @@ than half-rewritten. Pixel data is never re-encoded. See
 | Format | Removed | Kept |
 |---|---|---|
 | **JPEG** | `APP1` (Exif, XMP, ExtendedXMP), `APP2` MPF, `APP3`-`APP13`, `APP15`, `COM` comments, the JFIF thumbnail, any trailer after `EOI` | `APP0` JFIF header (thumbnail trimmed off), `APP14` Adobe, `APP2` ICC (scrubbed), quantization/Huffman/frame tables, and the entropy-coded scan byte for byte |
-| **PNG** | `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `dSIG`, Apple/editor private chunks (`iDOT`, `caNv`, `mkBF`, `mkBS`, `mkBT`, `mkTS`, `orNT`), unrecognized ancillary chunks, anything after `IEND` | `IHDR`, `PLTE`, `IDAT`, `IEND`, `tRNS`, `gAMA`, `cHRM`, `sRGB`, `sBIT`, `bKGD`, `pHYs`, `hIST`, `sPLT`, the APNG chunks, and `iCCP` (inflated, scrubbed, recompressed). Every chunk's CRC is verified; an unknown *critical* chunk makes the whole part `unsupported`. |
-| **GIF** | Comment extensions, Application extensions | `NETSCAPE2.0`/`ANIMEXTS1.0` loop blocks, graphic control extensions, image data |
+| **PNG** | `tEXt`, `iTXt`, `zTXt`, `eXIf`, `tIME`, `dSIG`, Apple/editor private chunks (`iDOT`, `caNv`, `mkBF`, `mkBS`, `mkBT`, `mkTS`, `orNT`), unrecognized ancillary chunks, anything after `IEND` | `IHDR`, `PLTE`, `IDAT`, `IEND`, `tRNS`, `gAMA`, `cHRM`, `sRGB`, `sBIT`, `bKGD`, `pHYs`, `hIST`, `sPLT`, the APNG chunks, and `iCCP` (inflated, scrubbed, and recompressed only if the scrub changed it). Every chunk's CRC is verified; an unknown *critical* chunk makes the whole part `unsupported`. **`sPLT` keeps its palette name**, a free-text field an editor can fill -- see "Known gaps" below. |
+| **GIF** | Comment extensions (`21 FE`), every Application extension (`21 FF`) except the two loop blocks -- XMP and editor watermarks ship this way | The `NETSCAPE2.0` and `ANIMEXTS1.0` Application extensions (they carry the animation loop count, so dropping them changes playback), Graphic Control extensions (`21 F9`: delay, transparency index, disposal), **Plain Text extensions (`21 01`)**, the logical screen descriptor and global/local colour tables, every image data block, and the trailer. The Plain Text extension is a known gap -- see below. |
 | **TIFF / HD Photo (WDP)** | Tags 270, 271, 272, 305, 306, 315, 316, 700 (XMP), 33432, 33723 (IPTC), 34377 (Photoshop), 34665 (Exif IFD), 34853 (GPS IFD), 40965 (Interop), plus the sub-IFDs those pointers orphan | Everything else, at the **same file length** -- entries are shifted within their IFD and the vacated bytes zero-filled, because TIFF offsets would otherwise all break. Tag 34675 (ICC) is scrubbed in place. BigTIFF is reported `unsupported`. |
 | **WebP** | `EXIF` and `XMP ` chunks, with the matching `VP8X` feature flags cleared and the `RIFF` size recomputed | `VP8 `/`VP8L`/`ALPH`/`ANIM`/`ANMF` image data, `ICCP` (scrubbed) |
 | **ICC** (standalone, and inside JPEG/PNG/TIFF/WebP) | Creation date/time, primary platform, device manufacturer and model, profile creator, profile ID; the `desc`, `cprt`, `dmnd`, `dmdd`, `targ` and `meta` tag payloads | The colour transform itself. Rewritten in place at the same length, each text tag keeping its type signature so it reads back as empty rather than malformed. |
 
 GPS is reported as its own **critical** observation in the metadata
 inventory, separate from the image's other metadata.
+
+### Known gaps
+
+Two fields are kept today that can carry author-supplied text. Both are
+recorded here rather than silently accepted:
+
+- **PNG `sPLT` palette name.** An `sPLT` chunk opens with a
+  null-terminated, free-text palette name. The chunk is kept because it is
+  a rendering hint (a suggested palette for a reduced-colour display), and
+  the name is how a viewer identifies which suggested palette to use.
+  Real encoders write generic names; an editor can write anything.
+- **GIF Plain Text extension (`21 01`).** This block renders literal text
+  over the image. It is kept because it is displayed content rather than
+  metadata -- dropping it would remove something a reader sees, which is a
+  redaction decision, not a hardening one. Note that almost no decoder
+  implements it, so the text may be present in the file and invisible on
+  screen.
+
+Neither is removed by `clean_image_exif`. Turning on
+`replace_unparseable_media` does not affect them either: both live in
+files that parse perfectly well.
 
 ### Unparseable images
 
