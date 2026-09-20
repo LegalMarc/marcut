@@ -1,0 +1,156 @@
+"""The queued follow-ups landed ahead of phase P8 (Q1-Q7).
+
+Each test drives the real code path and asserts on the named surface --
+the marker that must go, the flag that must be left alone -- rather than
+on a count, so a failure says which behavior regressed.
+"""
+from __future__ import annotations
+
+import re
+import zipfile
+from pathlib import Path
+from typing import Dict, Iterable
+
+import pytest
+from docx import Document
+
+from marcut.docx_pkg.opc.validate import validate_package
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+from tests.test_p6_package_defects import _add_override, _add_relationship, _patch_zip
+
+_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_NSDECL = f'xmlns:w="{_W}" xmlns:r="{_R}"'
+
+
+def _parts(path: Path) -> Dict[str, bytes]:
+    with zipfile.ZipFile(path) as zin:
+        return {name: zin.read(name) for name in zin.namelist()}
+
+
+def _scrub(path: Path, **overrides) -> Dict[str, bytes]:
+    settings = MetadataCleaningSettings.from_preset("none")
+    for name, value in overrides.items():
+        setattr(settings, name, value)
+    rewrite_docx_zip(str(path), settings)
+    return _parts(path)
+
+
+def _base_docx(tmp_path: Path, name: str = "base.docx") -> Path:
+    path = tmp_path / name
+    document = Document()
+    document.add_paragraph("Body text.")
+    document.save(str(path))
+    return path
+
+
+# -- Q1: comment ids are scoped to their story ------------------------------
+
+
+def _marker(comment_id: int) -> str:
+    return (
+        f'<w:commentRangeStart w:id="{comment_id}"/>'
+        f"<w:r><w:t>Clause {comment_id}.</w:t></w:r>"
+        f'<w:commentRangeEnd w:id="{comment_id}"/>'
+        f'<w:r><w:commentReference w:id="{comment_id}"/></w:r>'
+    )
+
+
+def _comments(ids: Iterable[int]) -> bytes:
+    bodies = "".join(
+        f'<w:comment w:id="{i}" w:author="Dana Reviewer" '
+        f'w:date="2025-04-03T14:22:00Z"><w:p><w:r><w:t>note</w:t></w:r></w:p>'
+        f"</w:comment>"
+        for i in ids
+    )
+    return (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:comments {_NSDECL}>{bodies}</w:comments>"
+    ).encode()
+
+
+@pytest.fixture()
+def two_scope_comments_docx(tmp_path: Path) -> Path:
+    """The reviewer's counterexample.
+
+    ``word/comments.xml`` holds comments 1 and 2 and the main document
+    marks both. ``word/glossary/comments.xml`` -- a different document
+    that numbers its own comments -- also holds a comment 2. Removing the
+    comments removes ``word/comments*`` only (the glossary's comments part
+    is not matched by that prefix), so a single global set of surviving
+    ids would keep the main document's marker 2 alive with nothing left
+    for it to point at.
+    """
+    path = _base_docx(tmp_path, "two-scope-comments.docx")
+    with zipfile.ZipFile(path) as zin:
+        rels = zin.read("word/_rels/document.xml.rels")
+        content_types = zin.read("[Content_Types].xml")
+    document = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:document {_NSDECL}><w:body>"
+        f"<w:p>{_marker(1)}{_marker(2)}</w:p><w:sectPr/>"
+        f"</w:body></w:document>"
+    ).encode()
+    glossary_document = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:glossaryDocument {_NSDECL}><w:docParts><w:docPart><w:docPartBody>"
+        f"<w:p>{_marker(2)}</w:p>"
+        f"</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"
+    ).encode()
+    rels = _add_relationship(rels, "rIdComments", f"{_R_NS}/comments", "comments.xml")
+    for part in ("/word/comments.xml", "/word/glossary/comments.xml"):
+        content_types = _add_override(
+            content_types,
+            part,
+            "application/vnd.openxmlformats-officedocument."
+            "wordprocessingml.comments+xml",
+        )
+    _patch_zip(
+        path,
+        {
+            "word/document.xml": document,
+            "word/_rels/document.xml.rels": rels,
+            "[Content_Types].xml": content_types,
+        },
+        {
+            "word/comments.xml": _comments([1, 2]),
+            "word/glossary/comments.xml": _comments([2]),
+            "word/glossary/document.xml": glossary_document,
+        },
+    )
+    return path
+
+
+def _marker_ids(xml: bytes) -> list:
+    return sorted(set(re.findall(rb'commentReference w:id="(\d+)"', xml)))
+
+
+class TestCommentIdsAreScopedToTheirStory:
+    def test_the_input_validates(self, two_scope_comments_docx: Path):
+        assert validate_package(str(two_scope_comments_docx)).ok
+
+    def test_a_glossary_comment_does_not_shield_a_main_document_marker(
+        self, two_scope_comments_docx: Path
+    ):
+        parts = _scrub(
+            two_scope_comments_docx,
+            clean_review_comments_visible=True,
+            clean_review_comments_hidden=True,
+        )
+        assert "word/comments.xml" not in parts
+        assert "word/glossary/comments.xml" in parts
+        assert _marker_ids(parts["word/document.xml"]) == []
+        result = validate_package(str(two_scope_comments_docx))
+        assert not [i for i in result.issues if i.code == "COMMENT_REF_DANGLING"]
+
+    def test_the_glossary_keeps_the_marker_whose_comment_survives(
+        self, two_scope_comments_docx: Path
+    ):
+        parts = _scrub(
+            two_scope_comments_docx,
+            clean_review_comments_visible=True,
+            clean_review_comments_hidden=True,
+        )
+        assert _marker_ids(parts["word/glossary/document.xml"]) == [b"2"]

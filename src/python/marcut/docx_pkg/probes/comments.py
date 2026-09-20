@@ -77,6 +77,18 @@ def _is_comments_part(name: str) -> bool:
     return lowered in ("word/comments.xml", "word/glossary/comments.xml")
 
 
+def comment_scope(name: str) -> str:
+    """Which comment-id namespace a part belongs to.
+
+    ``word/comments.xml`` numbers its comments from 0 and so does
+    ``word/glossary/comments.xml``; the two are unrelated documents that
+    happen to share a package. A marker in ``word/document.xml`` resolves
+    against the first, a marker in ``word/glossary/document.xml`` against
+    the second.
+    """
+    return "word/glossary" if name.lower().startswith("word/glossary/") else "word"
+
+
 def _any_comment_removal(settings) -> bool:
     return bool(
         settings.clean_review_comments_visible or settings.clean_review_comments_hidden
@@ -360,10 +372,13 @@ class CommentMarkersProbe:
             except Exception:
                 plan.comment_scan_complete = False
                 continue
+            scope = plan.surviving_comment_ids.setdefault(
+                comment_scope(item.filename), set()
+            )
             for comment in root.iter(_COMMENT):
                 value = comment.get(_W_ID)
                 if value is not None:
-                    plan.surviving_comment_ids.add(value)
+                    scope.add(value)
         return plan
 
     def apply(self, editor, settings, plan, ctx) -> bool:
@@ -376,7 +391,9 @@ class CommentMarkersProbe:
         root = editor.parse()
         if root is None:
             return False
-        surviving = plan.surviving_comment_ids
+        surviving = plan.surviving_comment_ids.get(
+            comment_scope(editor.name), frozenset()
+        )
         removed = 0
         for tag in _COMMENT_MARKER_TAGS:
             for element in list(root.iter(tag)):
@@ -405,6 +422,7 @@ def build_probes() -> List[Any]:
 
 __all__ = [
     "COMMENTS_EXTENSIBLE_PART",
+    "comment_scope",
     "CommentMarkersProbe",
     "CommentsExtensibleProbe",
     "PEOPLE_PART",

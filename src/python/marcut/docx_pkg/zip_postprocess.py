@@ -1001,7 +1001,8 @@ def rewrite_docx_zip(
                 plan.reference_scan_complete = (
                     plan.reference_scan_complete and produced.reference_scan_complete
                 )
-                plan.surviving_comment_ids.update(produced.surviving_comment_ids)
+                for scope, ids in produced.surviving_comment_ids.items():
+                    plan.surviving_comment_ids.setdefault(scope, set()).update(ids)
                 plan.comment_scan_complete = (
                     plan.comment_scan_complete and produced.comment_scan_complete
                 )

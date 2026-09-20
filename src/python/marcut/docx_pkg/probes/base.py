@@ -264,14 +264,19 @@ class RemovalPlan:
     #: than something still in use.
     reference_scan_complete: bool = True
     #: Ids of the comments that survive this scrub, resolved in the plan
-    #: phase from ``word/comments.xml`` (empty when the comments parts are
+    #: phase and keyed by *story scope* -- ``"word"`` from
+    #: ``word/comments.xml``, ``"word/glossary"`` from
+    #: ``word/glossary/comments.xml`` (empty when the comments parts are
     #: removed outright). The stream phase prunes every
     #: ``w:commentReference``/``w:commentRangeStart``/``w:commentRangeEnd``
-    #: whose ``w:id`` is not in it -- a marker naming a comment that is
-    #: gone is a dangling reference, which ``validate_package`` reports as
-    #: ``COMMENT_REF_DANGLING``.
-    surviving_comment_ids: set = field(default_factory=set)
-    #: False when ``word/comments.xml`` could not be read in the plan
+    #: whose ``w:id`` is not in its *own* scope's set -- a marker naming a
+    #: comment that is gone is a dangling reference, which
+    #: ``validate_package`` reports as ``COMMENT_REF_DANGLING``. The two
+    #: scopes number their comments independently, so one global set would
+    #: let a surviving glossary comment id shield a main-document marker
+    #: whose comment is gone (and vice versa).
+    surviving_comment_ids: Dict[str, set] = field(default_factory=dict)
+    #: False when a comments part could not be read in the plan
     #: phase, which makes the marker pass do nothing rather than delete a
     #: marker whose comment may still exist.
     comment_scan_complete: bool = True
