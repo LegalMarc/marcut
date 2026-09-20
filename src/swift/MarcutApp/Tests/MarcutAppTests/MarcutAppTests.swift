@@ -6925,6 +6925,15 @@ final class MarcutAppTests: XCTestCase {
         _ = viewModel.drawableSessionRuns(width: 800)
         XCTAssertEqual(viewModel.sessionMergeCount, 2, "a resize is a real change")
 
+        // N1: the strip is keyed on the generation, not on the whole derived key.
+        // The search field and the severity filter cannot change a single run of it,
+        // so typing must not re-merge thousands of them.
+        viewModel.criteria.query = "rsid"
+        _ = viewModel.drawableSessionRuns(width: 800)
+        viewModel.criteria.severities = [.high]
+        _ = viewModel.drawableSessionRuns(width: 800)
+        XCTAssertEqual(viewModel.sessionMergeCount, 2, "filtering does not change the session strip")
+
         // A new report invalidates it: the same width over different runs must not
         // paint the old document.
         try viewModel.apply(makeInventoryJSON(sessions: [

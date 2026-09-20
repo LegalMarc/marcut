@@ -601,7 +601,12 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     private var cachedDrawableRuns: [SessionMapModel.Run] = []
     private var cachedDrawableRunsWidth: CGFloat?
-    private var cachedDrawableRunsKey: DerivedKey?
+    /// N1: the generation, not the whole `DerivedKey`. The merge reads
+    /// `sessionModel`, which is itself memoized on the generation alone (F9), so
+    /// keying this on the criteria and the snapshot too meant typing in the search
+    /// field re-merged a strip the search cannot change -- thousands of runs, on
+    /// every keystroke.
+    private var cachedDrawableRunsGeneration: Int?
     /// Bumped once per actual merge, so a test can assert the strip is not merging
     /// on every frame.
     private(set) var sessionMergeCount = 0
@@ -610,14 +615,15 @@ final class MetadataExplorerViewModel: ObservableObject {
     ///
     /// F2: `onContinuousHover` fires on every mouse move and re-draws the canvas,
     /// and merging is O(runs) over a document that can carry thousands of them.
-    /// Cached on (derived key, width): the merge depends on nothing else, so moving
-    /// the cursor across the strip re-paints without re-merging.
+    /// Cached on (generation, width): the merge depends on nothing else, so moving
+    /// the cursor across the strip -- or typing in the search field -- re-paints
+    /// without re-merging.
     func drawableSessionRuns(width: CGFloat) -> [SessionMapModel.Run] {
         recomputeIfNeeded()
-        if cachedDrawableRunsKey == derivedKey, cachedDrawableRunsWidth == width {
+        if cachedDrawableRunsGeneration == generation, cachedDrawableRunsWidth == width {
             return cachedDrawableRuns
         }
-        cachedDrawableRunsKey = derivedKey
+        cachedDrawableRunsGeneration = generation
         cachedDrawableRunsWidth = width
         sessionMergeCount += 1
         cachedDrawableRuns = sessionModel.drawableRuns(width: width)

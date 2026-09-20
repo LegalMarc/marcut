@@ -141,11 +141,20 @@ struct SessionStripView: View {
             GeometryReader { geometry in
                 ZStack(alignment: .topLeading) {
                     ForEach(model.partLabels(width: geometry.size.width)) { label in
+                        // N3: the rightmost label sits at its own tick, so a long
+                        // part name ran off the right edge of the strip and was
+                        // clipped by the window instead of by its own box. Bounding
+                        // each label by the space actually left to the right of its
+                        // tick truncates it visibly rather than cutting it off.
                         Text(label.text)
                             .font(.system(size: 9, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                            .fixedSize()
+                            .truncationMode(.middle)
+                            .frame(
+                                maxWidth: max(geometry.size.width - label.x, 24),
+                                alignment: .leading
+                            )
                             .offset(x: label.x)
                     }
                 }

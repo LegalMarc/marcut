@@ -68,7 +68,10 @@ final class BatchCoordinator {
             // when something else happened to publish. Every mutation goes through
             // this dictionary, so mirroring it here is the one place that cannot be
             // forgotten by a future caller.
-            let inFlight = !processingTasks.isEmpty
+            // N2: through the accessor, not a second copy of `!isEmpty`. It is the
+            // definition `DocumentRedactionViewModel.isBusyForPythonWork` documents,
+            // and having the mirror re-derive it left two places to change.
+            let inFlight = hasInFlightProcessingTasks
             guard inFlight != !oldValue.isEmpty else { return }
             publishHasInFlightProcessingTasks(inFlight)
         }
