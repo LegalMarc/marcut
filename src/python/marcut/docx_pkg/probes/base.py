@@ -213,6 +213,17 @@ class RemovalPlan:
     #: image relationship behind an ``a:blip @r:link``: dropping the
     #: attribute alone kept the address in the package.
     removed_relationship_ids: Dict[str, set] = field(default_factory=dict)
+    #: ``{referencing part -> relationship ids}`` pointing at a
+    #: header/footer part this scrub removed. Resolved in the plan phase
+    #: from the ``.rels`` parts alone, and consumed by
+    #: ``container.HeadersFootersProbe`` to drop the matching
+    #: ``w:headerReference``/``w:footerReference`` out of every ``w:sectPr``
+    #: that carries one -- the body's final section properties, a
+    #: paragraph-level ``w:pPr/w:sectPr`` in a multi-section document, and
+    #: the glossary document's own sections. A surviving reference is a
+    #: dangling ``r:id``, which ``validate_package`` reports as
+    #: ``SECTPR_HEADER_REF_DANGLING``.
+    removed_header_refs: Dict[str, set] = field(default_factory=dict)
     #: Bookmark names some field, hyperlink or ``REF``/``PAGEREF``
     #: instruction in *any* story part still points at (P5). Resolved once
     #: in the plan phase because the stream phase sees one entry at a time

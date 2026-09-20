@@ -35,7 +35,7 @@ from lxml import etree
 from .. import binary
 from ..opc.names import part_key
 from ..opc.package import PartKind
-from ..opc.refs import rel_ids_targeting
+from ..opc.refs import rel_ids_targeting, still_attached
 from ._util import qn
 from .base import (
     Action,
@@ -270,16 +270,6 @@ def _references_quarantined(element, rel_ids: Set[str]) -> bool:
     return False
 
 
-def _still_attached(element, root) -> bool:
-    """``element`` is still in ``root``'s tree, not inside an already-removed one."""
-    node = element
-    while node is not None:
-        if node is root:
-            return True
-        node = node.getparent()
-    return False
-
-
 def _replace_drawings(root, rel_ids: Set[str]) -> int:
     """Swap every picture container referencing ``rel_ids`` for a text run.
 
@@ -303,7 +293,7 @@ def _replace_drawings(root, rel_ids: Set[str]) -> int:
     replaced = 0
     for target in targets.values():
         parent = target.getparent()
-        if parent is None or not _still_attached(target, root):
+        if parent is None or not still_attached(target, root):
             continue
         index = parent.index(target)
         parent.insert(index, _placeholder_for(parent))

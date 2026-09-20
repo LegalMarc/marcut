@@ -141,12 +141,43 @@ OOXML_NAMESPACES: FrozenSet[str] = frozenset(
     | FOUNDATION_NAMESPACES
 )
 
+#: Microsoft namespaces that are *document content*, not an extension
+#: decoration of it. A ``schemas.microsoft.com`` host says who published a
+#: vocabulary, not whether removing it destroys the document -- and these
+#: three are the whole markup of a part, not an annotation inside one:
+#:
+#: * ``cx:`` (chartex) is the entire body of a modern chart part
+#:   (``word/charts/chartEx*.xml``: waterfall, funnel, treemap, box-and-
+#:   whisker, histogram, sunburst). Classifying it as an extension reduced
+#:   such a part to an empty ``<cx:chartSpace/>`` whenever
+#:   ``clean_microsoft_extension_xml`` was on -- the ``maximum`` preset and
+#:   the dataclass default -- silently deleting the chart from shipped
+#:   output (P6, same failure family as the P5 allow-list bug).
+#: * ``cs:`` (chartStyle) and ``c16``-era chart colour parts
+#:   (``word/charts/style*.xml``, ``colors*.xml``) are likewise whole parts.
+#:
+#: Matched by prefix because each is versioned per Office release.
+MS_CONTENT_PREFIXES = (
+    "http://schemas.microsoft.com/office/drawing/2014/chartex",
+    "http://schemas.microsoft.com/office/drawing/2015/9/8/chartex",
+    "http://schemas.microsoft.com/office/drawing/2012/chartStyle",
+    "http://schemas.microsoft.com/office/drawing/2011/diagram",
+)
+
 #: Microsoft's post-ECMA extension namespaces. Matched by prefix because
 #: they are versioned per Office release (``.../office/word/2010/wordml``,
-#: ``.../office/drawing/2014/chartex``, ...) and new ones keep appearing.
+#: ``.../office/drawing/2010/main``, ...) and new ones keep appearing.
+#:
+#: ``urn:schemas-microsoft-com:mac:vml`` is listed alongside them: it is
+#: the Mac build's VML extension, the same kind of thing as
+#: ``http://schemas.microsoft.com/office/mac/word/2008/main``, and
+#: classifying one as an extension and the other as a foreign fingerprint
+#: meant ``clean_nonstandard_xml`` and ``clean_microsoft_extension_xml``
+#: disagreed about the same authoring machine's markup.
 MS_EXTENSION_PREFIXES = (
     "http://schemas.microsoft.com/office/word/",
     "http://schemas.microsoft.com/office/",
+    "urn:schemas-microsoft-com:mac:",
 )
 
 #: The three buckets :func:`classify_namespace` returns.
@@ -158,11 +189,13 @@ FOREIGN = "foreign"
 def classify_namespace(namespace: str) -> str:
     """Return :data:`OOXML`, :data:`MS_EXTENSION` or :data:`FOREIGN`.
 
-    The allow-list wins over the Microsoft prefixes, so a namespace that
-    is both standardized and served from a ``schemas.microsoft.com`` host
-    would still be kept.
+    The allow-list and :data:`MS_CONTENT_PREFIXES` both win over
+    :data:`MS_EXTENSION_PREFIXES`, so a namespace that carries document
+    content is kept however it is hosted.
     """
     if namespace in OOXML_NAMESPACES:
+        return OOXML
+    if namespace.startswith(MS_CONTENT_PREFIXES):
         return OOXML
     if namespace.startswith(MS_EXTENSION_PREFIXES):
         return MS_EXTENSION

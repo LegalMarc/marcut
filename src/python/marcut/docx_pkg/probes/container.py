@@ -12,6 +12,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from ..opc.finalize import CANONICAL_CREATE_SYSTEM, CANONICAL_DATE_TIME
 from ..opc.package import PartKind
+from ..opc.refs import still_attached
 from ..opc.reltypes import is_ink_relationship_type
 from ..opc.targets import (
     is_file_path as _is_file_path,
@@ -22,6 +23,7 @@ from ..opc.targets import (
 from ..zip_postprocess import STANDARD_REL_PREFIXES
 from ._util import NS, part_xml
 from .base import (
+    Action,
     Category,
     FunctionProbe,
     InspectContext,
@@ -56,9 +58,6 @@ PART_PRESENCE: Tuple[
      ("word/activex/", "word/controls/"), (), "ActiveX Controls", Category.CONTAINER, Severity.MEDIUM),
     ("clean_document_versions", "container.versions", "word/versions*",
      ("word/versions",), (), "Document Versions", Category.TIMESTAMPS, Severity.HIGH),
-    ("clean_headers_footers", "container.headers_footers", "word/header*, word/footer*",
-     ("word/header", "word/footer"), (), "Headers & Footers",
-     Category.CONTENT_LEAKAGE, Severity.MEDIUM),
     ("clean_custom_xml_parts", "container.custom_xml_parts", "customXml/*",
      ("customxml/",), (), "Nuclear Option: Custom XML Parts",
      Category.CORRELATION_IDS, Severity.MEDIUM),
@@ -354,6 +353,7 @@ def build_probes() -> List[FunctionProbe]:
             ),
             _external_targets_inspect(predicate),
         ))
+    probes.append(HeadersFootersProbe())
     probes.extend([
         FunctionProbe(
             ProbeSpec(
@@ -461,3 +461,104 @@ def build_probes() -> List[FunctionProbe]:
         ),
     ])
     return probes
+
+
+# -- headers and footers --------------------------------------------------
+
+_W_NS = NS["w"]
+_HEADER_FOOTER_PREFIXES = ("word/header", "word/footer")
+#: The two ``w:sectPr`` children that point a section at a header/footer
+#: part. They appear in the body's trailing ``w:sectPr`` *and* in every
+#: paragraph-level ``w:pPr/w:sectPr`` of a multi-section document, and the
+#: glossary document has sections of its own.
+_SECTPR_REF_TAGS = (f"{{{_W_NS}}}headerReference", f"{{{_W_NS}}}footerReference")
+_R_ID_ATTR = f"{{{NS['r']}}}id"
+
+
+class HeadersFootersProbe:
+    """Header and footer parts, and the section references that point at them.
+
+    ``clean_headers_footers`` deletes the parts and (via ``_scrub_rels``)
+    their relationships. Until P6 nothing deleted the ``w:headerReference``
+    / ``w:footerReference`` elements that named them from the *stream*
+    side: the object-graph hardener did it for the main document only, and
+    on a path that skipped the hardener -- a bare ``rewrite_docx_zip``, or
+    a glossary document, which the hardener's ``self.doc`` never reaches --
+    the references survived their targets. That is a dangling ``r:id``,
+    which ``validate_package`` fails an output on
+    (``SECTPR_HEADER_REF_DANGLING``), so the scrub could produce a package
+    its own gate rejects.
+
+    Removing the reference rather than blanking it is what Word expects:
+    a section with no ``headerReference`` inherits the previous section's
+    header, or the default empty one for the first section.
+    """
+
+    id = "container.headers_footers"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="word/header*, word/footer* and their w:sectPr references",
+        category=Category.CONTENT_LEAKAGE,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_headers_footers",),
+        scope=Scope.PACKAGE_PLAN,
+        glossary_key="Headers & Footers",
+        parts=_HEADER_FOOTER_PREFIXES,
+        explanation=(
+            "Headers and footers carry firm names, matter numbers and draft "
+            "markings that the body text does not."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _part_presence_inspect(_HEADER_FOOTER_PREFIXES, ())(pkg, ctx)
+
+    def plan(self, zin, items, settings):
+        """Resolve, from the ``.rels`` parts alone, which relationship ids
+        in which part point at a header/footer this scrub removes."""
+        from ..opc.names import part_key
+        from ..opc.refs import rel_ids_targeting
+        from .base import RemovalPlan
+
+        plan = RemovalPlan()
+        if not settings.clean_headers_footers:
+            return plan
+        targets = {
+            part_key(item.filename) for item in items
+            if part_key(item.filename).startswith(_HEADER_FOOTER_PREFIXES)
+        }
+        for source, rel_ids in rel_ids_targeting(zin, items, targets).items():
+            plan.removed_header_refs.setdefault(source, set()).update(rel_ids)
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        if not settings.clean_headers_footers:
+            return False
+        rel_ids = plan.removed_header_refs.get(editor.name)
+        if not rel_ids:
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for tag in _SECTPR_REF_TAGS:
+            for element in list(root.iter(tag)):
+                if element.get(_R_ID_ATTR) not in rel_ids:
+                    continue
+                parent = element.getparent()
+                if parent is None or not still_attached(element, root):
+                    continue
+                parent.remove(element)
+                removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} section header/footer reference(s) to a removed part",
+            locator_value="w:sectPr/w:headerReference | w:footerReference",
+        )
+        return True

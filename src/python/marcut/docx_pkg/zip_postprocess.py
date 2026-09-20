@@ -31,7 +31,7 @@ from .opc.namespaces import (
     OOXML_NAMESPACES,
     should_remove_namespace,
 )
-from .opc.refs import rel_ids_targeting
+from .opc.refs import rel_ids_targeting, still_attached
 from .opc.reltypes import is_ink_relationship_type
 from .opc.targets import is_file_path, is_internal_url, is_unc_path, is_user_path
 from .settings import MetadataCleaningSettings
@@ -490,14 +490,6 @@ def _references_rel(element, rel_ids: Iterable[str]) -> bool:
     return any(ref.r_id in wanted for ref in iter_r_references(element))
 
 
-def _still_attached(element, root) -> bool:
-    """``element`` is still in ``root``'s tree, not inside an already-removed one."""
-    node = element
-    while node is not None:
-        if node is root:
-            return True
-        node = node.getparent()
-    return False
 
 
 def _object_placeholder_run():
@@ -551,7 +543,7 @@ def _prune_removed_object_refs(root, rel_ids) -> bool:
 
     for target in targets.values():
         parent = target.getparent()
-        if parent is None or not _still_attached(target, root):
+        if parent is None or not still_attached(target, root):
             continue
         index = parent.index(target)
         parent.remove(target)
@@ -968,6 +960,8 @@ def rewrite_docx_zip(
                 )
                 for part_name, rel_ids in produced.quarantine_refs.items():
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
+                for part_name, rel_ids in produced.removed_header_refs.items():
+                    plan.removed_header_refs.setdefault(part_name, set()).update(rel_ids)
                 for part_name, rel_ids in produced.removed_object_refs.items():
                     plan.removed_object_refs.setdefault(part_name, set()).update(rel_ids)
                 for rels_name, rel_ids in produced.removed_relationship_ids.items():

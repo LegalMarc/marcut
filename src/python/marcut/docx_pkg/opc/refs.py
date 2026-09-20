@@ -6,6 +6,10 @@ carries an ``rId`` (``r:id``, ``r:embed``, ``r:link``, ``r:pict``,
 dangling-reference detection and reference inventories never have to
 re-enumerate that list.
 
+:func:`still_attached` answers the other question every element-removing
+pass asks: is this node still in the tree, or inside a subtree an earlier
+step already detached?
+
 :func:`rel_ids_targeting` is the other direction -- the ``*.rels`` side --
 answering "which part references this one, under which ``rId``" for the
 plan phase of a removal (a quarantined image, a deleted embedding).
@@ -82,3 +86,21 @@ def rel_ids_targeting(zin, items, targets) -> Dict[str, Set[str]]:
             if part_key(resolve_target(name, target)) in targets:
                 references.setdefault(source, set()).add(rel_id)
     return references
+
+
+def still_attached(element, root) -> bool:
+    """Is ``element`` still inside ``root``'s tree?
+
+    A pass that removes elements while iterating a snapshot of the tree will
+    routinely revisit a node whose *ancestor* it already detached. Removing
+    it again -- or inserting a placeholder next to it -- would write into a
+    subtree that is no longer part of the document. Two identical private
+    copies of this walk existed (``zip_postprocess`` for OLE placeholders,
+    ``probes/media`` for quarantined pictures) before it moved here.
+    """
+    node = element
+    while node is not None:
+        if node is root:
+            return True
+        node = node.getparent()
+    return False

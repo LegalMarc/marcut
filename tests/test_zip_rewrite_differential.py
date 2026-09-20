@@ -408,9 +408,105 @@ def _is_expected_f1_difference(
             rel_ids = _removed_rel_ids(source_path, new_path, name)
             if not rel_ids:
                 return False
+            old_bytes, new_bytes = _compose_p6(kw, old_bytes, znew.read(name), rel_ids)
             try:
                 if _f1_normalized(old_bytes, rel_ids) != _f1_normalized(
-                    znew.read(name), rel_ids
+                    new_bytes, rel_ids
+                ):
+                    return False
+            except Exception:
+                return False
+    return True
+
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_SECTPR_REF_TAGS = (f"{{{_W_NS}}}headerReference", f"{{{_W_NS}}}footerReference")
+
+
+def _compose_p6(
+    kw: Dict[str, bool], old_bytes: bytes, new_bytes: bytes, rel_ids: set,
+) -> Tuple[bytes, bytes]:
+    """Apply the P6 normalization to both sides when it can apply at all.
+
+    ``clean_headers_footers`` is independent of the allow-list fix and of
+    F1, so all three can land in the same part -- a charted, multi-section
+    document with an OLE embedding. Each exception composes the others'
+    normalizations rather than failing the one that happened to run
+    second. A no-op when the setting is off or nothing references a
+    removed relationship, so composing it can never *widen* another
+    exception.
+    """
+    if not kw.get("clean_headers_footers") or not rel_ids:
+        return old_bytes, new_bytes
+    if b"headerReference" not in old_bytes and b"footerReference" not in old_bytes:
+        return old_bytes, new_bytes
+    try:
+        return (
+            _without_dead_section_refs(old_bytes, rel_ids),
+            _without_dead_section_refs(new_bytes, rel_ids),
+        )
+    except Exception:
+        return old_bytes, new_bytes
+
+
+def _without_dead_section_refs(data: bytes, rel_ids: set):
+    """A part with every section header/footer reference to a *removed*
+    relationship dropped. A no-op on the new side; exactly the P6 fix on
+    the old one."""
+    from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+    root = _safe_fromstring(data)
+    for tag in _SECTPR_REF_TAGS:
+        for element in list(root.iter(tag)):
+            if element.get(f"{{{_R_NS}}}id") in rel_ids:
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+    return _canonical(root)
+
+
+def _is_expected_p6_header_ref_difference(
+    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str],
+    source_path: Path,
+) -> bool:
+    """The fourth documented exception, P6 (plan item 10).
+
+    ``clean_headers_footers`` deletes ``word/header*``/``word/footer*`` and
+    their relationships. The frozen copy stopped there, so every
+    ``w:headerReference``/``w:footerReference`` that named one stayed
+    behind with an ``r:id`` pointing at nothing -- the same dangling-
+    reference failure as F1, reported by ``opc/validate.py`` as
+    ``SECTPR_HEADER_REF_DANGLING``, and reachable under the default
+    settings and the ``maximum`` preset. The new code removes those
+    references in the stream pass, in every ``w:sectPr`` that carries one:
+    the body's trailing section properties, a paragraph-level
+    ``w:pPr/w:sectPr`` in a multi-section document, and the glossary
+    document's own sections.
+
+    Narrow on the same axes as F1: allowed only with
+    ``clean_headers_footers`` on; only in a part the fix rewrites; only
+    for relationship ids the rewrite genuinely removed, read off the input
+    and output ``.rels``; only when the old side actually carried such a
+    reference, so an unrelated difference cannot ride along on a no-op;
+    and only when both sides agree once both are normalized the same way,
+    so any difference *outside* those references is still a regression.
+    """
+    if not kw.get("clean_headers_footers"):
+        return False
+    with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
+        for name in differing:
+            if not name.endswith(".xml") or name.endswith(".rels"):
+                return False
+            old_bytes = zold.read(name)
+            if b"headerReference" not in old_bytes and b"footerReference" not in old_bytes:
+                return False
+            rel_ids = _removed_rel_ids(source_path, new_path, name)
+            if not rel_ids:
+                return False
+            try:
+                if _without_dead_section_refs(old_bytes, rel_ids) != (
+                    _without_dead_section_refs(znew.read(name), rel_ids)
                 ):
                     return False
             except Exception:
@@ -486,6 +582,11 @@ def _is_expected_namespace_allowlist_difference(
                 remove_ms=bool(kw.get("clean_microsoft_extension_xml")),
             )
             old_bytes, new_bytes = _canonical(old_root), _canonical(new_root)
+            if old_bytes == new_bytes:
+                continue
+            old_bytes, new_bytes = _compose_p6(
+                kw, old_bytes, new_bytes, _removed_rel_ids(source_path, new_path, name)
+            )
             if old_bytes == new_bytes:
                 continue
             # The allow-list fix and F1 can land in the same part (a
@@ -882,6 +983,12 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
             explained = [
                 n for n in rest
                 if _is_expected_namespace_allowlist_difference(kw, a, b, [n], src)
+            ]
+            rest = [n for n in rest if n not in explained]
+        if rest:
+            explained = [
+                n for n in rest
+                if _is_expected_p6_header_ref_difference(kw, a, b, [n], src)
             ]
             rest = [n for n in rest if n not in explained]
         if _media_differences_explained(kw, media, a, b) and (
