@@ -573,6 +573,31 @@ final class MetadataExplorerViewModel: ObservableObject {
         return cachedSortedSessions
     }
 
+    private var cachedDrawableRuns: [SessionMapModel.Run] = []
+    private var cachedDrawableRunsWidth: CGFloat?
+    private var cachedDrawableRunsKey: DerivedKey?
+    /// Bumped once per actual merge, so a test can assert the strip is not merging
+    /// on every frame.
+    private(set) var sessionMergeCount = 0
+
+    /// The runs the strip actually paints at `width`, merged once and cached.
+    ///
+    /// F2: `onContinuousHover` fires on every mouse move and re-draws the canvas,
+    /// and merging is O(runs) over a document that can carry thousands of them.
+    /// Cached on (derived key, width): the merge depends on nothing else, so moving
+    /// the cursor across the strip re-paints without re-merging.
+    func drawableSessionRuns(width: CGFloat) -> [SessionMapModel.Run] {
+        recomputeIfNeeded()
+        if cachedDrawableRunsKey == derivedKey, cachedDrawableRunsWidth == width {
+            return cachedDrawableRuns
+        }
+        cachedDrawableRunsKey = derivedKey
+        cachedDrawableRunsWidth = width
+        sessionMergeCount += 1
+        cachedDrawableRuns = sessionModel.drawableRuns(width: width)
+        return cachedDrawableRuns
+    }
+
     /// Selecting a session, or selecting nothing. Clicking the selected session
     /// again clears it, so there is always a way back to "show me all of them"
     /// without hunting for a Clear button.

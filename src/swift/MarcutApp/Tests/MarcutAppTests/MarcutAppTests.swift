@@ -6339,6 +6339,36 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// Hover re-draws the canvas on every mouse move, so merging the strip's runs
+    /// per frame would make hovering a long document quadratic in nothing useful.
+    /// The merge is cached on (generation, width).
+    func testSessionDrawableRunsAreMergedOncePerWidth() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": (0 ..< 200).map { [$0 % 2, 1] },
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let first = viewModel.drawableSessionRuns(width: 400)
+        XCTAssertEqual(viewModel.sessionMergeCount, 1)
+        XCTAssertEqual(viewModel.drawableSessionRuns(width: 400), first)
+        _ = viewModel.drawableSessionRuns(width: 400)
+        XCTAssertEqual(viewModel.sessionMergeCount, 1, "repeated hover frames re-use the merge")
+
+        _ = viewModel.drawableSessionRuns(width: 800)
+        XCTAssertEqual(viewModel.sessionMergeCount, 2, "a resize is a real change")
+
+        // A new report invalidates it: the same width over different runs must not
+        // paint the old document.
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00C3")],
+            "paragraph_sessions_rle": [[0, 4]],
+        ]))
+        XCTAssertEqual(viewModel.drawableSessionRuns(width: 400).map(\.length), [4])
+        XCTAssertEqual(viewModel.sessionMergeCount, 3)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

@@ -89,7 +89,7 @@ struct SessionStripView: View {
         var surface = GraphicsContextStripSurface(context: context)
         SessionStripRenderer(
             model: model,
-            runs: model.drawableRuns(width: size.width),
+            runs: viewModel.drawableSessionRuns(width: size.width),
             opacity: viewModel.sessionOpacity(forSession:),
             focusedParagraph: focusedParagraph
         )
