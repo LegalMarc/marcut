@@ -314,6 +314,21 @@ final class ProcessRunner {
                 htmlURL = await outputArtifactManager.generateScrubHTMLIfMissing(at: reportURL)
             }
 
+            // F8: a second Re-inspect in the same Verification window registers a
+            // fresh record over the old one. Without this the previous run's
+            // temporary report JSON and HTML were orphaned in the temp directory --
+            // files that can carry original document text, left with nothing
+            // pointing at them. Removed before the re-register, and only the files
+            // this run is actually replacing.
+            let superseded = metadataInventoryStore.record(for: item.id, kind: kind)
+            if superseded != nil {
+                ReportBurner.removeSupersededReport(
+                    jsonURL: superseded?.jsonURL,
+                    htmlURL: superseded?.htmlURL,
+                    keeping: Set([reportURL, htmlURL].compactMap { $0 })
+                )
+            }
+
             recordInventory(
                 result,
                 for: item,

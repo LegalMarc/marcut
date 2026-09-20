@@ -195,6 +195,47 @@ enum ReportBurner {
         )
     }
 
+    /// Removes a report this app itself just superseded, without the secure-erase
+    /// overwrite.
+    ///
+    /// F8: pressing Re-inspect again in a Verification window registers a fresh
+    /// `.postScrubInspect` record over the old one, and the previous run's temporary
+    /// report JSON and HTML were simply orphaned in the temp directory -- files that
+    /// can contain original document text, left behind with nothing pointing at
+    /// them. This is a plain delete, not `secureEraseFile(at:)`: a burn is the user
+    /// saying "destroy this", where the overwrite is the point, whereas this is
+    /// ordinary housekeeping of a file the app wrote seconds ago and has replaced.
+    /// Overwriting on every re-inspection would also mean a random-byte write over
+    /// the whole report each time.
+    ///
+    /// Returns the URLs it actually removed, so a caller can log or assert on them.
+    @discardableResult
+    static func removeSupersededReport(jsonURL: URL?, htmlURL: URL?, keeping survivors: Set<URL>) -> [URL] {
+        let fm = FileManager.default
+        var removed: [URL] = []
+        var seen = Set<URL>()
+        let keep = Set(survivors.map { $0.standardizedFileURL })
+        for url in [jsonURL, htmlURL].compactMap({ $0 }) {
+            let standardized = url.standardizedFileURL
+            guard !keep.contains(standardized), seen.insert(standardized).inserted else { continue }
+            // A directory or a symlink is not something this method wrote, so it is
+            // not something this method removes.
+            let values = try? standardized.resourceValues(forKeys: [.isRegularFileKey])
+            guard values?.isRegularFile == true, fm.fileExists(atPath: standardized.path) else { continue }
+            do {
+                try fm.removeItem(at: standardized)
+                removed.append(standardized)
+            } catch {
+                DebugLogger.shared.log(
+                    "Could not remove superseded report \(standardized.lastPathComponent): "
+                        + error.localizedDescription,
+                    component: "ReportBurner"
+                )
+            }
+        }
+        return removed
+    }
+
     /// The HTML and JSON siblings of a report URL that actually exist on disk.
     static func reportRelatedFiles(for url: URL) -> [URL] {
         let baseURL = url.deletingPathExtension()

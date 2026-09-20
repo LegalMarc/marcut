@@ -6819,6 +6819,109 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNotNil(viewModel.packageActionMessage)
     }
 
+    /// F8: pressing Re-inspect again registered a fresh `.postScrubInspect` record
+    /// over the old one and orphaned the previous run's temporary report JSON and
+    /// HTML -- files that can carry original document text, left in the temp
+    /// directory with nothing pointing at them.
+    func testRepeatedReinspectRemovesTheSupersededTemporaryReport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+
+        let first = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed, item: item, kind: .postScrubInspect, runner: runner
+        )
+        XCTAssertTrue(first)
+        let firstRecord = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect)
+        )
+        let firstJSON = try XCTUnwrap(firstRecord.jsonURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstJSON.path))
+
+        // The report file name carries a timestamp to the minute, so two runs in
+        // the same minute would reuse the same path and there would be nothing to
+        // supersede. Rename the first run's file so the second writes a new one,
+        // which is what a re-inspection a minute later does.
+        let renamedJSON = firstJSON.deletingLastPathComponent()
+            .appendingPathComponent("earlier " + firstJSON.lastPathComponent)
+        try FileManager.default.moveItem(at: firstJSON, to: renamedJSON)
+        let renamedHTML = renamedJSON.deletingPathExtension().appendingPathExtension("html")
+        try Data("<html-ish>".utf8).write(to: renamedHTML)
+        _ = viewModel.metadataInventoryStore.register(
+            documentID: item.id,
+            kind: .postScrubInspect,
+            inventory: nil,
+            header: firstRecord.header,
+            jsonURL: renamedJSON,
+            htmlURL: renamedHTML,
+            scrubbedOutputURL: scrubbed
+        )
+
+        let second = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed, item: item, kind: .postScrubInspect, runner: runner
+        )
+        XCTAssertTrue(second)
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: renamedJSON.path),
+            "the superseded report JSON must not be left orphaned in the temp directory"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: renamedHTML.path),
+            "nor its HTML sibling"
+        )
+        let secondRecord = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect)
+        )
+        let secondJSON = try XCTUnwrap(secondRecord.jsonURL)
+        XCTAssertNotEqual(secondJSON, renamedJSON)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: secondJSON.path),
+            "the report the new record points at is still there"
+        )
+    }
+
+    /// The removal never touches a file the replacement itself is using, which is
+    /// what happens when two re-inspections land in the same clock minute and
+    /// therefore resolve to the same report path.
+    func testSupersededReportRemovalKeepsTheReplacementsOwnFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let json = dir.appendingPathComponent("report.json")
+        let html = dir.appendingPathComponent("report.html")
+        let survivor = dir.appendingPathComponent("kept.json")
+        for url in [json, html, survivor] {
+            try Data("x".utf8).write(to: url)
+        }
+
+        let removed = ReportBurner.removeSupersededReport(
+            jsonURL: json, htmlURL: html, keeping: [html]
+        )
+        XCTAssertEqual(removed, [json.standardizedFileURL])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: html.path), "a file the replacement reuses stays")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: survivor.path))
+
+        // Idempotent, and a directory handed to it by mistake is left alone.
+        XCTAssertEqual(ReportBurner.removeSupersededReport(jsonURL: json, htmlURL: nil, keeping: []), [])
+        XCTAssertEqual(ReportBurner.removeSupersededReport(jsonURL: dir, htmlURL: nil, keeping: []), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+    }
+
     /// F2: a re-inspection succeeded silently -- its Verification record was
     /// reachable only by going back to the document row and pressing Explore again,
     /// so the reader stayed on the report they had already read. The launcher
