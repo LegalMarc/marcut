@@ -428,6 +428,59 @@ class TestBinaryScanning:
         encodings = {r.encoding for r in residuals if r.part.endswith("oleObject2.bin")}
         assert "utf-16le" in encodings
 
+    def test_an_odd_aligned_utf_16le_hit_is_found_with_its_byte_range(self, tmp_path):
+        """F3: nothing aligns strings inside a CFB stream."""
+        token = "LEAKUSERNAME"
+        payload = b"\x00" + token.encode("utf-16-le") + b"\x00\x00"
+        path = self._with_binary(
+            tmp_path, "word/embeddings/odd.bin", payload, filename="odd.docx"
+        )
+        tokens = _token_set(Token(text=token, token_class="username"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part.endswith("odd.bin"))
+        assert hit.encoding == "utf-16le"
+        assert hit.locator.value == f"1:{1 + 2 * len(token)}"
+        assert hit.count == 1
+
+    def test_a_token_straddling_a_window_boundary_is_found_exactly_once(self, tmp_path):
+        """F3/F11: the windows overlap so the token is seen whole, and the
+        overlap is not counted twice."""
+        from marcut.docx_pkg.residuals import WINDOW_OVERLAP
+
+        token = "LEAKSTRADDLE"
+        offset = WINDOW_OVERLAP - len(token) // 2
+        payload = bytearray(b"\x00" * (WINDOW_OVERLAP * 3))
+        payload[offset:offset + len(token)] = token.encode("ascii")
+        path = self._with_binary(
+            tmp_path, "word/embeddings/straddle.bin", bytes(payload),
+            filename="straddle.docx",
+        )
+        tokens = _token_set(Token(text=token, token_class="username"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hits = [r for r in residuals if r.part.endswith("straddle.bin")]
+        assert len(hits) == 1
+        assert hits[0].count == 1
+        assert hits[0].locator.value == f"{offset}:{offset + len(token)}"
+
+    def test_a_token_in_the_overlap_is_not_counted_twice(self, tmp_path):
+        from marcut.docx_pkg.residuals import WINDOW_OVERLAP
+
+        token = "LEAKOVERLAP"
+        offset = WINDOW_OVERLAP + 100
+        payload = bytearray(b"\x00" * (WINDOW_OVERLAP * 4))
+        payload[offset:offset + len(token)] = token.encode("ascii")
+        path = self._with_binary(
+            tmp_path, "word/embeddings/overlap.bin", bytes(payload),
+            filename="overlap.docx",
+        )
+        tokens = _token_set(Token(text=token, token_class="username"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part.endswith("overlap.bin"))
+        assert hit.count == 1
+
     def test_nested_package_is_scanned(self, tmp_path):
         inner = io.BytesIO()
         with zipfile.ZipFile(inner, "w") as zf:

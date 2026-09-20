@@ -1509,16 +1509,23 @@ def _leak_jpeg() -> bytes:
 
 
 def _leak_ole_bytes() -> bytes:
-    """An OLE payload carrying the token in both encodings the scan reads."""
+    """An OLE payload carrying the token in both encodings the scan reads.
+
+    The UTF-16LE copy sits at a deliberately *odd* offset (F3). Nothing
+    inside a CFB stream aligns its strings to an even boundary, so a
+    scanner that decodes UTF-16 only from even offsets would see the
+    ASCII copy, report a clean pass, and miss the other half of what
+    Windows actually wrote.
+    """
     token = LEAK_TOKENS["ole"]
-    return (
+    head = (
         b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
         + b"\x00" * 8
         + token.encode("ascii")
-        + b"\x00" * 4
-        + token.encode("utf-16-le")
-        + b"\x00" * 4
     )
+    padding = b"\x00" * (4 if len(head) % 2 else 5)
+    assert (len(head) + len(padding)) % 2 == 1, "the UTF-16 copy must be odd-aligned"
+    return head + padding + token.encode("utf-16-le") + b"\x00" * 4
 
 
 def _leak_nested_docx() -> bytes:

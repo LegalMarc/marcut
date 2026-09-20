@@ -685,26 +685,48 @@ def _scan_binary(data: bytes, tokens: TokenSet, state: _ScanState, *, part: str,
     Windows writes most of the strings that end up inside a binary part
     (an OLE property set, a CFB stream, an EMF comment) as UTF-16LE, and
     the rest as Latin-1; decoding both is the only way to see either.
+
+    Two things a naive window loop gets wrong, and this one does not (F3):
+
+    * A UTF-16LE string is only readable when the decode starts on its own
+      parity. Nothing aligns an OLE stream's strings to an even offset, so
+      each window is decoded at both parities and the shift is carried
+      into the reported byte range.
+    * Successive windows overlap by ``WINDOW_OVERLAP`` so a token that
+      straddles a boundary is still seen whole. Recording every hit would
+      then count the tokens in the overlap twice, inflating ``count``, so
+      a window records only the hits that *start* in its own non-overlap
+      region -- which the next window's region continues exactly. The
+      final window has no successor and keeps everything to the end.
     """
     window = max(WINDOW_OVERLAP * 2, WINDOW_OVERLAP + 1)
     step = window - WINDOW_OVERLAP
-    for start in range(0, max(len(data), 1), step):
+    size = len(data)
+    for start in range(0, max(size, 1), step):
         chunk = data[start:start + window]
         if not chunk:
             break
-        for encoding, decoded in (
-            ("ascii", chunk.decode("latin-1", "replace")),
-            ("utf-16le", chunk.decode("utf-16-le", "replace")),
+        final = start + window >= size
+        limit = size if final else start + step
+        for encoding, shift, decoded in (
+            ("ascii", 0, chunk.decode("latin-1", "replace")),
+            ("utf-16le", 0, chunk.decode("utf-16-le", "replace")),
+            ("utf-16le", 1, chunk[1:].decode("utf-16-le", "replace")),
         ):
+            width = 2 if encoding == "utf-16le" else 1
             for token, offset in tokens.find(decoded):
-                byte_offset = start + (offset * 2 if encoding == "utf-16le" else offset)
+                byte_offset = start + shift + offset * width
+                if byte_offset >= limit:
+                    continue
                 state.record(
                     token, part=part, encoding=encoding,
                     locator_kind=LocatorKind.BYTE_RANGE,
-                    locator_value=f"{byte_offset}:{byte_offset + len(token.text)}",
+                    locator_value=(
+                        f"{byte_offset}:{byte_offset + len(token.text) * width}"
+                    ),
                     nested_path=nested_path,
                 )
-        if len(chunk) < window:
+        if final:
             break
 
 
