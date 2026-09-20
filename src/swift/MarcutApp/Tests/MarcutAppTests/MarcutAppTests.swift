@@ -6185,13 +6185,63 @@ final class MarcutAppTests: XCTestCase {
     }
 
     func testPackageTreeSplitsNestedNamesOnTheBangSeparator() {
-        let plain = PackageTreeBuilder.segments(of: "word/media/image1.png")
+        let plain = PackageTreeBuilder.segments(
+            of: "word/media/image1.png", partNames: [], nestedDepth: 0
+        )
         XCTAssertEqual(plain.segments, ["word", "media", "image1.png"])
         XCTAssertTrue(plain.nestedPackageIndices.isEmpty)
 
-        let nested = PackageTreeBuilder.segments(of: "word/embeddings/o.bin!word/document.xml")
+        let nested = PackageTreeBuilder.segments(
+            of: "word/embeddings/o.bin!word/document.xml",
+            partNames: ["word/embeddings/o.bin"],
+            nestedDepth: 1
+        )
         XCTAssertEqual(nested.segments, ["word", "embeddings", "o.bin", "word", "document.xml"])
         XCTAssertEqual(nested.nestedPackageIndices, [2], "the entry before the ! is the nested package")
+    }
+
+    /// F5: `!` is a legal character in a ZIP entry name. Splitting on every one of
+    /// them turned `word/media/image!1.png` into a folder `image` holding a part
+    /// `1.png` -- a directory the package does not have, and the real part's name
+    /// lost. A `!` is a boundary only when what precedes it is itself a part of the
+    /// package, or the part is already flagged nested.
+    func testPackageTreeTreatsALiteralBangAsPartOfTheName() throws {
+        let literal = PackageTreeBuilder.segments(
+            of: "word/media/image!1.png", partNames: ["word/media/image!1.png"], nestedDepth: 0
+        )
+        XCTAssertEqual(literal.segments, ["word", "media", "image!1.png"])
+        XCTAssertTrue(literal.nestedPackageIndices.isEmpty, "nothing named `word/media/image` contains it")
+
+        // `nested_depth > 0` is the producer saying the same thing the container
+        // lookup would have, for a package whose container is not itself listed.
+        let declared = PackageTreeBuilder.segments(
+            of: "o.bin!word/document.xml", partNames: [], nestedDepth: 1
+        )
+        XCTAssertEqual(declared.segments, ["o.bin", "word", "document.xml"])
+        XCTAssertEqual(declared.nestedPackageIndices, [0])
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/image!1.png", kind: "media"),
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+            ])]
+        )
+        let tree = PackageTreeBuilder.build(
+            package: inventory.package, diff: nil, observations: [], snapshot: .before
+        )
+        XCTAssertNotNil(
+            tree.node(forPart: "word/media/image!1.png"),
+            "the part is reachable under its real name"
+        )
+        XCTAssertEqual(
+            tree.roots.first { $0.name == "word" }?.children?.first { $0.name == "media" }?
+                .children?.map(\.name),
+            ["image!1.png"],
+            "no invented `image` folder"
+        )
+        XCTAssertEqual(
+            tree.ancestorIDs(ofPart: "word/media/image!1.png"), ["word", "word/media"]
+        )
     }
 
     /// Each part carries what the contract's `diff` says the scrub did to it.
