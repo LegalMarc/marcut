@@ -117,7 +117,6 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-
     static func sections(in group: ExplorerSectionGroup) -> [ExplorerSection] {
         allCases.filter { $0.group == group }
     }

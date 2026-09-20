@@ -53,7 +53,6 @@ struct ExplorerActions {
     var reinspectScrubbedOutput: (() async -> Bool)?
 }
 
-
 /// One category tile on the Overview.
 struct ExplorerCategoryCard: Identifiable, Equatable {
     let category: InventoryCategory
@@ -180,7 +179,6 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// disabled rather than queued twice.
     @Published private(set) var isReinspecting = false
 
-
     /// Set when a jump names a setting this build does not have; the view shows it
     /// as an alert and clears it.
     @Published var settingUnavailableMessage: String?
@@ -284,7 +282,6 @@ final class MetadataExplorerViewModel: ObservableObject {
     }
 
     func fail(_ message: String) {
-
         generation += 1
         derivedKey = nil
         state = .failed(message)
@@ -314,7 +311,6 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedCorrelationIDs: [InventoryCorrelationID] = []
     private var cachedContentLeaks: [InventoryContentLeak] = []
     private var cachedPackageTree = PackageTreeBuilder.Tree.empty
-
 
     /// Bumped once per actual recomputation (a cache miss), not per access.
     /// Internal (not private) so a test can assert that repeated access with an
@@ -412,7 +408,6 @@ final class MetadataExplorerViewModel: ObservableObject {
             observations: inventory.observations,
             snapshot: snapshot
         )
-
 
         // F7: section badges must equal what the section body actually shows --
         // computed after the snapshot/search-filtered collections above exist,
@@ -552,7 +547,6 @@ final class MetadataExplorerViewModel: ObservableObject {
     }
 
     // MARK: Exported part bytes
-
 
     /// The on-disk file the report exported this part to, or `nil` when the report
     /// exported nothing for it or the path escapes the report directory.
@@ -916,7 +910,6 @@ final class MetadataExplorerViewModel: ObservableObject {
             revealUnavailableMessage = "This observation is not visible in either snapshot and cannot be shown."
         }
     }
-
 
     /// Jumps to Observations filtered to one category -- what an Overview category
     /// card does.

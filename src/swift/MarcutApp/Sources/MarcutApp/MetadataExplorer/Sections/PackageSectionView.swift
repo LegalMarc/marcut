@@ -90,7 +90,6 @@ struct PackageSectionView: View {
                 // `selectedPartName` and leave the inspector with nothing to show.
                 row(node)
                     .tag(node.partName as String?)
-
             }
         }
         .accessibilityIdentifier("explorer.package.tree")

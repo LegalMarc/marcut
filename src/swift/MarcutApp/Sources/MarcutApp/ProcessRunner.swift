@@ -339,7 +339,6 @@ final class ProcessRunner {
 
     // MARK: - Metadata scrub
 
-
     /// Process a single document for metadata-only scrubbing
     func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
         defer {
@@ -570,7 +569,6 @@ final class ProcessRunner {
     /// still resolving.
     @discardableResult
     func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
-
         // Show immediate progress indication on main thread
         await MainActor.run {
             item.status = .processing
@@ -633,7 +631,6 @@ final class ProcessRunner {
             return nil
         }
 
-
         if settings.mode.usesLLM {
             guard backend == "ollama" else {
                 DebugLogger.shared.log(
@@ -646,7 +643,6 @@ final class ProcessRunner {
                     updateState()
                 }
                 return nil
-
             }
         }
 
@@ -664,7 +660,6 @@ final class ProcessRunner {
                     updateState()
                 }
                 return nil
-
             }
         }
 
@@ -1054,7 +1049,6 @@ final class ProcessRunner {
         registerProcessingTask(item.id, completionTask)
         return completionTask
     }
-
 
     private func awaitPythonOutcome(
         _ resultTask: Task<PythonRunOutcome, Never>,

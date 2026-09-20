@@ -118,7 +118,6 @@ extension DocumentRedactionViewModel {
         )
     }
 
-
     /// Opens the explorer for a single-document Extract Metadata run, behind
     /// `DefaultsKey.autoOpenMetadataExplorer` (default on).
     ///

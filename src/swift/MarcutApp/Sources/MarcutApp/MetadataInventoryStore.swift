@@ -94,7 +94,6 @@ final class MetadataInventoryStore: ObservableObject {
         }
     }
 
-
     struct RecordID: Hashable {
         let documentID: UUID
         let kind: Kind
