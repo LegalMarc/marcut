@@ -1064,6 +1064,39 @@ class TestNestedPackagesAndExports:
         explorer_parts = report["deep_explorer"]["pre"]["parts"]
         assert not [p for p in explorer_parts if p.get("nested_depth", 0) > 1]
 
+    def test_embedded_software_reaches_the_fingerprint_evidence(self, embedded):
+        """Q2: the CompObj ProgID and an embedding's own producer.
+
+        ``kind="software"`` observations from inside an embedded object
+        used to go nowhere: the fingerprint is built from a scan of the
+        outer package's parts, which cannot see them.
+        """
+        inventory = build_inventory(
+            embedded, None, MetadataCleaningSettings(), mode="inspect"
+        )
+
+        evidence = " | ".join(inventory.software_fingerprint.evidence)
+        assert "CompObj ProgID" in evidence, evidence
+        assert "Excel.Sheet.8" in evidence, evidence
+
+    def test_a_nested_packages_application_reaches_the_fingerprint(self, tmp_path):
+        """Q2: a nested document's producer is a fingerprint of its own."""
+        from tests import binary_fixtures as bfx
+
+        nested = bfx.build_minimal_docx(application="Marcut Nested Excel 42")
+        path = tmp_path / "nested_app.docx"
+        path.write_bytes(
+            bfx.build_minimal_docx(embedded={"word/embeddings/inner.docx": nested})
+        )
+
+        inventory = build_inventory(
+            str(path), None, MetadataCleaningSettings(), mode="inspect"
+        )
+
+        evidence = " | ".join(inventory.software_fingerprint.evidence)
+        assert "Marcut Nested Excel 42" in evidence, evidence
+        assert "inner.docx" in evidence, evidence
+
     def test_export_path_is_absent_without_the_deep_explorer(self, embedded, tmp_path, monkeypatch):
         from marcut.pipeline import metadata_report_only
 

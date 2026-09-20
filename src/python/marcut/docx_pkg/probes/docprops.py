@@ -91,6 +91,11 @@ APP_PROPERTIES: Tuple[
 
 _IDENTITY_CATEGORIES = {Category.IDENTITY, Category.ORGANIZATION}
 
+#: ``docProps/app.xml`` elements that name the producing software. Carried
+#: on the finding so the inventory can fingerprint a *nested* package's
+#: producer, which no scan of the outer package can see (Q2).
+_SOFTWARE_TAGS = frozenset({"Application", "AppVersion"})
+
 
 def _core_inspect(path: str, category: Category) -> Callable[[Any, InspectContext], List[ProbeFinding]]:
     def inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
@@ -153,6 +158,8 @@ def _app_inspect(tags: Tuple[str, ...], category: Category) -> Callable[[Any, In
                     # F20: cheap, concrete evidence -- the element name.
                     evidence=[f"ep:{tag}"],
                 )
+                if tag in _SOFTWARE_TAGS:
+                    finding.software_values = [(tag, value)]
                 if category is Category.ORGANIZATION:
                     finding.identity_values = [("org", value)]
                 elif category is Category.IDENTITY:

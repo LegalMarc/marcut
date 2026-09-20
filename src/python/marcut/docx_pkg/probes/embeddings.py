@@ -88,6 +88,9 @@ _OPC_MARKER = "[Content_Types].xml"
 _IDENTITY_KINDS = {"identity"}
 _TIMELINE_KINDS = {"timestamp"}
 _LOCATION_KINDS = {"path"}
+#: Observation kinds that name software rather than a person: the
+#: ``CompObj`` ProgID and user type, a PDF's ``/Creator``/``/Producer``.
+_SOFTWARE_KINDS = {"software"}
 
 #: Per-thread recursion depth, so a nested ``rewrite_docx_zip`` (which
 #: builds its own context) still knows how deep it is.
@@ -178,6 +181,7 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
     identity_values: List[Tuple[str, str]] = []
     timeline_values: List[Tuple[str, ...]] = []
     location_values: List[str] = []
+    software_values: List[Tuple[str, str]] = []
     for observation in observations:
         value = observation.value
         if not value:
@@ -188,6 +192,8 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
             timeline_values.append((observation.label, value))
         elif observation.kind in _LOCATION_KINDS:
             location_values.append(value)
+        elif observation.kind in _SOFTWARE_KINDS:
+            software_values.append((observation.label, value))
     severity = min(
         (o.severity for o in observations),
         key=lambda s: ("critical", "high", "medium", "low", "info").index(s.value),
@@ -204,6 +210,7 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
         identity_values=identity_values,
         timeline_values=timeline_values,
         location_values=location_values,
+        software_values=software_values,
     )]
 
 
@@ -284,6 +291,7 @@ def _rehome(finding: ProbeFinding, probe, nested_path: str, outer_part: str) -> 
         identity_values=finding.identity_values,
         timeline_values=finding.timeline_values,
         location_values=finding.location_values,
+        software_values=finding.software_values,
         nested_path=f"{nested_path}!{inner}",
     )
 

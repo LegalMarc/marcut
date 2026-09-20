@@ -95,6 +95,12 @@ class ProbeFinding:
     #: 2-tuple probes need no change.
     timeline_values: List[Tuple[str, ...]] = field(default_factory=list)
     location_values: List[str] = field(default_factory=list)
+    #: ``(label, value)`` naming software this surface identifies -- an
+    #: embedding's ``CompObj`` ProgID, a nested package's ``Application`` /
+    #: ``AppVersion``. The inventory routes these into
+    #: ``software_fingerprint.evidence`` (Q2), where a *nested* document's
+    #: producer is as much a fingerprint as the outer document's.
+    software_values: List[Tuple[str, str]] = field(default_factory=list)
     #: ``"outer/part!inner/path"`` when this finding came from inside a
     #: nested package (P4). It reaches the inventory as
     #: ``Locator.nested_path``, which the Swift explorer's Package tree

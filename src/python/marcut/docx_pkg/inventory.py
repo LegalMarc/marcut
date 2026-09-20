@@ -619,6 +619,44 @@ def _forensic_findings_for_inventory(
     return carried
 
 
+#: Cap on fingerprint evidence lines contributed by embedded objects, so a
+#: document full of embeddings cannot flood the fingerprint.
+MAX_EMBEDDED_SOFTWARE_EVIDENCE = 20
+
+
+def _embedded_software_evidence(
+    findings_by_probe: Dict[str, List[ProbeFinding]]
+) -> List[str]:
+    """Software named by something *inside* the package (Q2).
+
+    An embedded object's ``CompObj`` ProgID says which application Word
+    activates it with, and a nested package's ``docProps/app.xml`` names
+    the application that wrote *that* document -- both are producer
+    evidence, and neither is visible to a scan of the outer package's own
+    parts. Only nested or embedded findings contribute: the outer
+    document's own ``Application``/``AppVersion`` are already read directly
+    by :func:`_software_fingerprint`, and listing them twice would say
+    nothing new.
+    """
+    from .probes.embeddings import PROBE_ID as EMBEDDINGS_PROBE_ID
+
+    evidence: List[str] = []
+    for probe_id, findings in sorted(findings_by_probe.items()):
+        for finding in findings:
+            if not finding.software_values:
+                continue
+            if not finding.nested_path and probe_id != EMBEDDINGS_PROBE_ID:
+                continue
+            where = finding.nested_path or finding.part or probe_id
+            for label, value in finding.software_values:
+                line = f"{where} {label}: {value}"
+                if line not in evidence:
+                    evidence.append(line)
+                if len(evidence) >= MAX_EMBEDDED_SOFTWARE_EVIDENCE:
+                    return evidence
+    return evidence
+
+
 def _software_fingerprint(pkg: OpcPackage) -> SoftwareFingerprint:
     """What the package says about the software that wrote it."""
     fingerprint = SoftwareFingerprint()
@@ -844,6 +882,7 @@ def build_inventory(
             export_paths=(export_index or {}).get("pre"),
         )
         fingerprint = _software_fingerprint(pre_pkg)
+        fingerprint.evidence.extend(_embedded_software_evidence(before_findings))
         _warn_oversized_parts(pre_pkg, warn)
 
         post_pkg = None

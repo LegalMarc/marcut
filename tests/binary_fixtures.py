@@ -907,12 +907,15 @@ def build_minimal_docx(
     *,
     author: str = "Nested Author",
     body_text: str = "Nested body",
+    application: Optional[str] = None,
     embedded: Optional[Dict[str, bytes]] = None,
 ) -> bytes:
     """The smallest package ``OpcPackage`` and the probe registry accept.
 
     ``embedded`` maps ``word/embeddings/<name>`` to the bytes of a package
     to put there, so a fixture can be nested as deep as a test needs.
+    ``application`` adds a ``docProps/app.xml`` naming the software that
+    wrote *this* package.
     """
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -922,14 +925,25 @@ def build_minimal_docx(
         '<Default Extension="docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>'
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
         '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
-        "</Types>"
+        + (
+            '<Override PartName="/docProps/app.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+            if application else ""
+        )
+        + "</Types>"
     )
     root_rels = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
         '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
-        "</Relationships>"
+        + (
+            '<Relationship Id="rId3" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" '
+            'Target="docProps/app.xml"/>'
+            if application else ""
+        )
+        + "</Relationships>"
     )
     core = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -955,7 +969,16 @@ def build_minimal_docx(
             ("_rels/.rels", root_rels),
             ("docProps/core.xml", core),
             ("word/document.xml", document),
-        ):
+        ) + ((
+            (
+                "docProps/app.xml",
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">'
+                f"<Application>{application}</Application>"
+                "<AppVersion>16.0000</AppVersion>"
+                "</Properties>",
+            ),
+        ) if application else ()):
             info = zipfile.ZipInfo(name, date_time=(2026, 6, 1, 12, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, payload)
