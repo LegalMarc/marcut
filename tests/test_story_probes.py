@@ -1514,3 +1514,59 @@ class TestMailMergeFallbackNarrowing:
         text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
         instructions = "".join(t.text or "" for t in root.iter(f"{{{W}}}instrText"))
         assert "Jane Partner" not in text and "AUTHOR" not in instructions
+
+
+IF_WRAPPING_DOCPROPERTY_BODY = (
+    "<w:p>"
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    '<w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    '<w:r><w:instrText xml:space="preserve"> DOCPROPERTY Author </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    "<w:r><w:t>Jane Partner</w:t></w:r>"
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    '<w:r><w:instrText xml:space="preserve"> = "x" "yes" "no" </w:instrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    "<w:r><w:t>Jane Partner</w:t></w:r>"
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    "</w:p>"
+)
+
+
+@pytest.fixture()
+def wrapped_field_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "wrapped_field.docx"), IF_WRAPPING_DOCPROPERTY_BODY)
+
+
+class TestWrapperFieldCaches:
+    """An IF or QUOTE computes its result *from* the fields nested in its
+    instruction. Scrubbing the nested DOCPROPERTY Author emptied that
+    field and left the enclosing IF's own cached result -- the same name,
+    still the visible document text (P5-NF1)."""
+
+    def test_the_enclosing_cache_is_emptied_and_marked_dirty(self, wrapped_field_docx):
+        scrub(wrapped_field_docx, clean_identity_fields=True)
+        root = document_root(wrapped_field_docx)
+        assert "Jane Partner" not in "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        begins = [
+            element for element in root.iter(f"{{{W}}}fldChar")
+            if element.get(f"{{{W}}}fldCharType") == "begin"
+        ]
+        assert begins and any(b.get(f"{{{W}}}dirty") == "true" for b in begins)
+
+    def test_the_wrapper_field_itself_survives(self, wrapped_field_docx):
+        scrub(wrapped_field_docx, clean_identity_fields=True)
+        instructions = "".join(
+            t.text or "" for t in document_root(wrapped_field_docx).iter(f"{{{W}}}instrText")
+        )
+        assert "IF" in instructions
+        assert "DOCPROPERTY" not in instructions
+
+    def test_a_wrapper_over_a_harmless_field_is_left_alone(self, tmp_path):
+        body = IF_WRAPPING_DOCPROPERTY_BODY.replace(
+            " DOCPROPERTY Author ", " DOCPROPERTY Title "
+        ).replace("Jane Partner", "Acme Filing")
+        path = build_docx(str(tmp_path / "harmless_wrapper.docx"), body)
+        scrub(path, clean_identity_fields=True)
+        texts = "".join(t.text or "" for t in document_root(path).iter(f"{{{W}}}t"))
+        assert "Acme Filing" in texts

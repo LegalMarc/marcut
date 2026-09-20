@@ -733,6 +733,16 @@ CACHE_FIELD_KEYWORDS = (
     "REVNUM", "NUMCHARS", "NUMWORDS", "NUMPAGES",
 )
 
+#: Fields whose result is computed *from* other fields nested in their
+#: instruction: ``{ IF { DOCPROPERTY Author } = "x" "a" "b" }``,
+#: ``{ QUOTE { AUTHOR } }``, ``{ = { NUMPAGES } * 2 }``. Scrubbing the
+#: nested field empties the nested field; the wrapper's own cached result
+#: is the value Word computed *before* that, so an IF wrapping a
+#: DOCPROPERTY Author still read "Jane Partner" in the document text
+#: (P5-NF1). The wrapper's cache is emptied and marked dirty so Word
+#: recomputes it from the scrubbed instruction on open.
+WRAPPER_FIELD_KEYWORDS = ("IF", "QUOTE", "COMPARE", "=")
+
 #: Fields deliberately left alone: their cache is the document's own
 #: structure, and emptying it would blank a table of contents or a
 #: cross-reference until the reader pressed F9.
@@ -793,6 +803,35 @@ def _field_summary(instance) -> str:
 
 def _fields_of(root, keywords) -> List[Any]:
     return [f for f in iter_fields(root) if f.keyword in keywords]
+
+
+def _wrappers_over_sensitive_fields(root, instances) -> List[Any]:
+    """Wrapper fields holding a nested identity field whose cache is a secret.
+
+    Containment is by run identity: a complex field's ``runs`` are every
+    run from its ``begin`` to its ``end``, so a nested field's first run
+    is one of them. A ``w:fldSimple`` nested inside a complex field's
+    instruction is not a run and is therefore not matched -- Word does not
+    write that shape, and a wrong guess here would empty a cache nothing
+    asked it to.
+    """
+    sensitive = [
+        instance for instance in instances
+        if instance.runs and _cache_is_sensitive(instance)
+    ]
+    if not sensitive:
+        return []
+    wrappers: List[Any] = []
+    for wrapper in _fields_of(root, WRAPPER_FIELD_KEYWORDS):
+        if wrapper.kind != "complex" or not wrapper.runs:
+            continue
+        own = {id(run) for run in wrapper.runs}
+        if any(
+            id(instance.runs[0]) in own and instance.runs[0] is not wrapper.runs[0]
+            for instance in sensitive
+        ):
+            wrappers.append(wrapper)
+    return wrappers
 
 
 def _identity_fields_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
@@ -895,20 +934,29 @@ class IdentityFieldsProbe:
         if root is None:
             return False
         replaced: List[str] = []
+        instances = _fields_of(root, IDENTITY_FIELD_KEYWORDS)
+        # Resolved before anything is replaced: a replacement detaches the
+        # nested field's runs, and the containment test reads them.
+        wrappers = _wrappers_over_sensitive_fields(root, instances)
         # Outermost first: replacing an outer field detaches the runs of
         # every field nested inside it, and a detached field is skipped.
-        for instance in sorted(_fields_of(root, IDENTITY_FIELD_KEYWORDS), key=lambda i: i.depth):
+        for instance in sorted(instances, key=lambda i: i.depth):
             text = "" if _cache_is_sensitive(instance) else instance.cached_text
             if replace_field_with_text(instance, text):
                 replaced.append(instance.keyword)
-        if not replaced:
+        cleared = sum(1 for wrapper in wrappers if clear_field_cache(wrapper))
+        if not replaced and not cleared:
             return False
         editor.write(root)
         ctx.record(
             self.id,
             Action.REPLACED,
             part=editor.name,
-            detail=f"{len(replaced)} identity field(s): {', '.join(sorted(set(replaced)))}",
+            detail=(
+                f"{len(replaced)} identity field(s): "
+                f"{', '.join(sorted(set(replaced))) or 'none'}"
+                + (f"; {cleared} enclosing field cache(s) emptied" if cleared else "")
+            ),
             locator_value="w:fldSimple/@w:instr | w:instrText",
         )
         return True
