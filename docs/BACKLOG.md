@@ -67,10 +67,6 @@ scheduling. None of them is silent in a run.
   documents. Doing so means holding identifiers from one matter while
   looking at another, which is the same isolation problem
   `docs/design/local_rag_cross_document.md` analyses -- read it first.
-- **S7 (Swift docs) is not done.** The explorer's USER_GUIDE section,
-  `TECHNICAL_ARCHITECTURE`, the INDEX lines and
-  `docs/design/metadata_explorer_native.md` are the remaining Swift-side
-  phase of the metadata plan.
 
 ## 5. CI / Infrastructure
 

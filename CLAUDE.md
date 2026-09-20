@@ -12,7 +12,7 @@ Marcut is a local-first DOCX redaction tool that produces Microsoft Word documen
 
 ## Current Status (July 2026)
 
-Version `0.5.97`. The PythonKit + BeeWare architecture (see `docs/historical/claude_md_status_september_2024.md` for the original migration/debugging history) has been stable in production since; a real Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been built and verified end to end.
+Version `0.5.98`. The PythonKit + BeeWare architecture (see `docs/historical/claude_md_status_september_2024.md` for the original migration/debugging history) has been stable in production since; a real Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been built and verified end to end.
 
 The pre-public-beta remediation stack (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete: DOCX send-choice consolidation, remote-Ollama lockdown, owner-only report permissions, `--llm-detail` parity, GGUF/`--threads` forwarding, a cancellation/deadline system (`marcut/cancellation.py`), transactional artifact writes, model-download readiness checks, metadata/report size budgets, large-DOCX consistency-pass limits, fail-closed notarization, shipped-bundle SBOM coverage, and entitlement/governance verification.
 

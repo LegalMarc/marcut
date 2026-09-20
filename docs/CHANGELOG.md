@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.5.98
+
+Patch release. Every 0.5.97 user should upgrade: six defects in the metadata scrub were live in the `balanced` and `maximum` presets, and five of them removed or corrupted visible document content.
+
+### Fixed in this release (live in 0.5.97)
+
+- **Pictures, charts, SmartArt graphics, equations and VML shapes were stripped from scrubbed documents.** The namespace allow-list in `opc/namespaces.py` did not know the DrawingML, chart, diagram, math and VML namespaces, so the Microsoft-extension pruner treated their elements as fingerprint markup and removed them. A scrubbed document lost every image and figure. The allow-list is now the complete ECMA-376 set plus the Microsoft namespaces that are whole parts rather than annotations, with a test that pins each one.
+- **Modern (2014, `chartEx`) charts were emptied.** Waterfall, funnel, treemap, histogram, box-and-whisker and sunburst charts came out as an empty `<cx:chartSpace/>`. The `cx:` namespace is document content and is kept.
+- **Chart data was replaced with "[REDACTED]".** The chart-label rule rewrote every cached number in `c:numCache` as well as the labels, so a charted document rendered with an empty axis. Only string caches, series names and titles are rewritten now.
+- **Removing headers and footers left dangling section references.** `clean_headers_footers` removed the parts but left `w:headerReference`/`w:footerReference` pointing at nothing in glossary sections and on any path that skipped the object-graph pass. The probe now owns both directions, and the package validator catches this whole class (`SECTPR_HEADER_REF_DANGLING`) before an output can replace your file.
+- **SmartArt drawing caches were emptied.** Word's cached rendering of a diagram (`word/diagrams/drawing*.xml`) was classified as a Microsoft extension and pruned to an empty element, so the rendered SmartArt disappeared until Word rebuilt it.
+- **Fonts referenced only from the style table were pruned.** This defect was introduced by the new `clean_font_fingerprint` setting on this branch and fixed before release; it never shipped. Recorded here so the fix is visible in the branch history.
+
+### New in this release
+
+- **One probe registry for every metadata surface.** Inspection and scrubbing share a single `ProbeSpec` per surface, with a parity check that fails the build if a setting loses its probe (`docs/adr/0001-metadata-probe-registry.md`).
+- **Metadata inventory v2.** Every Extract Metadata and Scrub Metadata run writes a typed inventory into its report: observations, identities, timeline, locations, software fingerprint, editing sessions, correlation ids, content the redaction pass cannot reach, package parts and diff, integrity, residual scan and forensic findings.
+- **Deterministic container normalization and a package validator.** Two runs over the same input produce byte-identical output, the redaction wall clock never reaches the file, and a fail-closed integrity check aborts a run rather than replace your document with a broken package (`docs/adr/0002-deterministic-container-normalization.md`).
+- **Image, OLE and PDF metadata in every format.** JPEG, PNG, GIF, TIFF/WDP, WebP, ICC, SVG, EMF and WMF images, Compound File OLE objects and embedded PDFs are inspected and stripped by dependency-free, fail-closed parsers that never re-encode pixels (`docs/adr/0003-fail-closed-binary-parsers.md`).
+- **Nested packages.** An embedded Word, Excel or PowerPoint file is re-entered through the same registry, depth- and size-bounded.
+- **93 metadata settings** across eight groups, mirrored one for one in the app's settings sheet and held to the Python contract by a generated fixture.
+- **`marcut inspect`.** A metadata report without a redaction, through the bounded package reader only.
+- **The native Metadata Explorer.** A SwiftUI window over the inventory with twelve sections, a Before/After switch on a scrub, a verification pass over the scrubbed output, and an action that turns findings into the settings that would have removed them.
+- **SmartArt text is redacted**, for the first time, in both the diagram data and Word's cached drawing.
+
+The dated entries below carry the detail for each change.
+
 ## 2026-09-20
 
 ### Fixed
