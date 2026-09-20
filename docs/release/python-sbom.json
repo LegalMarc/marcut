@@ -294,16 +294,16 @@
     "properties": [
       {
         "name": "marcut:sbom_source",
-        "value": "/Users/mhm/dev/Marcut-2/src/swift/MarcutApp/Sources/MarcutApp/python_site"
+        "value": "/Users/mhm/dev/Marcut-2/.claude/worktrees/metadata-v2/src/swift/MarcutApp/Sources/MarcutApp/python_site"
       },
       {
         "name": "marcut:unsupported_vulnerability_checks",
         "value": "SwiftPM Git revisions, BeeWare Python framework, and embedded Ollama require manual release review unless external scanner support is added."
       }
     ],
-    "timestamp": "2026-09-19T14:09:21.095748Z"
+    "timestamp": "2026-09-20T10:10:20.657846Z"
   },
-  "serialNumber": "urn:uuid:97436c57-184e-45db-9f92-a951b097c30d",
+  "serialNumber": "urn:uuid:ff4e3259-c1b7-4ba1-a4e4-a1f13d26c6b7",
   "specVersion": "1.5",
   "version": 1
 }
