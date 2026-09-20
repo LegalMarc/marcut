@@ -59,3 +59,58 @@ def test_the_doc_carries_no_stale_claims():
     assert "104 distinct metadata cleaning operations" not in text
     assert "104 Helper Methods" not in text
     assert "re-exported by `docx_io.py`" not in text
+
+
+class TestCheckModeFailsOnAStaleTable:
+    """P8-F8: ``--check`` returning 1 was never exercised.
+
+    Only the passing branch had a test, so a refactor that made the check
+    always report success would have shipped green. The failing branch is
+    exercised against a *copy* of the doc (``--doc``), never by dirtying
+    the committed one.
+    """
+
+    def _copy(self, tmp_path, mutate) -> Path:
+        text = DOC.read_text(encoding="utf-8")
+        copy = tmp_path / "METADATA_HARDENING.md"
+        copy.write_text(mutate(text), encoding="utf-8")
+        return copy
+
+    def _run(self, doc: Path):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--check", "--doc", str(doc)],
+            capture_output=True, text=True, cwd=str(REPO_ROOT),
+        )
+
+    def test_an_untouched_copy_still_passes(self, tmp_path):
+        result = self._run(self._copy(tmp_path, lambda text: text))
+        assert result.returncode == 0, result.stderr
+
+    def test_a_mutated_row_fails(self, tmp_path):
+        def mutate(text: str) -> str:
+            row = "| `docprops.core.creator` |"
+            assert row in text, "the fixture row moved; pick another"
+            return text.replace(row, "| `docprops.core.imposter` |", 1)
+
+        result = self._run(self._copy(tmp_path, mutate))
+        assert result.returncode == 1
+        assert "stale" in result.stderr
+
+    def test_a_deleted_row_fails(self, tmp_path):
+        def mutate(text: str) -> str:
+            head, rest = text.split(generator_begin(), 1)
+            body, tail = rest.split(generator_end(), 1)
+            lines = [line for line in body.splitlines() if line.strip()]
+            return head + generator_begin() + "\n" + "\n".join(lines[:-1]) + "\n" \
+                + generator_end() + tail
+
+        result = self._run(self._copy(tmp_path, mutate))
+        assert result.returncode == 1
+
+
+def generator_begin() -> str:
+    return "<!-- probe-table:begin -->"
+
+
+def generator_end() -> str:
+    return "<!-- probe-table:end -->"

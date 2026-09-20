@@ -85,20 +85,27 @@ def build_table() -> str:
     return "\n".join(lines)
 
 
-def _split_doc(text: str):
+def _split_doc(text: str, doc_path: Path = None):
     if BEGIN not in text or END not in text:
         raise SystemExit(
-            f"{DOC_PATH} is missing the {BEGIN} / {END} markers; add them first."
+            f"{doc_path or DOC_PATH} is missing the {BEGIN} / {END} markers; "
+            "add them first."
         )
     head, rest = text.split(BEGIN, 1)
     _body, tail = rest.split(END, 1)
     return head, tail
 
 
-def committed_table() -> str:
-    """The table as the doc currently has it, markers excluded."""
-    text = DOC_PATH.read_text(encoding="utf-8")
-    _split_doc(text)  # raises with a clear message if the markers are gone
+def committed_table(doc_path: Path = None) -> str:
+    """The table as ``doc_path`` currently has it, markers excluded.
+
+    ``doc_path`` defaults to the committed doc; it is a parameter so the
+    stale-table path can be exercised against a copy rather than by
+    dirtying the real one (P8-F8).
+    """
+    doc_path = doc_path or DOC_PATH
+    text = doc_path.read_text(encoding="utf-8")
+    _split_doc(text, doc_path)  # raises with a clear message if the markers are gone
     return text.split(BEGIN, 1)[1].split(END, 1)[0].strip("\n")
 
 
@@ -111,27 +118,36 @@ def main(argv: List[str]) -> int:
                        help="replace the table in docs/METADATA_HARDENING.md")
     group.add_argument("--check", action="store_true",
                        help="exit non-zero if the committed table is stale")
+    parser.add_argument("--doc", type=Path, default=DOC_PATH,
+                        help="the document to read/write (default: "
+                             "docs/METADATA_HARDENING.md); used by the tests "
+                             "to check a copy")
     args = parser.parse_args(argv)
 
+    doc_path: Path = args.doc
     table = build_table()
     if args.do_print:
         print(table)
         return 0
     if args.check:
-        if committed_table() == table:
-            print("METADATA_HARDENING.md probe table is up to date.")
+        if committed_table(doc_path) == table:
+            print(f"{doc_path.name} probe table is up to date.")
             return 0
         print(
-            "METADATA_HARDENING.md probe table is stale. "
+            f"{doc_path.name} probe table is stale. "
             "Run: python3 scripts/gen_metadata_inventory_doc.py --write",
             file=sys.stderr,
         )
         return 1
 
-    text = DOC_PATH.read_text(encoding="utf-8")
-    head, tail = _split_doc(text)
-    DOC_PATH.write_text(f"{head}{BEGIN}\n{table}\n{END}{tail}", encoding="utf-8")
-    print(f"Wrote {DOC_PATH.relative_to(REPO_ROOT)}")
+    text = doc_path.read_text(encoding="utf-8")
+    head, tail = _split_doc(text, doc_path)
+    doc_path.write_text(f"{head}{BEGIN}\n{table}\n{END}{tail}", encoding="utf-8")
+    try:
+        printable = doc_path.relative_to(REPO_ROOT)
+    except ValueError:
+        printable = doc_path
+    print(f"Wrote {printable}")
     return 0
 
 
