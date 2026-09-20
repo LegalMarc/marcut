@@ -29,6 +29,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..inventory_schema import (
     ContentLeak,
+    CorrelationId,
     SEVERITY_ORDER,
     Action,
     DocumentInfo,
@@ -59,6 +60,7 @@ from .opc.package import OpcPackage, PartKind
 from .probes._util import APP_PART, NS, SETTINGS_PART
 from .probes.base import InspectContext, ProbeFinding, ScrubAction
 from .probes.registry import REGISTRY, ProbeRegistry
+from .probes.sessions import build_session_map
 from .settings import MetadataCleaningSettings
 
 #: Env var that gates emission of the inventory into reports.
@@ -101,6 +103,7 @@ class Budgets:
         self.max_observations = _env_int("MARCUT_INVENTORY_MAX_OBSERVATIONS", 5000)
         self.max_samples = _env_int("MARCUT_INVENTORY_MAX_SAMPLES", 20)
         self.max_residuals = _env_int("MARCUT_INVENTORY_MAX_RESIDUALS", 500)
+        self.max_correlation_ids = _env_int("MARCUT_INVENTORY_MAX_CORRELATION_IDS", 500)
         self.max_timeline = _env_int("MARCUT_INVENTORY_MAX_TIMELINE", 2000)
         self.max_parts = _env_int("MARCUT_INVENTORY_MAX_PARTS", 2000)
         self.max_excerpt_chars = _env_int("MARCUT_INVENTORY_MAX_EXCERPT_CHARS", 2000)
@@ -115,6 +118,7 @@ class Budgets:
             "max_observations": self.max_observations,
             "max_samples": self.max_samples,
             "max_residuals": self.max_residuals,
+            "max_correlation_ids": self.max_correlation_ids,
             "max_timeline": self.max_timeline,
             "max_parts": self.max_parts,
             "max_excerpt_chars": self.max_excerpt_chars,
@@ -138,8 +142,10 @@ class _Collector:
         self._timeline: Dict[Tuple[str, str, str, str], TimelineEvent] = {}
         self._locations: Dict[str, Location] = {}
         self._leaks: List[ContentLeak] = []
+        self._correlations: Dict[Tuple[str, str], CorrelationId] = {}
         self.timeline_truncated = False
         self.leaks_truncated = False
+        self.correlations_truncated = False
 
     # -- identities -------------------------------------------------------
 
@@ -230,6 +236,43 @@ class _Collector:
         if source and source not in existing.sources:
             existing.sources.append(source)
         return existing.id
+
+    # -- correlation ids --------------------------------------------------
+
+    def add_correlation(self, kind: str, value: str, source: str) -> Optional[str]:
+        """Record an identifier that could link this document to another (P7).
+
+        De-duplicated by ``(kind, value)`` because the same id routinely
+        appears on more than one surface (a theme family id in the theme
+        part and in every ``thm15`` reference, an rsid in both
+        ``word/settings.xml`` and the body) -- the sources list says where,
+        the entry stays one.
+        """
+        value = (value or "").strip()
+        kind = (kind or "").strip() or "other"
+        if not value:
+            return None
+        key = (kind, value.lower())
+        existing = self._correlations.get(key)
+        if existing is None:
+            limit = self.budgets.max_correlation_ids
+            if limit and len(self._correlations) >= limit:
+                self.correlations_truncated = True
+                return None
+            existing = CorrelationId(
+                id=f"cid_{len(self._correlations) + 1:04d}",
+                kind=kind,
+                value=value,
+                sources=[],
+            )
+            self._correlations[key] = existing
+        if source and source not in existing.sources:
+            existing.sources.append(source)
+        return existing.id
+
+    @property
+    def correlation_ids(self) -> List[CorrelationId]:
+        return list(self._correlations.values())
 
     # -- content leakage --------------------------------------------------
 
@@ -920,6 +963,12 @@ def build_inventory(
         fingerprint = _software_fingerprint(pre_pkg)
         fingerprint.evidence.extend(_embedded_software_evidence(before_findings))
         _warn_oversized_parts(pre_pkg, warn)
+        # P7: the session map is built from the *pre* package -- the whole
+        # point is what the input reveals, and a scrubbed output has no
+        # rsids left to map. ``sessions.build_session_map`` memoizes per
+        # package, so the probe's own ``inspect`` above shared this walk.
+        session_map = build_session_map(pre_pkg, ctx)
+        _collect_session_correlations(session_map, collector)
 
         post_pkg = None
         after_findings: Dict[str, List[ProbeFinding]] = {}
@@ -970,6 +1019,13 @@ def build_inventory(
             f"limit {budgets.max_leaks} entries",
         )
 
+    if collector.correlations_truncated:
+        warn(
+            "INVENTORY_CORRELATION_IDS_TRUNCATED",
+            "The correlation-id list was truncated to keep the inventory within budget.",
+            f"limit {budgets.max_correlation_ids} identifiers",
+        )
+
     if collector.timeline_truncated:
         warn(
             "INVENTORY_TIMELINE_TRUNCATED",
@@ -1003,9 +1059,9 @@ def build_inventory(
         timeline=collector.timeline,
         locations=collector.locations,
         software_fingerprint=fingerprint,
-        sessions=None,
+        sessions=session_map,
         content_leakage=collector.content_leakage,
-        correlation_ids=[],
+        correlation_ids=collector.correlation_ids,
         package=PackageInventory(pre=package_pre, post=package_post),
         diff=diff,
         integrity=integrity,
@@ -1017,6 +1073,23 @@ def build_inventory(
     )
     _apply_byte_budget(inventory, budgets)
     return inventory
+
+
+def _collect_session_correlations(session_map, collector: "_Collector") -> None:
+    """One ``CorrelationId`` per rsid (P7).
+
+    An rsid is a correlation identifier in the strictest sense: two
+    documents that share one were edited in the same Word session, which
+    ties them together even when nothing else in either package does.
+    """
+    if session_map is None:
+        return
+    for session in session_map.sessions:
+        collector.add_correlation(
+            "rsid_root" if session.is_root else "rsid",
+            session.rsid,
+            "sessions.rsid_map",
+        )
 
 
 def _default_explanation(
@@ -1378,10 +1451,15 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
-    # 3. Session paragraph_refs -- sessions ship in P7; ``inventory.sessions``
-    # is always None in P1, so this step is inert today.
+    # 3. Session paragraph_refs and excerpt samples (P7). The strip
+    # (``paragraph_sessions_rle``) is what the explorer actually paints and
+    # is orders of magnitude smaller, so it survives both.
     if inventory.sessions is not None and inventory.sessions.sessions:
         dropped_refs = False
+        if inventory.sessions.samples:
+            inventory.sessions.samples = []
+            inventory.sessions.truncated = True
+            dropped_refs = True
         for session in inventory.sessions.sessions:
             if session.paragraph_refs:
                 session.paragraph_refs = []

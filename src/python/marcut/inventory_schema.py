@@ -296,6 +296,22 @@ class Session(_Strict):
     date_hint: Optional[str] = None
 
 
+class SessionSample(_Strict):
+    """A short excerpt of text one session wrote, with where it sits.
+
+    P7 (design-doc deviation S5): the Swift Sessions strip paints
+    ``paragraph_sessions_rle`` and needs a human-readable anchor when the
+    reader clicks a band -- otherwise every session is an opaque eight-hex
+    rsid. One sample per session (its first paragraph), capped in total by
+    ``MARCUT_INVENTORY_MAX_SAMPLES`` and per-excerpt by
+    ``MARCUT_INVENTORY_MAX_EXCERPT_CHARS``.
+    """
+
+    paragraph_index: int
+    session_index: int
+    excerpt: str = ""
+
+
 class SessionMap(_Strict):
     """The document's editing sessions and their paragraph coverage."""
 
@@ -305,6 +321,7 @@ class SessionMap(_Strict):
     paragraph_sessions_rle: List[List[int]] = Field(default_factory=list)
     paragraph_parts: List[List[Any]] = Field(default_factory=list)
     unlisted_rsids: List[str] = Field(default_factory=list)
+    samples: List[SessionSample] = Field(default_factory=list)
     truncated: bool = False
 
 

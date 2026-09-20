@@ -37,6 +37,7 @@ from . import (
     media,
     numbering,
     revisions,
+    sessions,
     settings_part,
     story,
     styles,
@@ -183,6 +184,7 @@ def _build_registry() -> ProbeRegistry:
         # first records the change and the other records nothing (P6).
         comments, revisions,
         styles_fonts_theme, numbering, charts_diagrams, webextensions,
+        sessions,
     ):
         for probe in module.build_probes():
             registry.register(probe)

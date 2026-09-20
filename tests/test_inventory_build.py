@@ -126,10 +126,20 @@ class TestInspectMode:
 
     def test_later_phase_sections_are_empty_but_present(self, kitchen_sink):
         inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
-        assert inventory.sessions is None
         assert inventory.residuals == []
         assert inventory.integrity is None
-        assert inventory.correlation_ids == []
+
+    def test_sessions_and_correlation_ids_are_populated(self, kitchen_sink):
+        """P7: the rsid session map and one correlation id per rsid."""
+        inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
+        assert inventory.sessions is not None
+        assert inventory.sessions.sessions
+        rsids = {session.rsid for session in inventory.sessions.sessions}
+        by_kind = {}
+        for entry in inventory.correlation_ids:
+            by_kind.setdefault(entry.kind, set()).add(entry.value)
+        assert rsids <= (by_kind.get("rsid", set()) | by_kind.get("rsid_root", set()))
+        assert all(entry.id.startswith("cid_") for entry in inventory.correlation_ids)
 
     def test_content_leakage_is_populated_from_the_story_probes(self, kitchen_sink):
         """P5: text that ships in the output, with whether the redaction
