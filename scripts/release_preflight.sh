@@ -82,6 +82,12 @@ step_settings_parity_fixture() {
   python3 scripts/dump_metadata_settings_keys.py --check
 }
 
+step_metadata_hardening_doc() {
+  # The probe table in docs/METADATA_HARDENING.md is generated from the
+  # registry; this fails the build if the committed copy has drifted.
+  python3 scripts/gen_metadata_inventory_doc.py --check
+}
+
 step_sbom() {
   if [ -n "${RELEASE_PREFLIGHT_BUNDLE_ROOT:-}" ]; then
     python3 scripts/generate_python_sbom.py --output docs/release/python-sbom.json --bundle-root "$RELEASE_PREFLIGHT_BUNDLE_ROOT" \
@@ -161,6 +167,7 @@ main() {
   run_step "Python test suite" step_python_tests
   run_step "Swift test suite" step_swift_tests
   run_step "Metadata settings parity fixture" step_settings_parity_fixture
+  run_step "Metadata hardening doc table" step_metadata_hardening_doc
   run_step "SBOM generate + check" step_sbom
   run_step "Dependency vulnerability audit" step_dependency_audit
   run_step "Markdown link check" step_markdown_links

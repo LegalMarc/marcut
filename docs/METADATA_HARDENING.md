@@ -1,179 +1,227 @@
 # Metadata Hardening Implementation Guide
 
-> **Version:** 1.1  
-> **Date:** July 2026  
-> **Status:** Complete (104 fixes implemented); size-budget hardening added under the T9 remediation ticket
+> **Status:** current as of phase P8 (2026-09-20). The probe table below is
+> generated from the registry; the prose around it is not.
 
 ## Overview
 
-This document describes the comprehensive metadata redaction and hardening system implemented in Marcut. The system provides 104 distinct metadata cleaning operations to protect document privacy and prevent information leakage.
+Marcut inspects and scrubs document metadata through a single **probe
+registry**. One probe owns one surface -- what it is, how to find it, what
+it reveals, and what removing it costs -- and answers both questions about
+it: *what does this document carry* (inspect) and *what did the scrub do to
+it* (apply). There is no second inventory anywhere, and
+`registry.assert_parity()` fails the build if one appears: every
+`MetadataCleaningSettings` field must be claimed by a probe, every probe
+with a setting must have scrub code or a delegate that provably references
+that setting, and every probe's glossary key must exist in the report.
+
+The scrub report's groups and the JSON metadata inventory are both derived
+from the same probe pass (`marcut/legacy_report.py`,
+`docx_pkg/inventory.py`).
 
 ## Architecture
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    scrub_metadata()                          │
-│  ┌─────────────────────────────────────────────────────┐    │
-│  │           MetadataCleaningSettings                   │    │
-│  │  (104 boolean flags controlling each operation)      │    │
-│  └─────────────────────────────────────────────────────┘    │
-│                          │                                   │
-│                          ▼                                   │
-│  ┌─────────────────────────────────────────────────────┐    │
-│  │             104 Helper Methods                       │    │
-│  │  _clean_author(), _clean_exif(), _clean_paths()...  │    │
-│  └─────────────────────────────────────────────────────┘    │
-│                          │                                   │
-│                          ▼                                   │
-│  ┌─────────────────────────────────────────────────────┐    │
-│  │           MetadataCleaningReport                     │    │
-│  │  - items_cleaned, items_remaining                    │    │
-│  │  - embedded_docs_found, warnings                     │    │
-│  └─────────────────────────────────────────────────────┘    │
-└─────────────────────────────────────────────────────────────┘
+  input.docx
+      |
+      v
+  [ accept revisions ]            docx_revisions.py      (clean_track_changes)
+      |
+      v
+  [ object graph ]                docx_pkg/hardening.py  (harden_document,
+      |                                                    scrub_metadata)
+      |   the thirteen surfaces that need the redaction index: hidden text,
+      |   invisible objects, data bindings, watermarks, ink, alt text, form
+      |   defaults, language settings, comment visibility, hyperlink
+      |   relationships, VBA/glossary relationship removal
+      v
+  [ save ]                        docx_pkg/document.py   (DocxMap.save)
+      |
+      v
+  [ plan phase ]                  docx_pkg/probes/plan_scan.py
+      |   ONE pass over the package's XML parts, bounded per part by
+      |   MAX_PLAN_SCAN_BYTES, answering every question the stream phase
+      |   needs up front: which bookmarks, styles and fonts anything still
+      |   references, which comment ids survive (per story scope), which
+      |   parts are removed outright, which relationships go with them
+      v
+  [ stream phase ]                docx_pkg/zip_postprocess.py
+      |   one ZIP entry at a time through a PartEditor -- parsed once,
+      |   serialized once, handed to every probe that claims it. Peak
+      |   memory is one part, not one document.
+      v
+  [ finalize ]                    docx_pkg/opc/finalize.py
+      |   restore-or-normalize; ALWAYS runs, including a bare save() and
+      |   the `none` preset, so the redaction wall clock never ships
+      |   (ADR 0002)
+      v
+  [ validate ]                    docx_pkg/opc/validate.py
+      |   fail-closed against the INPUT's baseline: only a *new* error
+      |   discards the output (MARCUT_PACKAGE_VALIDATION=warn to downgrade)
+      v
+  [ inventory ]                   docx_pkg/inventory.py
+      |   one more probe pass over input and output, paired by probe id and
+      |   locator, plus identities / timeline / locations / fingerprint /
+      |   sessions / package diff / content leakage / correlation ids
+      v
+  [ residual scan ]               docx_pkg/residuals.py
+          the check that trusts none of the above: greps the OUTPUT for the
+          identity tokens the INPUT revealed
 ```
 
-## Cleaning Categories
+Supporting layers:
 
-### Tier 1: Core Metadata (Fixes 1-8)
-| Fix | Target | Description |
-|-----|--------|-------------|
-| 1 | Footnotes/Endnotes | Extend hyperlink flattening to footnotes |
-| 2 | Header/Footer rels | Clean relationships in headers/footers |
-| 3 | Alt Text | Remove descriptive text from images |
-| 4 | Comment refs | Remove comment reference elements |
-| 5 | Doc Variables/GUID | Clean document variables and unique ID |
-| 6 | Proof State | Deduplicate spell/grammar state elements |
-| 7 | OLE rels | Collect and remove OLE object relationships |
-| 8 | Track Changes | Make track change acceptance configurable |
+- **`docx_pkg/opc/`** -- the read-only OPC package layer (`zipfile` + `lxml`,
+  no `python-docx`, no cached media bytes): part-name normalization,
+  relationship types and graph, `r:`-reference iteration, streamed sha256,
+  a bounded XML cache, package diff, finalize and validate.
+- **`docx_pkg/binary/`** -- dependency-free, fail-closed parsers for the
+  binary parts a DOCX embeds (JPEG, PNG, GIF, TIFF/WDP, WebP, ICC, SVG,
+  EMF/WMF, CFB, PDF). Any parse, CRC, bounds or inflate failure returns the
+  input untouched with a reason (ADR 0003).
+- **`docx_pkg/probes/`** -- the registry itself, one module per surface
+  family.
+- **`docx_pkg/fields.py`** -- the shared Word field-code parser both field
+  shapes and nesting go through.
 
-### Tier 2: Advanced (Fixes 9-16)
-- Image relationship removal
-- Footnote hyperlink flattening
-- Alt text in footnotes/endnotes
-- Custom XML extension cleanup
-- Template attachment removal
-- Embedded fonts removal
-- Printer settings cleanup
-- Fast save data handling
+See `docs/adr/0001-metadata-probe-registry.md` for why the registry exists
+and `docs/design/metadata_inventory_v2.md` for the phase-by-phase record.
 
-### Tier 3: Expert (Fixes 17-24)
-- Field codes (AUTHOR, FILENAME, etc.)
-- People.xml removal
-- WebSettings cleanup
-- Document protection hash removal
-- Extended properties cleanup
-- Bookmark name anonymization
-- Form field cleanup
-- Custom style handling
+## Probe Registry
 
-### Tier 4: Deep (Fixes 25-32)
-- Numbering definitions
-- Comments Extended/IDs
-- Chart data cleanup
-- Compatibility settings
-- Data bindings
-- Mail merge cleanup
-- Theme names
-- Latent styles
+One row per probe. `M`/`B`/`N` are the `maximum`, `balanced` and `none`
+presets; `part` means a probe governed by several settings of which only
+some are on in that preset.
 
-### Tier 5: Forensic (Fixes 33-40)
-- Section properties
-- Document grid
-- Font table
-- Footnote/Endnote properties
-- Settings RSIDs
-- Active writing style
-- Zoom/view settings
-- Default tab stops
+<!-- probe-table:begin -->
+| Probe | Surface | Category | Severity | Setting(s) | M | B | N | Scope | Parts |
+|---|---|---|---|---|:-:|:-:|:-:|---|---|
+| `charts.caches` | word/charts/*.xml c:f formulas, c:externalData and c:userShapes links | content_leakage | medium | `clean_chart_caches` | ON | off | off | `zip_stream` | `word/charts/` |
+| `charts.chartex` | word/charts/chartEx*.xml source metadata | content_leakage | low | `clean_chart_caches` | ON | off | off | `zip_stream` | `word/charts/` |
+| `comments.extensible` | word/commentsExtensible.xml UTC comment timestamps | timestamps | medium | `clean_review_comments_hidden` | ON | ON | off | `zip_stream` | `word/commentsExtensible.xml` |
+| `comments.markers` | w:commentReference/w:commentRangeStart/w:commentRangeEnd markers | identity | low | `clean_review_comments_visible`, `clean_review_comments_hidden` | ON | part | off | `zip_stream` | `word/document.xml` |
+| `comments.people` | word/people.xml authors and their directory identities | identity | critical | `clean_people_identities` | ON | ON | off | `zip_stream` | `word/people.xml` |
+| `container.activex` | word/activeX/*, word/controls/* | container | medium | `clean_activex` | ON | ON | off | `package_plan` | `word/activex/`, `word/controls/` |
+| `container.comments_state` | commentsExtended/commentsIds resolved-comment state | identity | medium | `clean_review_comments_hidden` | ON | ON | off | `object_graph` | `word/commentsExtended.xml` |
+| `container.comments_visible` | word/comments.xml comment bodies | identity | high | `clean_review_comments_visible` | ON | off | off | `object_graph` | `word/comments.xml` |
+| `container.custom_xml_parts` | customXml/* | correlation_ids | medium | `clean_custom_xml_parts` | ON | off | off | `package_plan` | `customxml/` |
+| `container.embedded_fonts` | word/fonts/* | software_device | low | `clean_embedded_fonts` | ON | off | off | `package_plan` | `word/fonts/` |
+| `container.embedded_identifiers` | glossary docPart guids and custom-XML schema URIs | correlation_ids | medium | -- | -- | -- | -- | `report_only` | -- |
+| `container.embeddings` | word/embeddings/* | content_leakage | high | `clean_ole_objects` | ON | ON | off | `package_plan` | `word/embeddings/` |
+| `container.external.file_paths` | External relationship targets that are file paths | locations_paths | high | `clean_external_links` | ON | ON | off | `zip_stream` | `*.rels` |
+| `container.external.internal_urls` | External targets on internal/private hosts | locations_paths | high | `clean_internal_urls` | ON | ON | off | `zip_stream` | `*.rels` |
+| `container.external.ole_sources` | External OLE object sources | locations_paths | high | `clean_ole_sources` | ON | ON | off | `zip_stream` | `*.rels` |
+| `container.external.unc` | External UNC targets | locations_paths | high | `clean_unc_paths` | ON | ON | off | `zip_stream` | `*.rels` |
+| `container.external.user_paths` | External targets naming a user home directory | locations_paths | critical | `clean_user_paths` | ON | ON | off | `zip_stream` | `*.rels` |
+| `container.glossary` | word/glossary/* | content_leakage | medium | `clean_glossary` | ON | off | off | `package_plan` | `word/glossary/` |
+| `container.headers_footers` | word/header*, word/footer* and their w:sectPr references | content_leakage | medium | `clean_headers_footers` | ON | off | off | `package_plan` | `word/header`, `word/footer`, `word/glossary/header`, `word/glossary/footer` |
+| `container.hyperlink_rels` | Hyperlink relationship targets | locations_paths | medium | `clean_hyperlink_urls` | ON | off | off | `object_graph` | `*.rels` |
+| `container.ink` | Ink annotation parts and relationships | identity | medium | `clean_ink_annotations` | ON | off | off | `package_plan` | `word/ink` |
+| `container.orphaned_parts` | Parts no relationship references | container | low | `clean_orphaned_parts` | ON | off | off | `package_plan` | -- |
+| `container.printer_settings` | word/printerSettings/* | software_device | medium | `clean_printer_settings` | ON | ON | off | `package_plan` | `word/printersettings` |
+| `container.sensitivity_labels` | docMetadata/LabelInfo.xml and MSIP_Label_* custom properties | identity | high | `clean_sensitivity_labels` | off | off | off | `zip_stream` | `docmetadata/`, `docProps/custom.xml` |
+| `container.signatures` | _xmlsignatures/* | identity | high | `clean_digital_signatures` | ON | ON | off | `package_plan` | `_xmlsignatures/` |
+| `container.thumbnail` | docProps/thumbnail* | content_leakage | high | `clean_thumbnail` | ON | ON | off | `package_plan` | `docprops/thumbnail` |
+| `container.unknown_relationships` | Relationships with non-standard types | container | medium | `clean_unknown_relationships` | ON | off | off | `zip_stream` | `*.rels` |
+| `container.vba` | word/vbaProject.bin | container | high | `clean_vba_macros` | ON | ON | off | `package_plan` | `word/vbaproject` |
+| `container.versions` | word/versions* | timestamps | high | `clean_document_versions` | ON | ON | off | `package_plan` | `word/versions` |
+| `container.zip_entry_metadata` | ZIP entry metadata (timestamps, creator OS, order) | container | medium | `normalize_container` | ON | ON | off | `package_plan` | `(zip central directory)` |
+| `docprops.app.app_version` | docProps/app.xml AppVersion | software_device | low | `clean_app_version` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.application` | docProps/app.xml Application | software_device | medium | `clean_application` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.company` | docProps/app.xml Company | organization | high | `clean_company` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.doc_security` | docProps/app.xml DocSecurity | container | low | `clean_doc_security` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.hyperlink_base` | docProps/app.xml HyperlinkBase | locations_paths | high | `clean_hyperlink_base` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.hyperlinks_changed` | docProps/app.xml HyperlinksChanged | software_device | info | `clean_hyperlinks_changed` | ON | off | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.links_up_to_date` | docProps/app.xml LinksUpToDate | software_device | info | `clean_links_up_to_date` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.manager` | docProps/app.xml Manager | identity | high | `clean_manager` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.scale_crop` | docProps/app.xml ScaleCrop | software_device | info | `clean_scale_crop` | ON | off | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.shared_doc` | docProps/app.xml SharedDoc | software_device | info | `clean_shared_doc` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.statistics` | docProps/app.xml document statistics | content_leakage | low | `clean_statistics` | ON | off | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.template` | docProps/app.xml Template | locations_paths | high | `clean_template` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.app.total_time` | docProps/app.xml TotalTime | timestamps | low | `clean_total_editing_time` | ON | ON | off | `zip_stream` | `docProps/app.xml` |
+| `docprops.core.category` | docProps/core.xml cp:category | content_leakage | low | `clean_category` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.content_status` | docProps/core.xml cp:contentStatus | content_leakage | low | `clean_content_status` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.created` | docProps/core.xml dcterms:created | timestamps | high | `clean_created_date` | ON | off | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.creator` | docProps/core.xml dc:creator | identity | critical | `clean_author` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.description` | docProps/core.xml dc:description | content_leakage | medium | `clean_comments` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.dublin_core_extended` | docProps/core.xml dc:rights/publisher/type/source/relation and dcterms dates | organization | medium | `clean_dublin_core_extended` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.identifier` | docProps/core.xml dc:identifier | correlation_ids | medium | `clean_identifier` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.keywords` | docProps/core.xml cp:keywords | content_leakage | medium | `clean_keywords` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.language` | docProps/core.xml dc:language | software_device | low | `clean_language` | ON | off | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.last_modified_by` | docProps/core.xml cp:lastModifiedBy | identity | critical | `clean_last_modified_by` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.last_printed` | docProps/core.xml cp:lastPrinted | timestamps | medium | `clean_last_printed` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.modified` | docProps/core.xml dcterms:modified | timestamps | high | `clean_modified_date` | ON | off | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.revision` | docProps/core.xml cp:revision | software_device | low | `clean_revision_number` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.subject` | docProps/core.xml dc:subject | content_leakage | medium | `clean_subject` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.title` | docProps/core.xml dc:title | content_leakage | medium | `clean_title` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.core.version` | docProps/core.xml cp:version | software_device | low | `clean_version` | ON | ON | off | `zip_stream` | `docProps/core.xml` |
+| `docprops.custom` | docProps/custom.xml and customXml/ data store | correlation_ids | medium | `clean_custom_properties` | ON | ON | off | `package_plan` | `docProps/custom.xml`, `customXml/` |
+| `docprops.custom.label_retention` | docProps/custom.xml MSIP label properties kept through a custom-property scrub | container | info | -- | -- | -- | -- | `zip_stream` | `docProps/custom.xml` |
+| `docprops.custom.typed` | docProps/custom.xml recognized typed property families | correlation_ids | medium | `clean_custom_properties` | ON | ON | off | `report_only` | `docProps/custom.xml` |
+| `embeddings.objects` | Embedded objects: OLE property sets, packaged-file paths, nested Office packages and embedded PDFs | identity | high | `scrub_nested_packages` | ON | ON | off | `zip_stream` | `word/embeddings/`, `word/charts/` |
+| `legacy.zip_rewrite` | Legacy raw-ZIP rewrite pass | container | info | `clean_review_comments_visible`, `clean_review_comments_hidden`, `clean_thumbnail`, `clean_custom_properties`, `clean_custom_xml_parts`, `clean_ole_objects`, `clean_activex`, `clean_embedded_fonts`, `clean_headers_footers`, `clean_document_versions`, `clean_ink_annotations`, `clean_orphaned_parts`, `clean_digital_signatures`, `clean_printer_settings`, `clean_unknown_relationships`, `clean_ole_sources`, `clean_unc_paths`, `clean_user_paths`, `clean_internal_urls`, `clean_external_links`, `clean_style_names`, `clean_language_settings`, `clean_chart_labels`, `clean_form_defaults`, `clean_nonstandard_xml`, `clean_microsoft_extension_xml`, `clean_alternate_content` | ON | part | off | `zip_stream` | -- |
+| `media.image_metadata` | Embedded image metadata (Exif, XMP, IPTC, ICC, comments, GPS) | software_device | high | `clean_image_exif`, `replace_unparseable_media` | part | part | off | `zip_stream` | `word/media/`, `word/embeddings/`, `word/charts/media/`, `docProps/thumbnail` |
+| `numbering.ids` | word/numbering.xml w:nsid, w:tmpl and w:numIdMacAtCleanup | correlation_ids | medium | `clean_numbering_ids` | ON | ON | off | `zip_stream` | `word/numbering.xml` |
+| `revisions.authorship` | Tracked-change and comment author, initials, date and durable id | identity | high | `anonymize_revision_authors` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/comments*.xml` |
+| `sessions.rsid_map` | rsid editing sessions | correlation_ids | high | `clean_rsids` | ON | ON | off | `report_only` | `word/settings.xml` |
+| `settings.doc_id` | w:settings/w14:docId | correlation_ids | high | `clean_document_guid` | ON | ON | off | `zip_stream` | `word/settings.xml` |
+| `settings.doc_id_deep` | w15:docId and customXml/itemProps*.xml ds:itemID | correlation_ids | high | `clean_document_guid` | ON | ON | off | `zip_stream` | `word/settings.xml`, `customXml/itemProps` |
+| `settings.doc_vars` | w:settings/w:docVars | content_leakage | medium | `clean_document_variables` | ON | off | off | `zip_stream` | `word/settings.xml` |
+| `settings.document_protection` | word/settings.xml w:documentProtection and w:writeProtection | software_device | medium | `clean_doc_security` | ON | ON | off | `zip_stream` | `word/settings.xml` |
+| `settings.editor_state` | word/settings.xml and webSettings.xml editing/view state | software_device | medium | `clean_editor_state` | ON | off | off | `zip_stream` | `word/settings.xml`, `word/webSettings.xml` |
+| `settings.fast_save` | w:settings fast-save flags | container | low | `clean_fast_save_data` | ON | ON | off | `zip_stream` | `word/settings.xml` |
+| `settings.mail_merge` | w:settings/w:mailMerge | locations_paths | high | `clean_mail_merge` | ON | off | off | `zip_stream` | `word/settings.xml` |
+| `settings.proof_state` | w:settings/w:proofState | software_device | info | `clean_spell_grammar_state` | ON | off | off | `zip_stream` | `word/settings.xml` |
+| `settings.rsids` | w:settings/w:rsids | correlation_ids | high | `clean_rsids` | ON | ON | off | `zip_stream` | `word/settings.xml` |
+| `story.alt_chunks` | Imported content parts (w:altChunk / afchunk.mht) and subdocuments | content_leakage | high | `clean_alt_chunks` | ON | off | off | `zip_stream` | `word/document.xml`, `word/afchunk*.mht` |
+| `story.alt_text` | Drawing alt text and names | content_leakage | medium | `clean_alt_text` | ON | ON | off | `object_graph` | `word/document.xml` |
+| `story.alternate_content` | mc:AlternateContent blocks | container | low | `clean_alternate_content` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.bookmarks_auto` | Word's automatic bookmarks (_GoBack, _Hlk*, unreferenced _Toc*) | correlation_ids | low | `clean_bookmarks_auto` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
+| `story.bookmarks_user` | User-named bookmarks | correlation_ids | info | -- | -- | -- | -- | `report_only` | `word/document.xml` |
+| `story.data_bindings` | Content-control data bindings | correlation_ids | medium | `clean_data_bindings` | ON | ON | off | `object_graph` | `word/document.xml` |
+| `story.editor_permissions` | Editing-permission ranges and the editors they name | identity | high | `clean_editor_permissions` | ON | ON | off | `zip_stream` | `word/document.xml` |
+| `story.field_caches` | Cached results of date, time, count and revision fields | timestamps | medium | `clean_field_caches` | ON | off | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
+| `story.form_defaults` | Form-field default/result values | content_leakage | low | `clean_form_defaults` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.hidden_text` | Runs marked hidden | content_leakage | high | `clean_hidden_text` | ON | ON | off | `object_graph` | `word/document.xml` |
+| `story.hyperlinks` | w:hyperlink anchors, tooltips and document locations | locations_paths | low | `clean_hyperlink_urls` | ON | off | off | `zip_stream` | `word/document.xml` |
+| `story.identity_fields` | Field codes naming a user, template, path or external source | identity | high | `clean_identity_fields` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
+| `story.ink_elements` | Inline ink elements | identity | medium | `clean_ink_annotations` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.invisible_objects` | Shapes hidden by style | content_leakage | medium | `clean_invisible_objects` | ON | ON | off | `object_graph` | `word/document.xml` |
+| `story.language_settings` | Run/paragraph language tags | software_device | low | `clean_language_settings` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.microsoft_namespaces` | Elements in Microsoft extension namespaces | software_device | low | `clean_microsoft_extension_xml` | ON | off | off | `zip_stream` | -- |
+| `story.nonstandard_namespaces` | Elements in namespaces outside the OOXML core | container | low | `clean_nonstandard_xml` | ON | off | off | `zip_stream` | -- |
+| `story.original_filenames` | Original image filenames in drawing and VML names | content_leakage | medium | `clean_original_filenames` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml` |
+| `story.para_ids` | Paragraph and text identifiers (w14:paraId / w14:textId) | correlation_ids | medium | `clean_para_ids` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/commentsExtended.xml`, `word/commentsIds.xml` |
+| `story.paste_provenance` | Paste provenance: HTML divs, smart tags, custom XML wrappers, content-control tags, web-video embeds | content_leakage | medium | `clean_hidden_paste_provenance` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/webSettings.xml` |
+| `story.proof_errors` | Spelling/grammar proofing marks in the text | software_device | low | `clean_spell_grammar_state` | ON | off | off | `zip_stream` | `word/document.xml` |
+| `story.rendered_page_breaks` | Rendered page breaks from the authoring machine's layout | software_device | info | -- | -- | -- | -- | `report_only` | `word/document.xml` |
+| `story.smartart_text` | Text inside SmartArt diagrams | content_leakage | high | -- | -- | -- | -- | `report_only` | `word/diagrams/data1.xml` |
+| `story.track_changes` | Tracked revisions and their authors/dates | identity | critical | `clean_track_changes` | ON | off | off | `object_graph` | `word/document.xml` |
+| `story.watermarks` | Watermark shapes | content_leakage | low | `clean_watermarks` | ON | off | off | `object_graph` | `word/document.xml` |
+| `styles.chart_labels` | word/charts/*.xml cached label text | content_leakage | medium | `clean_chart_labels` | ON | off | off | `zip_stream` | `word/charts/` |
+| `styles.custom_names` | word/styles.xml custom style ids and names | organization | medium | `clean_style_names` | ON | off | off | `zip_stream` | `word/styles.xml` |
+| `styles.embedded_fonts` | word/fontTable.xml embedded-font references | software_device | low | `clean_embedded_fonts` | ON | off | off | `zip_stream` | `word/fontTable.xml` |
+| `styles.fingerprint` | word/styles.xml latent styles, style rsids and unreferenced custom styles | software_device | medium | `clean_style_fingerprint` | ON | off | off | `zip_stream` | `word/styles.xml`, `word/glossary/styles.xml`, `word/stylesWithEffects.xml` |
+| `styles.font_fingerprint` | word/fontTable.xml signatures, panose metrics and unreferenced fonts | software_device | medium | `clean_font_fingerprint` | ON | off | off | `zip_stream` | `word/fontTable.xml` |
+| `styles.theme_identity` | word/theme/*.xml theme, scheme and theme-family names | organization | medium | `clean_theme_identity` | ON | ON | off | `zip_stream` | `word/theme/` |
+| `webextensions.parts` | word/webextensions/*, word/documentTasks*, word/intelligence* | content_leakage | medium | `clean_web_extensions` | ON | ON | off | `package_plan` | `word/webextensions/`, `word/documenttasks`, `word/intelligence` |
 
-### Tier 6: ID Fingerprint (Fixes 41-48)
-- Paragraph IDs
-- Text IDs
-- SDT IDs
-- Drawing IDs
-- Annotation IDs
-- Custom XML item props
-- Footnote separators
-- Move tracking
+109 probes covering 93 settings. **Generated** by `scripts/gen_metadata_inventory_doc.py`; edit the `ProbeSpec`, not this table.
+<!-- probe-table:end -->
 
-### Tier 7: Content Cache (Fixes 49-56)
-- SEQ fields
-- TOC cached data
-- Cross-reference cached text
-- Bibliography sources
-- Document defaults
-- Style hierarchy references
-- Alternate content fallbacks
-- Math equation IDs
+The per-setting prose below says what each surface *is* and what removing
+it costs; the table above says where it lives and which preset touches it.
 
-### Tier 8: Document Structure (Fixes 57-64)
-- Glossary document entries
-- Subdocument references
-- Frame properties
-- Table properties
-- List override IDs
-- Smart tag data
-- Document background
-- VBA project references
+## Cleaning policy
 
-### Tier 9: High-Risk Path Leakage (Fixes 65-72)
-| Fix | Target | Risk Level |
-|-----|--------|------------|
-| 65 | External link paths | 🔴 High |
-| 66 | UNC network paths | 🔴 High |
-| 67 | User profile paths | 🔴 High |
-| 68 | Internal URLs | 🔴 High |
-| 69 | OLE source paths | 🔴 High |
-| 70 | Data connection files | 🟠 Medium |
-| 71 | Custom XML schema URIs | 🟠 Medium |
-| 72 | Recent files tracking | 🟠 Medium |
+This section is about the decisions the table above cannot express: the
+policies that apply across surfaces, and the settings whose *effect* needs
+a paragraph rather than a row.
 
-### Tier 10: Security & Classification (Fixes 73-76)
-- Digital signature remnants
-- Encryption properties
-- Document classification labels (MSIP)
-- Rights management data (IRM/DRM)
-
-### Tier 11: Document Origin (Fixes 77-80)
-- Source URL (HyperlinkBase)
-- Original filename tracking
-- Creation location metadata
-- Version/revision history
-
-### Tier 12: Embedded Content (Fixes 81-84)
-- Embedded spreadsheet metadata
-- Embedded presentation metadata
-- Embedded diagram attributes
-- Ink annotation data
-
-### Tier 13: Formatting (Fixes 85-88)
-- Conditional formatting rules
-- Data validation formulas
-- Named range definitions
-- Pivot cache data
-
-### Tier 14: Miscellaneous (Fixes 89-96)
-- Document thumbnail
-- Custom ribbon/UI extensions
-- Keyboard customizations
-- Macro button bindings
-- Content type normalization
-- Relationship ordering
-- XML declaration cleanup
-- Zip file comments
-
-### Tier 15: Critical Risk (Fixes 97-104)
-| Fix | Target | Implementation |
-|-----|--------|----------------|
-| 97 | **Image metadata** | Strips Exif/XMP/IPTC/GPS/comments and ICC identity from JPEG, PNG, GIF, TIFF, HD Photo and WebP |
-| 98 | Revision authors | Anonymizes w:author attributes |
-| 99 | Style names | Renames identifying style names |
-| 100 | Hyperlink tooltips | Removes tooltip attributes |
-| 101 | Chart labels | Cleans identifying patterns only |
-| 102 | Language settings | Removes locale fingerprints |
-| 103 | Form defaults | Clears pre-filled values |
-| 104 | ActiveX | Removes control elements |
+(The fifteen "tier" tables that used to live here enumerated 104 numbered
+"fixes" -- a taxonomy that stopped matching the code several phases ago and
+could not be kept current by hand. The generated probe table above replaces
+it: it is derived from the registry, so it cannot drift.)
 
 ### XML Namespace Policy
 
@@ -211,7 +259,13 @@ and the `maximum` preset). See the CHANGELOG entry for 2026-09-20.
 ## Presets
 
 ### Maximum Privacy
-All 104 cleaning operations enabled. Use for documents requiring complete metadata removal.
+Every setting on except `clean_sensitivity_labels` and
+`replace_unparseable_media`, both of which stay off even here and are
+opt-in: removing a Microsoft Information Protection label strips a
+classification downstream DLP may be enforcing, and replacing an
+unparseable image trades document fidelity for certainty. Both are the
+user's call, not a privacy default. Use for documents requiring complete
+metadata removal.
 
 ### Balanced (Recommended)
 Cleans identifying metadata while preserving document formatting and functionality.
@@ -463,46 +517,30 @@ default because it trades document fidelity for certainty, which is the
 user's call, not ours. Since P4 it covers the vector
 formats too: a broken SVG, EMF or WMF is quarantined like a broken JPEG.
 
-## Metadata Cleaning Report
+## Reports
 
-The `scrub_metadata()` function returns a `MetadataCleaningReport` object:
+`scrub_metadata()` returns nothing; there is no `MetadataCleaningReport`
+class (there has not been one for a long time -- this section used to
+document one). A scrub produces two artifacts, both built by
+`pipeline._build_scrub_report`:
 
-```python
-@dataclass
-class MetadataCleaningReport:
-    items_cleaned: List[str]        # What was cleaned
-    items_remaining: List[str]      # What couldn't be cleaned
-    embedded_docs_found: List[str]  # Docs needing recursive cleaning
-    warnings: List[str]             # Issues encountered
-```
+- **The scrub report** (`report_schema.ScrubReport`, validated immediately
+  before every on-disk write): `summary`, six `groups` of
+  `{field, before, after, status}` rows, `file_info`, `warnings`,
+  `forensic_findings`, and -- when forensic exports are enabled --
+  `binary_exports` and `deep_explorer`. The groups and totals are derived
+  from the inventory's observations (`marcut/legacy_report.py`), so a row
+  appears only for a surface the document actually has.
+- **The v2 metadata inventory** (`inventory_schema.MetadataInventory`,
+  `inventory_version: 2`), emitted under `MARCUT_INVENTORY_V2`: typed
+  observations with a locator, an action and a severity each, plus
+  identities, timeline, locations, software fingerprint, editing sessions,
+  content leakage, correlation ids, the package part list and diff, the
+  integrity result and the residual scan. This is what the native explorer
+  reads; the HTML report is the shareable export.
 
-### Output Formats
-
-**JSON (for API integration):**
-```python
-report.to_dict()
-```
-
-**Human-readable text:**
-```python
-report.to_text()
-```
-
-Example output:
-```
-=== Metadata Cleaning Report ===
-
-✅ CLEANED (14 items):
-   • Author info
-   • Company
-   • Manager
-   • Image EXIF data
-
-📎 EMBEDDED DOCUMENTS (need recursive cleaning):
-   • Embedded Excel Spreadsheet at document body
-
-Summary: 14 cleaned, 0 remaining, 1 embedded docs
-```
+`marcut inspect --in FILE --report OUT.json [--no-html]` produces the same
+pair without writing a document.
 
 ## CLI Arguments
 
@@ -525,7 +563,7 @@ marcut redact --in input.docx --out output.docx --report report.json \
   --metadata-args "--no-clean-exif --no-clean-style-names"
 ```
 
-Under the hood, `cli.py` collects `--metadata-args`, `--metadata-preset`, and `--metadata-settings-json`, plus any of the individual `--no-clean-*` / `--clean-*` override flags passed directly (these are hidden/`argparse.SUPPRESS`'d convenience flags, not documented top-level switches), joins them, and exports the result as the `MARCUT_METADATA_ARGS` (and `MARCUT_METADATA_PRESET` / `MARCUT_METADATA_SETTINGS_JSON`) environment variable(s) before invoking the redaction pipeline. The pipeline and `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim over the `docx_pkg` package) read those environment variables, not command-line flags directly.
+Under the hood, `cli.py` collects `--metadata-args`, `--metadata-preset`, and `--metadata-settings-json`, plus any of the individual `--no-clean-*` / `--clean-*` override flags passed directly (these are hidden/`argparse.SUPPRESS`'d convenience flags, not documented top-level switches), joins them, and exports the result as the `MARCUT_METADATA_ARGS` (and `MARCUT_METADATA_PRESET` / `MARCUT_METADATA_SETTINGS_JSON`) environment variable(s) before invoking the redaction pipeline. The pipeline and `docx_pkg/settings.py` read those environment variables, not command-line flags directly.
 
 Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-company`, `--no-clean-author`
@@ -533,78 +571,162 @@ Available `--no-clean-*` / `--clean-*` override flags include:
 - `--no-clean-ext-links`, `--no-clean-unc-paths`
 - `--no-clean-style-names`, `--no-clean-chart-labels`
 - `--no-normalize-container`, `--no-anonymize-revision-authors` (the two settings that do not clean a field; note the flag name is `--no-<verb>-...`, not `--no-clean-...`)
-- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS` (re-exported by `docx_io.py`; backs all 93 settings)
+- And more, one pair per entry in `docx_pkg/settings.py`'s `CLI_ARG_PAIRS`, which backs all 93 settings
 
 The enabling counterpart of any disabling flag is that flag with `no-`
 removed, derived once by `docx_pkg/settings.py::positive_flag_for` so a flag
 outside the `--no-clean-` convention cannot register its positive form as a
 duplicate of its negative one.
 
-## Metadata & Report Size Budgets (T9 Remediation)
+## Budgets and environment variables
 
-To prevent pathologically large or adversarial documents (e.g. huge embedded binaries, enormous XML text runs, or thousands of custom properties) from producing unbounded memory usage or multi-hundred-MB JSON/HTML reports, `src/python/marcut/pipeline.py` enforces a set of size budgets during metadata capture and report generation. All limits are configurable via environment variables and default to sane, generous values; a limit of `0` disables that particular cap.
+Every bound Marcut applies is an environment variable with a generous
+default. A value of `0` disables that cap where a cap makes sense to
+disable. Every truncation emits its own warning, so a bounded run is never
+a silently partial one.
 
-| Env Var | Default | Effect |
-|---------|---------|--------|
-| `MARCUT_METADATA_CAPTURE_MAX_STRING_CHARS` | 20,000 chars | Caps the length of any single metadata text/XML value captured for before/after forensic comparison. Longer values are stored as a truncated `{preview, truncated, original_chars, limit_chars}` object instead, and a `METADATA_CAPTURE_TEXT_TRUNCATED` warning is recorded. |
-| `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20,000 chars | Same truncation behavior, applied when serializing values into the final JSON/HTML report (`_serialize_value`), recorded as `METADATA_REPORT_VALUE_TRUNCATED`. |
-| `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 items | Caps how many items from a list-valued metadata field are serialized into the report. |
-| `MARCUT_METADATA_REPORT_MAX_DICT_ITEMS` | 200 items | Caps how many key/value pairs from a dict-valued metadata field are serialized into the report. |
-| `MARCUT_REPORT_EXPORT_MAX_PART_BYTES` | 2 MiB (2 * 1024 * 1024) | Skips exporting/capturing any single embedded binary part (image, font, OLE object, etc.) larger than this, recording a `FORENSIC_BINARY_EXPORT_PART_LIMIT` warning. |
-| `MARCUT_REPORT_EXPORT_MAX_BYTES` | 10 MiB (10 * 1024 * 1024) | Caps the total bytes of embedded binaries exported to the report's `binaries/` directory across the whole document; export stops once the running total would exceed this, recording `FORENSIC_BINARY_EXPORT_TOTAL_LIMIT`. |
+### Gates
 
-Binary/forensic exports are opt-in and gated separately from the size budgets above:
+| Env var | Default | Effect |
+|---|---|---|
+| `MARCUT_INVENTORY_V2` | off | Emit the v2 metadata inventory on the report. The inventory is *built* either way (the report's groups come from it); this controls whether the payload ships. |
+| `MARCUT_ENABLE_DEEP_EXPLORER` | off | Copy package parts and raw text indexes into the report directory, and populate `PackagePart.text_excerpt`/`export_path`. |
+| `MARCUT_ENABLE_FORENSIC_EXPORTS` | off | Both of the above plus embedded-binary export. `MARCUT_ENABLE_BINARY_EXPORTS` is an equivalent trigger for the binary half. |
+| `MARCUT_PACKAGE_VALIDATION` | fail | `warn` downgrades a *new* package-integrity error from discarding the output to a warning. |
+| `MARCUT_GENERATE_RATIONALE` | off | Unrelated to metadata; listed because it also gates report content. |
 
-| Env Var | Default | Effect |
-|---------|---------|--------|
-| `MARCUT_ENABLE_FORENSIC_EXPORTS` | disabled | Enables writing embedded binary parts (images, fonts, OLE objects, etc.) and the forensic "deep explorer" view to disk under the report directory. |
-| `MARCUT_ENABLE_BINARY_EXPORTS` | disabled | Alias/equivalent trigger for binary export - either variable being truthy enables binary export (`_metadata_env_enabled("MARCUT_ENABLE_FORENSIC_EXPORTS") or _metadata_env_enabled("MARCUT_ENABLE_BINARY_EXPORTS")`). |
+### Report values
 
-When binary parts exist but forensic/binary exports are **not** enabled, the report records a `FORENSIC_BINARY_EXPORTS_DISABLED` informational warning instead of silently dropping the data, so it's clear from the report itself that binaries were present but not written to disk.
+| Env var | Default | Effect |
+|---|---|---|
+| `MARCUT_METADATA_REPORT_MAX_STRING_CHARS` | 20,000 chars | Caps any single reported string. Over it the value becomes `{preview, truncated, original_chars, limit_chars}` and the run warns `METADATA_REPORT_VALUE_TRUNCATED`. The inventory applies the same bound to an observation's value. |
+| `MARCUT_METADATA_REPORT_MAX_LIST_ITEMS` | 200 items | Caps a list-valued report field (`METADATA_REPORT_LIST_TRUNCATED`). |
+| `MARCUT_METADATA_REPORT_MAX_DICT_ITEMS` | 200 items | Caps a dict-valued report field (`METADATA_REPORT_DICT_TRUNCATED`). |
 
-Related, less commonly needed knobs also gated by the same forensic-export flags: `MARCUT_REPORT_EXPORT_MAX_COUNT` (default 50 - max number of exported binary parts) and the deep-explorer-specific `MARCUT_ENABLE_DEEP_EXPLORER`, `MARCUT_DEEP_EXPLORER_MAX_PARTS` (100), `MARCUT_DEEP_EXPLORER_MAX_BYTES` (10 MiB), `MARCUT_DEEP_EXPLORER_MAX_PART_BYTES` (512 KiB), and `MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS` (20,000).
+### Inventory
+
+| Env var | Default | Effect |
+|---|---|---|
+| `MARCUT_INVENTORY_MAX_OBSERVATIONS` | 5,000 | Observations kept; the rest are dropped severity-ascending and `observations_truncated` is set. |
+| `MARCUT_INVENTORY_MAX_SAMPLES` | 20 | Sample values per observation. |
+| `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual hits reported. |
+| `MARCUT_INVENTORY_MAX_TIMELINE` | 2,000 | Timeline events. |
+| `MARCUT_INVENTORY_MAX_PARTS` | 2,000 | Package parts listed. |
+| `MARCUT_INVENTORY_MAX_LEAKS` | 500 | `content_leakage` entries (`INVENTORY_LEAKS_TRUNCATED`). |
+| `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2,000 | Part text excerpts and leak excerpts. |
+| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total serialized inventory. Over it, content is dropped in a fixed order (`parts[].zip`, `samples`, `paragraph_refs`, then observations below medium) and `INVENTORY_OVER_BUDGET` is raised. |
+
+### Scans
+
+| Env var | Default | Effect |
+|---|---|---|
+| `MARCUT_OPC_XML_PARSE_MAX_BYTES` | 16 MiB | Largest XML part the OPC layer will decompress and parse; over it the part is reported as `INVENTORY_PART_TOO_LARGE` rather than read. |
+| `MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES` | 8 MiB | Largest part the residual scan reads. |
+| `MARCUT_RESIDUAL_SCAN_MAX_BYTES` | 64 MiB | Total bytes the residual scan reads. |
+| `MARCUT_NESTED_PACKAGE_MAX_DEPTH` | 2 | How deep `scrub_nested_packages` and the package walk recurse. |
+| `MARCUT_NESTED_PACKAGE_MAX_BYTES` | 32 MiB | Largest nested package either will open. |
+
+The plan phase's per-part bound (`plan_scan.MAX_PLAN_SCAN_BYTES`, 4 MiB) and
+the media-inspection bound (`probes/media.MAX_MEDIA_BYTES`) are constants
+rather than environment variables: over either one the pass turns
+*conservative* (nothing is pruned, the image is reported as unexamined with
+`IMAGE_METADATA_SNIFF_SKIPPED`) rather than partial, so there is no
+correctness reason to raise them at run time.
+
+### Forensic exports
+
+| Env var | Default | Effect |
+|---|---|---|
+| `MARCUT_REPORT_EXPORT_MAX_COUNT` | 50 | Embedded binary parts exported (`FORENSIC_BINARY_EXPORT_COUNT_LIMIT`). |
+| `MARCUT_REPORT_EXPORT_MAX_PART_BYTES` | 2 MiB | Largest single binary exported (`FORENSIC_BINARY_EXPORT_PART_LIMIT`). |
+| `MARCUT_REPORT_EXPORT_MAX_BYTES` | 10 MiB | Total binary bytes exported (`FORENSIC_BINARY_EXPORT_TOTAL_LIMIT`). |
+| `MARCUT_DEEP_EXPLORER_MAX_PARTS` | 100 | Package parts copied out. |
+| `MARCUT_DEEP_EXPLORER_MAX_BYTES` | 10 MiB | Total bytes copied out. |
+| `MARCUT_DEEP_EXPLORER_MAX_PART_BYTES` | 512 KiB | Largest single part copied out. |
+| `MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS` | 20,000 | Raw text index length per part. |
+
+When a document carries embedded binaries and exports are off, the report
+says so (`FORENSIC_BINARY_EXPORTS_DISABLED`) rather than dropping them
+silently; the same goes for the explorer (`DEEP_EXPLORER_DISABLED`).
 
 ## Safety Measures
 
-### Corruption Prevention
-1. **PNG color profiles preserved** - sRGB, gAMA, iCCP chunks kept
-2. **Chart labels pattern-based** - Only identifying text replaced
-3. **Ink annotations namespace-specific** - Uses proper MS Ink namespace
-4. **Style names preserve styleId** - Only display name changed
-5. **All operations wrapped in try/except** - Failures don't crash
+### Corruption prevention
+1. **Pixel data is never re-encoded** - every raster scrub is a metadata-block edit; the entropy-coded payload is copied byte for byte.
+2. **Offset-based formats are rewritten in place at the same length** - TIFF/WDP, ICC, CFB and PDF are never restructured, so an offset elsewhere in the file cannot go stale.
+3. **Chart labels are resolved structurally** - `c:v` inside a string cache, `a:t`, and `cx:pt` under a `cx:strDim`; plotted numbers are never touched (P6-F3 fixed the chartEx case).
+4. **Ink is matched on the relationship type's last path segment** - not `"ink" in r_type`, which also matched every *hyperlink* (B1).
+5. **Style names preserve the styleId** - only the display name changes, and a reference resolves against the document's own style definitions and latent-style exceptions rather than a transcribed built-in list (P6-D1).
+6. **Every removal that leaves a reference behind prunes the reference too** - header/footer references, comment markers (scoped to their own story, Q1), OLE object references.
+7. **Every scrub is wrapped** - a failure is a `FAILED` action and a named warning, never a crash and never a silent no-op.
 
-### Word Compatibility Safeguards (2025-12)
-1. **Core properties normalized** - cleaned core fields are removed from `docProps/core.xml` instead of leaving empty nodes that trigger repair prompts.
+### Word compatibility safeguards
+1. **Core properties are removed, not blanked** - an empty `dc:creator` triggers a repair prompt. `cp:revision` is the exception: it is reset to `1`, because Word expects the element to exist.
 2. **App properties removed, not blanked** - `Template`, `Application`, `AppVersion`, `Company`, and `Manager` are deleted when cleaned to avoid invalid extended-property states.
 3. **Root relationships normalized** - `_rels/.rels` now enforces the canonical core-properties relationship and removes legacy duplicates.
 4. **Duplicate ZIP parts removed** - the post-save rewrite keeps only the last entry for each part name (fixes duplicate `docProps/core.xml` entries seen in LibreOffice-origin files).
 
 ### Validation
-- Embedded document detection (XLSX, PPTX, DOCX)
-- Remaining metadata detection
-- Warning collection for issues
+- `docx_pkg/opc/validate.py` runs on the input for a baseline and on the output after its last write. Only an error the input did not already have discards the output.
+- The residual scan greps the output for the identity tokens the input revealed, independently of every probe.
+- `registry.assert_parity()` fails the build when a setting loses its probe, a delegate goes stale, or a glossary key disappears.
 
-## Files Modified
+## Where the code lives
 
-| File | Changes |
-|------|---------|
-| `docx_pkg/settings.py` (re-exported by `docx_io.py`, now a thin backward-compatibility shim) | 93 settings, one `ProbeSpec` per field in `docx_pkg/probes/registry.py`, report class |
-| `MetadataCleaningSettings.swift` | Swift settings mirror, CLI mappings, presets |
+| Path | What it owns |
+|---|---|
+| `docx_pkg/settings.py` | `MetadataCleaningSettings` (93 fields), the presets and `CLI_ARG_PAIRS` |
+| `docx_pkg/probes/` | The registry and one module per surface family; `registry.assert_parity()` |
+| `docx_pkg/opc/` | The read-only package layer, finalize and validate |
+| `docx_pkg/binary/` | The fail-closed binary parsers |
+| `docx_pkg/hardening.py` | The thirteen object-graph surfaces that still need the redaction index |
+| `docx_pkg/zip_postprocess.py` | The plan/stream rewrite the probes are dispatched from |
+| `docx_pkg/inventory.py`, `inventory_schema.py` | The v2 inventory and its frozen contract |
+| `docx_pkg/residuals.py` | The residual scan |
+| `marcut/legacy_report.py` | The scrub report's six groups, derived from the inventory |
+| `MetadataCleaningSettings.swift` | The Swift mirror, checked against Python by `scripts/dump_metadata_settings_keys.py --check` |
 
-## Future Considerations
+## Known gaps
 
-### Not Yet Implemented
-- BMP (carries no metadata block of its own) and any raster format not listed in the table above: reported, never rewritten
-- `w:commentReference` removal is still performed on the object graph rather than in the stream pass, so a raw `rewrite_docx_zip()` that removes the comments parts leaves the references behind. The full pipeline runs the object-graph pass first, so shipped output is unaffected; moving it is the same change `clean_headers_footers` received in P6.
+Each of these is a surface Marcut *reports* and does not clean, or a
+capability it does not have yet. None of them is silent: where a gap can
+leak, the run raises the warning named.
 
-Retired in P6 (these entries described work that has since shipped): the
-chart-label scrub is no longer pattern-based across every `}v`/`}t`, ink
-cleanup is no longer a namespace-prefix match, and the settings/style/font/
-theme/numbering fingerprint surfaces listed as future work now have
-settings of their own in the table above.
+- **SmartArt text is not redacted.** `word/diagrams/data*.xml` is not in
+  the redaction index at all, so a person's name inside a SmartArt shape
+  ships unredacted. Reported in the inventory's `content_leakage` and
+  warned as `SMARTART_NOT_SCANNED`. Redacting it is phase P9.
+- **Imported content (`w:altChunk`) is not scanned** when
+  `clean_alt_chunks` is off: the chunk is a whole foreign document
+  (HTML/MHT/RTF) that the rules and LLM passes never see. Warned as
+  `ALTCHUNK_NOT_SCANNED`.
+- **Review comment text is not scanned.** When a comment is retained, its
+  text ships as written. Warned as `REVIEW_COMMENTS_NOT_SCANNED` with the
+  count.
+- **Package encryption is not reported.** No probe inspects
+  `EncryptionInfo`/`EncryptedPackage`; an unopenable package surfaces as
+  `validate_package`'s `ZIP_UNREADABLE` instead.
+- **`w:subDoc` (a master document's sub-document link)** is reported by the
+  story probes but has no setting of its own; the path it points at is
+  removed by `clean_external_links` only when it is an external target.
+- **An OLE object's CLSID is not scrubbed.** The Compound File's
+  property sets, `Ole10Native` paths and `CompObj` user type are, but the
+  class id that names the producing application is left as found.
+- **`chartEx` label coverage is narrower than the classic chart's.**
+  `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); other
+  chartEx dimension shapes are reported, not rewritten.
+- **Raster formats with no metadata block** (BMP, and any format not in
+  `docx_pkg/binary/`) are reported, never rewritten.
+- **Cross-document correlation** -- telling the user that two documents
+  share an rsid root, a tenant id or a theme GUID -- is deliberately out of
+  scope: the inventory carries the correlation ids, but nothing compares
+  two documents.
 
-### Recommended Testing
-1. Run on various real-world documents
-2. Verify visual appearance unchanged
-3. Check Word can open without repair prompts
-4. Validate with Office file validators
+### Recommended testing for a change here
+1. `PYTHONPATH=src/python python3 -m pytest -q` (the golden snapshots are
+   the byte-identity gate; a deliberate change means re-baselining them
+   with `MARCUT_GOLDEN_UPDATE=1` and explaining the delta)
+2. `python3 tests/scripts/run_metadata_matrix.py --leak-corpus --out runs/matrix`
+   -- every single-setting toggle must produce a valid package
+3. Open the output in Word: no repair prompt, no lost content
+4. `python3 scripts/gen_metadata_inventory_doc.py --check`
