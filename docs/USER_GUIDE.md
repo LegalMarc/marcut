@@ -160,6 +160,14 @@ and the setting that governs it. "Jump to setting" opens Settings with that
 metadata option highlighted. From a scrub run, a Before/After switch shows what
 the scrub removed versus what survived it.
 
+Every scrub also runs a **residual check**: Marcut collects the names,
+addresses, usernames, paths and identifiers it found in the original
+document and then searches the cleaned one for them, in the XML and in the
+raw bytes of embedded objects and images alike. Anything it still finds is
+listed under Residuals, marked "expected" when it is something you asked
+Marcut to keep (a sensitivity label, say) and flagged as a problem when it
+is not. A clean scrub shows an empty list.
+
 The window's Actions menu can open, save or share the HTML report (unchanged --
 the HTML report is still the shareable artifact), export the raw inventory JSON,
 and burn the report. Burning permanently erases the report files and removes the

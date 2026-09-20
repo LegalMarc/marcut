@@ -331,6 +331,62 @@ the inventory's `content_leakage`, alongside hidden text, deleted text,
 field caches, altChunk content and web-video embeds. That list is capped
 by `MARCUT_INVENTORY_MAX_LEAKS` (500).
 
+## Residual Scan (phase P7)
+
+Every setting above describes a surface and the code that cleans it. The
+residual scan is the check that does not trust any of them: it takes the
+identity values the **input** revealed and looks for them, as raw bytes, in
+the **output**.
+
+It runs automatically on every scrub (`scrub_metadata_only`, and
+`run_redaction`'s scrub report) whenever the v2 inventory is enabled, and
+its result is `inventory.residuals` plus the `inventory.residual_scan`
+statistics. `docx_pkg/residuals.py` owns it.
+
+**What becomes a token.** Names split into words, email addresses along
+with their local part and their domain's first label, usernames derived
+from `\Users\`, `/Users/`, `/home/`, `%USERPROFILE%` and UNC host/share
+segments, organization strings, every 36-character GUID, and paths and URLs
+of eight characters or more. A token must be at least four characters and
+must not appear in the stoplist -- `assets/excluded-words.txt`, a built-in
+English list, the probe registry's own vocabulary, and Office's
+(`microsoft`, `office`, `word`, `normal`, `default`, `author`, `user`,
+`admin`, `document`). A bare number is never a name. These limits exist
+because a false positive here reads as "Marcut failed to clean your
+document" and costs far more trust than it buys.
+
+**Where it looks.** Every XML part, element by element: text, tail and
+every attribute value, each hit located by xpath. Every binary part,
+decoded as both Latin-1 and UTF-16LE over a window that overlaps by 64 KiB
+so a token straddling a boundary is still found, each hit located by byte
+range. Nested packages are re-entered within the same caps. Reads are
+bounded by `MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES` (8 MiB per part; over it,
+the part is named in `parts_skipped` and warned about, never silently
+passed) and `MARCUT_RESIDUAL_SCAN_MAX_BYTES` (64 MiB in total).
+
+**Where it deliberately does not look.** The visible text of a story part
+(`w:t`, `w:delText`, `w:instrText`). Metadata cleaning never edits a
+sentence -- removing a name from the body is the redaction pipeline's job
+-- so a token found there is content, not a residual.
+
+**What a hit means.** A token whose controlling setting was **on** and
+which is still present is a failure: high severity, a
+`RESIDUAL_IDENTITY_TOKENS_FOUND` warning, and a `RESIDUAL_AFTER_SCRUB`
+forensic finding. A token whose setting was **off** is reported at info
+severity and flagged `expected_preserved`: the user asked for that value to
+stay. A surviving `w:rsid*` attribute is a residual of its own kind when
+`clean_rsids` is on -- structural rather than token-based, because the
+scrub removes those ids rather than rewriting them.
+
+Residuals are de-duplicated by `(token, part, encoding)` with a `count`,
+and the list is capped by `MARCUT_INVENTORY_MAX_RESIDUALS` (500).
+
+**What proves it works.** `tests/test_leak_corpus.py` plants twenty-one
+distinctive tokens on every identity-bearing metadata surface of the
+kitchen-sink fixture and then greps the output ZIP for them -- nested
+packages decompressed, both encodings -- without going through the scanner
+at all. Under `maximum` with `--clean-sensitivity-labels`, none survives.
+
 ## Image Metadata Stripping
 
 `clean_image_exif` covers **every raster format Marcut can parse, wherever

@@ -1,8 +1,20 @@
 # Metadata inventory v2
 
-Status: **Phases P1, S1, P2, P3, P4, P5 and P6 implemented; the P4 review
+Status: **Phases P1, S1, P2, P3, P4, P5, P6 and P7 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1) and the P5 review closure
-(F1-F15) are closed**. The P5 fix pass
+(F1-F15) are closed**. P7 closes the last three empty sections of the
+contract: `sessions` (`probes/sessions.py`, the rsid session map with its
+run-length-encoded paragraph strip and one excerpt per session),
+`correlation_ids` (a new `ProbeFinding.correlation_values` channel wired
+through every probe that already reads an identifier, plus
+`container.embedded_identifiers` for the two nothing read at all) and
+`residuals` (`docx_pkg/residuals.py`, which takes the identity tokens the
+*input* revealed and greps the *output* for them, XML and binary, nested
+packages included). It also adds six package-level forensic heuristics
+(`probes/fingerprint.py`) and the leak-corpus eval (`tests/test_leak_corpus.py`)
+that plants twenty-one tokens on every metadata surface and proves,
+independently of the scanner, that `maximum` leaves none of them behind.
+The P5 fix pass
 found one bug that predates this whole branch and shipped:
 `zip_postprocess`'s namespace allow-list listed ten namespaces and
 everything else was removed, so `clean_nonstandard_xml` (the dataclass
@@ -463,7 +475,8 @@ Sections: `document`, `observations` (+`observations_truncated`),
 `identities`, `timeline`, `locations`, `software_fingerprint`, `sessions`,
 `content_leakage`, `correlation_ids`, `package{pre, post}`, `diff`,
 `integrity`, `residuals`, `residual_scan`, `warnings`, `forensic_findings`,
-`budgets`. P1 populates all of them except `sessions` (P7), `residuals`
+`budgets`. P7 was the last phase to leave any of them empty. P1 populated
+all of them except `sessions` (P7), `residuals`
 (P7), `integrity` (P2), `content_leakage` (populated in P5, one phase earlier than the plan
 scheduled it -- the story probes are where hidden text, deleted text,
 field caches, altChunk content, web-video embeds and SmartArt text are
@@ -473,6 +486,25 @@ which are present and empty so the shape is stable from the start. P2 fills
 `integrity`: `build_inventory(..., integrity=...)` carries what the
 pipeline's validation pass produced, since the pipeline -- not the builder
 -- is what knows the input baseline and what to do about a new error.
+
+P7 makes three **additive** changes to the frozen contract, all of which
+an older reader tolerates (`extra="forbid"` models gain fields, never lose
+them; the Swift mirror already decodes `SessionMap.samples`):
+
+- `SessionSample{paragraph_index, session_index, excerpt}` and
+  `SessionMap.samples[]`. The plan's S5 deviation asked for it: the Swift
+  Sessions strip paints `paragraph_sessions_rle`, and without a sample per
+  session every band in it is an opaque eight-hex rsid. One sample per
+  session (its first paragraph), capped in total by
+  `MARCUT_INVENTORY_MAX_SAMPLES` and per excerpt by
+  `MARCUT_INVENTORY_MAX_EXCERPT_CHARS`, and dropped third in the byte-budget
+  order alongside `paragraph_refs`.
+- `Residual.count`. Residuals are de-duplicated by `(token, part, encoding)`,
+  so a token repeated a thousand times in one part is one entry; the count
+  says how often without a thousand rows.
+- `ProbeFinding.correlation_values: List[Tuple[str, str]]` -- an internal
+  channel beside `identity_values`/`location_values`/`leak_values`, not a
+  JSON field. It is what fills `correlation_ids`.
 
 `report_schema.ScrubReport` gains `inventory_version: Optional[int]` and
 `inventory: Optional[MetadataInventory]`. Reports written without them --
@@ -575,12 +607,15 @@ either way it is entered.
 | `MARCUT_INVENTORY_V2` | unset | `1` emits the `inventory` key into reports. `inventory_version` is stamped either way. `marcut inspect` sets it for the caller. |
 | `MARCUT_INVENTORY_MAX_OBSERVATIONS` | 5000 | Observation cap; truncation sets `observations_truncated` and warns |
 | `MARCUT_INVENTORY_MAX_SAMPLES` | 20 | Per-observation sample cap |
-| `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual cap (P7) |
+| `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual cap (P7); over it, `INVENTORY_RESIDUALS_TRUNCATED` |
+| `MARCUT_INVENTORY_MAX_CORRELATION_IDS` (P7) | 500 | Cap on `correlation_ids`. It has to exist and it has to be low: a real document carries one rsid per editing session, and `sample-files/SHA - failing document.docx` carries 2 123 of them. Over it, `INVENTORY_CORRELATION_IDS_TRUNCATED` |
+| `MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES` (P7) | 8 MiB | Largest single part the residual scan will read. Over it the part is skipped with `RESIDUAL_SCAN_PART_SKIPPED` and named in `residual_scan.parts_skipped` -- never silently unscanned |
+| `MARCUT_RESIDUAL_SCAN_MAX_BYTES` (P7) | 64 MiB | Total bytes one scan will read across every part, nested packages included. Reaching it emits `RESIDUAL_SCAN_BUDGET_EXHAUSTED` once and sets `residual_scan.budget_exhausted` |
 | `MARCUT_INVENTORY_MAX_TIMELINE` | 2000 | Timeline-event cap |
 | `MARCUT_INVENTORY_MAX_PARTS` | 2000 | Package part-list cap |
 | `MARCUT_INVENTORY_MAX_LEAKS` (P5) | 500 | Cap on `content_leakage` entries; over it, `INVENTORY_LEAKS_TRUNCATED` |
 | `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
-| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `paragraph_refs` (inert until P7 -- `sessions` is always `None` in P1, but the slot in the order is fixed now); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
+| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `samples` and `paragraph_refs` (live since P7; the run-length-encoded strip, which is what the explorer actually paints and is orders of magnitude smaller, survives both); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (P4) | 2 | How many packages deep `probes/embeddings.py` will open and scrub: the document is depth 0, an embedded `.docx` depth 1. Exceeding it emits `NESTED_PACKAGE_DEPTH_EXCEEDED` and the nested package is left alone, never silently skipped. Also bounds the inventory's nested `PackagePart` listing and the deep explorer's nested export. It does *not* bound `binary/cfb.py`, which has no recursion to bound: a Compound File's `Package` stream is read once and handed back to the probe, and it is the probe's own descent that this cap governs (F11) |
 | `MARCUT_NESTED_PACKAGE_MAX_BYTES` (P4) | 32 MiB | Largest embedded object or Compound File stream that is read at all, for inspection or for scrubbing. Over it: `NESTED_PACKAGE_TOO_LARGE`, and for an OLE stream a `BinaryParseError` that fails the strip closed |
@@ -827,6 +862,105 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
 - **`tests/scripts/run_metadata_matrix.py::validate_docx` now delegates**
   to `validate_package` rather than being replaced by it, so the harness's
   CSV column keeps its string-per-issue shape.
+
+## Deviations from the plan (P7)
+
+1. **The residual scan runs inside `build_inventory`, not in the pipeline.**
+   The plan says "wire into `scrub_metadata_only` and `run_redaction`'s
+   scrub-report path (pre inventory -> tokens -> scan post package)". That
+   is exactly the data flow, but the pre inventory and the post package
+   are both already open inside `build_inventory` at the moment the tokens
+   can first be built -- right after `_build_observations` has populated
+   the identities, locations and correlation ids the tokens come from.
+   Running it there costs one pass instead of three package opens, and
+   both pipeline entry points get it through the `_attach_inventory` call
+   they already make. A scan that raises degrades to
+   `residual_scan.performed = false` with a `RESIDUAL_SCAN_FAILED`
+   warning: verification never fails a document that otherwise scrubbed
+   cleanly.
+
+2. **Visible story text is excluded from the scan.** A token found in a
+   `w:t`/`w:delText`/`w:instrText` of a story part is not reported. A
+   metadata scrub deliberately never edits visible document content --
+   removing a name from a sentence is the redaction pipeline's job -- so
+   reporting one there would mean every document whose author's name also
+   appears in its text is "not cleaned". Attributes on those same elements
+   are still scanned (`w:author` on the `w:ins` around a run is metadata
+   even when the run's text is not), as is every non-story part and every
+   other element's text. The leak-corpus eval's independent grep covers
+   what this excludes.
+
+3. **`expected_preserved` is a property of the token, not of where it was
+   found.** A token is classified by the setting of the probe that
+   *reported* it in the input. That is right almost everywhere and wrong
+   in one visible case: an address that appears both on the
+   editing-permission surface (cleaned under `balanced`) and inside an
+   `altChunk` (`clean_alt_chunks`, off under `balanced`) is reported at
+   high severity, because the address genuinely is still in the output.
+   The alternative -- reclassifying by the part a hit landed in -- would
+   need a part-to-settings map that does not exist and would quietly
+   downgrade real leaks. The honest report wins; the eval documents the
+   case.
+
+4. **One exception to (3) is hard-coded: Microsoft Information Protection
+   labels.** `docprops.custom.typed` reports the label's properties under
+   `clean_custom_properties`, but that setting deliberately *keeps* them
+   (R4) -- only the opt-in `clean_sensitivity_labels` removes a label.
+   Attributing a surviving label guid to `clean_custom_properties` would
+   report a documented retention as a scrub failure, so
+   `residuals.LABEL_SETTING` overrides it.
+
+5. **OLE CLSIDs are not emitted as correlation ids.** The plan lists them.
+   No probe reads one today: `binary/cfb.py` walks the directory for
+   streams and property sets but never the per-entry class id, and adding
+   that is a change to a fail-closed binary parser under ADR 0003 rather
+   than an aggregation change. The identifier it would carry -- which
+   application owns the embedding -- is already reported: the `CompObj`
+   ProgID reaches `software_fingerprint.evidence` through
+   `software_values`. Recorded as open.
+
+6. **SmartArt text is a documented open leak surface.** The leak corpus
+   plants no token in `dgm:pt//a:t`, because nothing removes it: SmartArt
+   redaction is plan item P9, an explicit stretch goal. The surface is
+   reported (`story`'s report-only SmartArt probe puts it in
+   `content_leakage`), it is simply not closed, and planting a token there
+   would make the eval assert a failure the phase never promised to fix.
+
+7. **An arbitrary custom property's value does not become a residual
+   token.** `Matter Partner = <a name>` is reported as content leakage,
+   not as an identity, so its words are not tokenized. Under `balanced`
+   (where `clean_glossary` is off) the leak corpus's partner name survives
+   in the glossary building block and the independent grep catches it, but
+   the residual scanner does not. Tokenizing every custom property value
+   would mean tokenizing every string a user ever typed into a property,
+   which is precisely the R7 false-positive class the stoplist exists to
+   avoid. Recorded as a known limit of the scan, not of the eval.
+
+8. **`story.alt_chunks` reports `SCRUB_NO_EFFECT` on the leak corpus under
+   `maximum`, correctly.** The probe owns two locators; the `altChunk`
+   one is removed, and the second -- a `w:subDoc` master-document
+   reference -- is not, because `clean_alt_chunks` does not claim to
+   remove it. The eval allows it by name rather than hiding it. A
+   surviving `w:subDoc` is a real, separate gap worth its own setting;
+   filing it is out of P7's scope.
+
+9. **The leak corpus rewrites the fixture's shared "Acme" strings.** The
+   kitchen-sink fixture uses "Acme" for both metadata values (a theme
+   name, `dc:rights`, `cp:contentType`) and for names a user typed (a
+   style, a font, a bookmark, a list). Left alone, "Acme" is an identity
+   token and every one of those names is a residual -- which says nothing
+   about whether metadata was cleaned. The leak corpus replaces the
+   *metadata* occurrences with leak tokens so the eval's signal is the
+   planted tokens and nothing else. The original fixture and its goldens
+   are untouched.
+
+10. **The matrix harness's residual column needs `MARCUT_INVENTORY_V2`.**
+    `run_metadata_matrix.py` sets it for itself (`os.environ.setdefault`),
+    the same reasoning as `marcut inspect` (Q4). It also gains
+    `--leak-corpus`, which builds the corpus and runs every single-setting
+    toggle against it, so the matrix exercises a package that carries a
+    known token on every surface rather than whatever a sample file
+    happens to contain.
 
 ## Deviations from the plan (P6)
 
