@@ -412,14 +412,14 @@ class StyleFingerprintProbe:
             if removable:
                 changed.append(f"{len(removable)} unreferenced custom style(s)")
         elif settings.clean_style_fingerprint:
-            ctx.warnings.append({
-                "code": "STYLE_PRUNE_INCOMPLETE",
-                "message": (
+            ctx.warn(
+                "STYLE_PRUNE_INCOMPLETE",
+                (
                     "Unreferenced custom styles were kept because a document part "
                     "was too large to scan for style references."
                 ),
-                "details": editor.name,
-            })
+                editor.name,
+            )
 
         if not changed:
             return False

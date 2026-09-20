@@ -636,14 +636,14 @@ class DocumentProtectionProbe:
             detail=", ".join(f"w:{tag}" for tag in removed),
             locator_value="w:settings/w:documentProtection",
         )
-        ctx.warnings.append({
-            "code": "DOCUMENT_PROTECTION_REMOVED",
-            "message": (
+        ctx.warn(
+            "DOCUMENT_PROTECTION_REMOVED",
+            (
                 "Editing restrictions were removed with their password verifier, so "
                 "the output document is fully editable."
             ),
-            "details": f"{editor.name}: {', '.join(sorted(set(removed)))}",
-        })
+            f"{editor.name}: {', '.join(sorted(set(removed)))}",
+        )
         return True
 
 

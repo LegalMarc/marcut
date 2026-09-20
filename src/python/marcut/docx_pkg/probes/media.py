@@ -358,25 +358,25 @@ class MediaProbe:
             return self._report_oversized(editor, ctx, fmt)
         result = binary.strip_media(editor.data, fmt)
         if result.unsupported is not None:
-            ctx.warnings.append({
-                "code": "MEDIA_PARSE_FAILED",
-                "message": "An image could not be parsed, so its metadata was left in place.",
-                "details": f"{name}: {result.unsupported}",
-            })
+            ctx.warn(
+                "MEDIA_PARSE_FAILED",
+                "An image could not be parsed, so its metadata was left in place.",
+                f"{name}: {result.unsupported}",
+            )
             ctx.record(
                 self.spec.id, Action.UNSUPPORTED, part=name,
                 detail=result.unsupported, locator_value=f"{name}#metadata",
             )
             return False
         if result.partial:
-            ctx.warnings.append({
-                "code": "MEDIA_ICC_UNSUPPORTED",
-                "message": (
+            ctx.warn(
+                "MEDIA_ICC_UNSUPPORTED",
+                (
                     "An embedded colour profile could not be scrubbed, so its "
                     "device identity was left in place."
                 ),
-                "details": f"{name}: " + "; ".join(result.partial[:4]),
-            })
+                f"{name}: " + "; ".join(result.partial[:4]),
+            )
             ctx.record(
                 self.spec.id, Action.UNSUPPORTED, part=name,
                 detail="; ".join(result.partial[:4]),
@@ -398,14 +398,14 @@ class MediaProbe:
         Skipping it silently is the one outcome ADR 0003 does not allow: the
         bytes ship with their metadata intact, so the run has to admit it.
         """
-        ctx.warnings.append({
-            "code": "MEDIA_TOO_LARGE",
-            "message": "An image was too large to scrub, so its metadata was left in place.",
-            "details": (
+        ctx.warn(
+            "MEDIA_TOO_LARGE",
+            "An image was too large to scrub, so its metadata was left in place.",
+            (
                 f"{editor.name}: {len(editor.data)} bytes > {MAX_MEDIA_BYTES} bytes "
                 f"(format={fmt.value})"
             ),
-        })
+        )
         ctx.record(
             self.spec.id, Action.UNSUPPORTED, part=editor.name,
             detail="exceeds media budget", locator_value=f"{editor.name}#metadata",
@@ -428,11 +428,11 @@ class MediaProbe:
         if not replaced:
             return False
         editor.write(root)
-        ctx.warnings.append({
-            "code": "MEDIA_QUARANTINED",
-            "message": "An unparseable image was removed and replaced with a placeholder.",
-            "details": f"{editor.name}: {replaced} picture(s) -> {binary.PLACEHOLDER_IMAGE_TEXT}",
-        })
+        ctx.warn(
+            "MEDIA_QUARANTINED",
+            "An unparseable image was removed and replaced with a placeholder.",
+            f"{editor.name}: {replaced} picture(s) -> {binary.PLACEHOLDER_IMAGE_TEXT}",
+        )
         ctx.record(
             self.spec.id, Action.REPLACED, part=editor.name,
             detail=f"{replaced} quarantined picture(s) replaced",

@@ -701,14 +701,14 @@ class AutomaticBookmarksProbe:
             if (element.get(_W_ID) or "") in removed_ids:
                 _remove(element)
         if kept:
-            ctx.warnings.append({
-                "code": "BOOKMARK_REFERENCED_TOC_RETAINED",
-                "message": (
+            ctx.warn(
+                "BOOKMARK_REFERENCED_TOC_RETAINED",
+                (
                     "A table-of-contents bookmark is still referenced, so it was kept."
                 ),
-                "details": f"{editor.name}: {', '.join(sorted(set(kept))[:8])}"
+                f"{editor.name}: {', '.join(sorted(set(kept))[:8])}"
                 + ("" if complete else " (reference scan incomplete)"),
-            })
+            )
         if not removed_names:
             return False
         editor.write(root)
@@ -2055,14 +2055,14 @@ class AltChunksProbe:
         if not removed:
             return False
         editor.write(root)
-        ctx.warnings.append({
-            "code": "CONTENT_REMOVED_ALTCHUNK",
-            "message": (
+        ctx.warn(
+            "CONTENT_REMOVED_ALTCHUNK",
+            (
                 "Imported content was removed from the document along with its "
                 "unscanned text."
             ),
-            "details": f"{editor.name}: {removed} w:altChunk reference(s)",
-        })
+            f"{editor.name}: {removed} w:altChunk reference(s)",
+        )
         ctx.record(
             self.id,
             Action.REMOVED,

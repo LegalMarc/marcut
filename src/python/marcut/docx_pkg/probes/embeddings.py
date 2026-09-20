@@ -44,7 +44,7 @@ import struct
 import tempfile
 import threading
 import zipfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from ..binary import cfb, pdf_info
 from ..opc.names import resolve_target
@@ -686,10 +686,8 @@ class EmbeddingsProbe:
             return False
 
         def warn(code: str, message: str, details: str = "") -> None:
-            entry: Dict[str, Any] = {"code": code, "message": message}
-            if details:
-                entry["details"] = f"{name}: {details}" if details else name
-            ctx.warnings.append(entry)
+            """``ScrubContext.warn`` with this part's name folded in."""
+            ctx.warn(code, message, f"{name}: {details}" if details else "")
 
         if len(data) > max_nested_bytes():
             warn(

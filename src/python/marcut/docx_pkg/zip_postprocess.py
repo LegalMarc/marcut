@@ -634,14 +634,14 @@ def _transform_entry(
             # arrived at the validation gate with no explanation of which
             # part failed to be pruned or why.
             if ctx is not None:
-                ctx.warnings.append({
-                    "code": "OLE_REF_PRUNE_FAILED",
-                    "message": (
+                ctx.warn(
+                    "OLE_REF_PRUNE_FAILED",
+                    (
                         "References to a removed embedded object could not be pruned "
                         "from a package part, so the part may still point at it."
                     ),
-                    "details": f"{name}: {type(exc).__name__}: {exc}",
-                })
+                    f"{name}: {type(exc).__name__}: {exc}",
+                )
 
     if settings.clean_embedded_fonts and name == "word/fontTable.xml":
         root = _safe_fromstring(data)

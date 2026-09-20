@@ -344,3 +344,48 @@ class TestHyperlinkUnlinking:
             t.text or "" for t in dm.doc.element.body.iter(f"{{{W_NS}}}t")
         )
         assert text.count("linked text") == 2
+
+
+class TestEveryStreamWarningGoesThroughScrubContext:
+    """P8-F8/F7: one owner for the shape of a warning.
+
+    ``ScrubContext.warn`` exists so a stream probe cannot invent a
+    warning shape -- but eight probes were still appending the dict
+    literal themselves, which is how a warning with no ``code`` (or a
+    ``msg`` key) reaches the report and the Swift side silently drops it.
+    Two guards: no probe module builds the dict any more, and every
+    warning a real scrub emits carries both keys.
+    """
+
+    def test_no_probe_module_appends_a_warning_dict(self):
+        import pathlib
+
+        root = (
+            pathlib.Path(__file__).resolve().parents[1]
+            / "src" / "python" / "marcut" / "docx_pkg"
+        )
+        assert root.is_dir(), root
+        offenders = [
+            str(path.relative_to(root))
+            for path in root.rglob("*.py")
+            if "ctx.warnings.append" in path.read_text(encoding="utf-8")
+        ]
+        assert offenders == []
+
+    def test_every_warning_a_scrub_emits_has_a_code_and_a_message(self, tmp_path):
+        from marcut.docx_pkg.settings import MetadataCleaningSettings as Settings
+        from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
+        from tests.docx_io_golden import fixtures as fx
+
+        source = tmp_path / "kitchen_sink_v2.docx"
+        fx.build_kitchen_sink_v2_docx(str(source))
+        warnings: List[Dict[str, Any]] = []
+        rewrite_docx_zip(
+            str(source), Settings.from_preset("maximum"), warnings=warnings
+        )
+        assert warnings, "the kitchen sink provokes at least one stream warning"
+        for warning in warnings:
+            assert isinstance(warning, dict), warning
+            assert warning.get("code"), warning
+            assert warning.get("message"), warning
+            assert set(warning) <= {"code", "message", "details"}, warning
