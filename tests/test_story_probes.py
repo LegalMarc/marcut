@@ -421,3 +421,121 @@ class TestHyperlinkTargets:
         scrub(hyperlink_docx, clean_hyperlink_urls=False)
         link = next(document_root(hyperlink_docx).iter(f"{{{W}}}hyperlink"))
         assert link.get(f"{{{W}}}tooltip")
+
+
+# -- editor permissions and paragraph ids ---------------------------------
+
+W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+
+PERMS_BODY = (
+    '<w:permStart w:id="10" w:ed="jane.partner@example.com"/>'
+    '<w:p w14:paraId="1A2B3C4D" w14:textId="77777777">'
+    "<w:r><w:t>Editable section.</w:t></w:r></w:p>"
+    '<w:permEnd w:id="10"/>'
+    '<w:p w14:paraId="5E6F7A8B"><w:r><w:t>Second paragraph.</w:t></w:r></w:p>'
+)
+
+COMMENTS_EXTENDED = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w15:commentsEx xmlns:w15="{W15}" xmlns:w="{W}">'
+    '<w15:commentEx w15:paraId="1A2B3C4D" w15:paraIdParent="5E6F7A8B" w15:done="0"/>'
+    "</w15:commentsEx>"
+).encode("utf-8")
+
+COMMENTS = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:comments xmlns:w="{W}"><w:comment w:id="1" w:author="Tester">'
+    "<w:p><w:r><w:t>A comment.</w:t></w:r></w:p></w:comment></w:comments>"
+).encode("utf-8")
+
+
+@pytest.fixture()
+def perms_docx(tmp_path) -> str:
+    return build_docx(
+        str(tmp_path / "perms.docx"),
+        PERMS_BODY,
+        extra_entries={
+            "word/commentsExtended.xml": COMMENTS_EXTENDED,
+            "word/comments.xml": COMMENTS,
+        },
+    )
+
+
+class TestEditorPermissions:
+    def test_inspect_names_the_editor(self, perms_docx):
+        from marcut.docx_pkg.probes.story import EditorPermissionsProbe
+
+        findings, _ctx = inspect_with(EditorPermissionsProbe(), perms_docx)
+        assert findings[0].before["editors"] == ["jane.partner@example.com"]
+        assert findings[0].identity_values == [("person", "jane.partner@example.com")]
+
+    def test_setting_on_reopens_the_range_to_everyone(self, perms_docx):
+        scrub(perms_docx, clean_editor_permissions=True)
+        perm = next(document_root(perms_docx).iter(f"{{{W}}}permStart"))
+        assert perm.get(f"{{{W}}}ed") is None
+        assert perm.get(f"{{{W}}}edGrp") == "everyone"
+        from marcut.docx_pkg.probes.story import EditorPermissionsProbe
+
+        findings, _ctx = inspect_with(EditorPermissionsProbe(), perms_docx)
+        assert findings[0].before["editors"] == []
+
+    def test_setting_off_preserves_the_editor(self, perms_docx):
+        scrub(perms_docx, clean_editor_permissions=False)
+        perm = next(document_root(perms_docx).iter(f"{{{W}}}permStart"))
+        assert perm.get(f"{{{W}}}ed") == "jane.partner@example.com"
+
+
+def _para_ids(path: str, name: str = "word/document.xml") -> list:
+    root = _safe_fromstring(entry(path, name))
+    return [
+        el.get(f"{{{W14}}}paraId")
+        for el in root.iter(f"{{{W}}}p")
+        if el.get(f"{{{W14}}}paraId")
+    ]
+
+
+class TestParagraphIds:
+    def test_inspect_lists_ids_in_both_parts(self, perms_docx):
+        from marcut.docx_pkg.probes.story import ParagraphIdsProbe
+
+        findings, _ctx = inspect_with(ParagraphIdsProbe(), perms_docx)
+        parts = {f.part for f in findings}
+        assert parts == {"word/document.xml", "word/commentsExtended.xml"}
+
+    def test_comments_retained_renumbers_consistently(self, perms_docx):
+        scrub(
+            perms_docx,
+            clean_para_ids=True,
+            clean_review_comments_visible=False,
+            clean_review_comments_hidden=False,
+        )
+        ids = _para_ids(perms_docx)
+        assert "1A2B3C4D" not in ids and "5E6F7A8B" not in ids
+        assert len(set(ids)) == len(ids)
+        ext = _safe_fromstring(entry(perms_docx, "word/commentsExtended.xml"))
+        comment_ex = next(ext.iter(f"{{{W15}}}commentEx"))
+        # The join still points at the paragraph it always did.
+        assert comment_ex.get(f"{{{W15}}}paraId") == ids[0]
+        assert comment_ex.get(f"{{{W15}}}paraIdParent") == ids[1]
+
+    def test_comments_removed_removes_the_ids(self, perms_docx):
+        scrub(
+            perms_docx,
+            clean_para_ids=True,
+            clean_review_comments_visible=True,
+            clean_review_comments_hidden=True,
+        )
+        root = document_root(perms_docx)
+        assert not _para_ids(perms_docx)
+        assert not [el for el in root.iter() if el.get(f"{{{W14}}}textId")]
+        with zipfile.ZipFile(perms_docx) as zf:
+            assert "word/commentsExtended.xml" not in zf.namelist()
+
+    def test_setting_off_preserves_the_ids(self, perms_docx):
+        scrub(perms_docx, clean_para_ids=False)
+        assert _para_ids(perms_docx) == ["1A2B3C4D", "5E6F7A8B"]
+
+    def test_output_package_stays_valid(self, perms_docx):
+        scrub(perms_docx, clean_para_ids=True, clean_editor_permissions=True)
+        assert not validate_package(perms_docx).errors

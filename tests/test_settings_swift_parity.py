@@ -47,6 +47,8 @@ PENDING_SWIFT_MIRROR = {
     "clean_bookmarks_auto": "S6",
     "clean_identity_fields": "S6",
     "clean_field_caches": "S6",
+    "clean_editor_permissions": "S6",
+    "clean_para_ids": "S6",
 }
 
 #: Swift-only coding keys with no Python field, and why they exist.

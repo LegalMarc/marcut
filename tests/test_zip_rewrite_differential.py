@@ -71,6 +71,7 @@ POST_P1_SETTINGS = frozenset({
     # it byte for byte. Adding any of them to the fixture would need the
     # setting pinned here, like the rest of this list.
     "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
+    "clean_editor_permissions", "clean_para_ids",
 })
 
 FIELDS: Tuple[str, ...] = tuple(

@@ -354,6 +354,8 @@ def _p5_probes() -> List[Any]:
         IdentityFieldsProbe(),
         FieldCachesProbe(),
         HyperlinkTargetsProbe(),
+        EditorPermissionsProbe(),
+        ParagraphIdsProbe(),
     ]
 
 
@@ -946,5 +948,237 @@ class HyperlinkTargetsProbe:
             part=editor.name,
             detail=f"{changed} hyperlink tooltip/location/address value(s)",
             locator_value="w:hyperlink/@w:tooltip | @w:docLocation | HYPERLINK",
+        )
+        return True
+
+
+# -- editor permissions ---------------------------------------------------
+
+_PERM_START = f"{{{_W}}}permStart"
+_W_ED = f"{{{_W}}}ed"
+_W_ED_GRP = f"{{{_W}}}edGrp"
+
+#: What an editing range is opened to once its named editor is dropped.
+EVERYONE = "everyone"
+
+
+def _editor_permissions_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in story_roots(pkg):
+        editors: List[str] = []
+        groups: List[str] = []
+        for element in root.iter(_PERM_START):
+            editor = element.get(_W_ED)
+            group = element.get(_W_ED_GRP)
+            if editor:
+                editors.append(editor)
+            if group:
+                groups.append(group)
+        if not editors and not groups:
+            continue
+        unique_editors = sorted(set(editors))
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.ATTRIBUTE,
+            locator_value="w:permStart/@w:ed",
+            before={"editors": unique_editors, "groups": sorted(set(groups))},
+            count=len(editors) + len(groups),
+            samples=ctx.sample(unique_editors),
+            severity=Severity.HIGH if unique_editors else Severity.LOW,
+            category=Category.IDENTITY,
+            identity_values=[("person", value) for value in unique_editors],
+        ))
+    return findings
+
+
+class EditorPermissionsProbe:
+    """``w:permStart @w:ed`` -- who is allowed to edit this range.
+
+    In a protected document Word writes the editor's account name here,
+    which in a domain environment is their email address. The range itself
+    is kept (removing it would change what the document permits) but is
+    reopened to ``everyone``, so the protection still describes a range
+    without naming a person.
+    """
+
+    id = "story.editor_permissions"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Editing-permission ranges and the editors they name",
+        category=Category.IDENTITY,
+        default_severity=Severity.HIGH,
+        settings=("clean_editor_permissions",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Editor Permissions",
+        parts=("word/document.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "A protected document names the user or group each editable range is "
+            "open to, usually as a domain account or email address."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _editor_permissions_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_editor_permissions or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        changed = 0
+        for element in root.iter(_PERM_START):
+            if _W_ED in element.attrib:
+                del element.attrib[_W_ED]
+                element.set(_W_ED_GRP, EVERYONE)
+                changed += 1
+        if not changed:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.ANONYMIZED,
+            part=editor.name,
+            detail=f"{changed} editing range(s) reopened to {EVERYONE}",
+            locator_value="w:permStart/@w:ed",
+        )
+        return True
+
+
+# -- paragraph and text ids ----------------------------------------------
+
+_W14 = NS["w14"]
+_W15 = NS["w15"]
+_PARA_ID = f"{{{_W14}}}paraId"
+_TEXT_ID = f"{{{_W14}}}textId"
+_W15_PARA_ID = f"{{{_W15}}}paraId"
+_W15_PARA_ID_PARENT = f"{{{_W15}}}paraIdParent"
+_COMMENTS_EXTENDED = "word/commentsextended.xml"
+
+
+def _comments_retained(settings) -> bool:
+    """Do comments (and therefore ``commentsExtended``) survive this scrub?"""
+    return not (
+        settings.clean_review_comments_visible and settings.clean_review_comments_hidden
+    )
+
+
+def _mapped_para_id(state: Dict[str, Any], attribute: str, original: str) -> str:
+    """Deterministic sequential replacement, shared across every part.
+
+    Keyed by value, so ``commentsExtended`` and ``document.xml`` agree on
+    the new id for the same paragraph however the ZIP happens to order
+    them -- the map is populated on first encounter either way.
+    """
+    mapping: Dict[str, str] = state.setdefault(f"story.para_ids.{attribute}", {})
+    if original not in mapping:
+        mapping[original] = f"{len(mapping) + 1:08X}"
+    return mapping[original]
+
+
+def _para_ids_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part in sorted(pkg.parts.values(), key=lambda p: p.name):
+        if not (is_story_entry(part.name) or part.name.lower() == _COMMENTS_EXTENDED):
+            continue
+        root = pkg.xml_of(part.name)
+        if root is None:
+            continue
+        values: List[str] = []
+        for element in root.iter():
+            for attribute in (_PARA_ID, _TEXT_ID, _W15_PARA_ID, _W15_PARA_ID_PARENT):
+                value = element.get(attribute)
+                if value:
+                    values.append(f"{local_name(attribute)}={value}")
+        if not values:
+            continue
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.ATTRIBUTE,
+            locator_value="@w14:paraId | @w14:textId",
+            before=ctx.sample(values),
+            count=len(values),
+            samples=ctx.sample(values),
+        ))
+    return findings
+
+
+class ParagraphIdsProbe:
+    """``w14:paraId``/``w14:textId`` -- per-paragraph identifiers.
+
+    Word assigns these once and keeps them across saves, so the same
+    paragraph carries the same id in every copy of a document that
+    descends from one original: they correlate a leaked draft with its
+    source even after every name and date is gone.
+
+    They cannot simply be deleted when comments survive:
+    ``commentsExtended.xml`` joins each comment to its paragraph *by*
+    ``paraId``, so dropping the attribute would orphan the comment thread.
+    With comments retained the ids are renumbered sequentially through one
+    map shared by every part (the same approach ``probes/revisions.py``
+    takes for ``durableId``), which destroys the correlation while keeping
+    the join. With comments gone they are removed outright.
+    """
+
+    id = "story.para_ids"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Paragraph and text identifiers (w14:paraId / w14:textId)",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_para_ids",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Paragraph Identifiers",
+        parts=("word/document.xml", "word/commentsExtended.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "Every paragraph carries an id Word keeps across saves, so the same "
+            "paragraph is recognizable in every copy descended from one original."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _para_ids_inspect(pkg, ctx)
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_para_ids:
+            return False
+        name = editor.name.lower()
+        if not (is_story_entry(editor.name) or name == _COMMENTS_EXTENDED):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        renumber = _comments_retained(settings)
+        touched = 0
+        for element in root.iter():
+            if not isinstance(element.tag, str):
+                continue
+            for attribute in (_PARA_ID, _TEXT_ID, _W15_PARA_ID, _W15_PARA_ID_PARENT):
+                value = element.get(attribute)
+                if not value:
+                    continue
+                if renumber:
+                    # w15:paraId/@w15:paraIdParent name the *same* paragraph
+                    # ids w14:paraId does, so they share its map.
+                    key = _TEXT_ID if attribute == _TEXT_ID else _PARA_ID
+                    element.set(attribute, _mapped_para_id(ctx.state, key, value))
+                else:
+                    del element.attrib[attribute]
+                touched += 1
+        if not touched:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.ANONYMIZED if renumber else Action.REMOVED,
+            part=editor.name,
+            detail=f"{touched} paragraph/text id(s) {'renumbered' if renumber else 'removed'}",
+            locator_value="@w14:paraId | @w14:textId",
         )
         return True

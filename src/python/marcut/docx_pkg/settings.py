@@ -156,6 +156,8 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-bookmarks-auto", "clean_bookmarks_auto"),
     ("--no-clean-identity-fields", "clean_identity_fields"),
     ("--no-clean-field-caches", "clean_field_caches"),
+    ("--no-clean-editor-permissions", "clean_editor_permissions"),
+    ("--no-clean-para-ids", "clean_para_ids"),
 ]
 
 
@@ -425,6 +427,15 @@ class MetadataCleaningSettings:
     #: cache is visible document text, and blanking it until the reader
     #: refreshes is a visible change to the page.
     clean_field_caches: bool = True
+    #: Drop the named editor from every ``w:permStart`` editing range and
+    #: reopen the range to "everyone": the range survives, the account name
+    #: (often a domain email address) does not.
+    clean_editor_permissions: bool = True
+    #: Renumber ``w14:paraId``/``w14:textId`` sequentially when comments are
+    #: retained (``commentsExtended.xml`` joins to them), or remove them
+    #: outright when they are not. Either way the cross-copy correlation
+    #: they provide is gone.
+    clean_para_ids: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":
