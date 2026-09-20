@@ -4702,6 +4702,73 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    // MARK: - Metadata settings: Python parity fixture
+
+    /// The Python contract, dumped by `scripts/dump_metadata_settings_keys.py
+    /// --write` and checked for staleness in CI and release preflight.
+    private struct PythonSettingsFixture: Decodable {
+        let version: Int
+        let keys: [String]
+        let presets: [String: [String: Bool]]
+    }
+
+    private func loadPythonSettingsFixture() throws -> PythonSettingsFixture {
+        let url = try XCTUnwrap(
+            Bundle.module.url(
+                forResource: "metadata_settings_keys", withExtension: "json", subdirectory: "Fixtures"
+            ),
+            "the Python settings fixture is missing; run scripts/dump_metadata_settings_keys.py --write"
+        )
+        return try JSONDecoder().decode(PythonSettingsFixture.self, from: try Data(contentsOf: url))
+    }
+
+    /// The registry must be the Python contract, name for name and preset value for
+    /// preset value.
+    ///
+    /// The Python-side parity test (`tests/test_settings_swift_parity.py`) parses
+    /// the Swift `CodingKeys` enum, which catches a missing *property*. It cannot
+    /// catch a property that exists but was left out of `fieldRegistry` (the sheet
+    /// would then have no row for it and "jump to setting" would refuse a key Python
+    /// emits), and it cannot catch a preset disagreement at all. This does both.
+    func testSettingsRegistryMatchesPythonKeyFixture() throws {
+        let fixture = try loadPythonSettingsFixture()
+        XCTAssertEqual(fixture.version, 1, "the fixture shape changed; update this test with it")
+
+        let registryKeys = MetadataCleaningSettings.fieldRegistry.map(\.pythonKey)
+        XCTAssertEqual(
+            Set(registryKeys), Set(fixture.keys),
+            "the Swift registry and the Python dataclass name different fields"
+        )
+        XCTAssertEqual(registryKeys.count, fixture.keys.count, "a python key is registered twice")
+
+        // Count check against the encoded CodingKeys, minus the one Swift-only key.
+        let encoded = try JSONEncoder().encode(MetadataCleaningSettings())
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object.count, fixture.keys.count)
+
+        // Distinct keyPaths: two registry entries pointing at one property would
+        // pass the name check and then silently toggle the wrong field.
+        var seen: Set<String> = []
+        for field in MetadataCleaningSettings.fieldRegistry {
+            XCTAssertTrue(seen.insert(field.codingKey).inserted, "\(field.pythonKey) duplicates a coding key")
+        }
+
+        // And the preset values, per field, for all three presets.
+        for (name, preset): (String, MetadataCleaningPreset) in [
+            ("maximum", .maximum), ("balanced", .balanced), ("none", .none),
+        ] {
+            let pythonValues = try XCTUnwrap(fixture.presets[name], "fixture has no \(name) preset")
+            let swiftValues = MetadataCleaningSettings.settings(for: preset)
+            for field in MetadataCleaningSettings.fieldRegistry {
+                let expected = try XCTUnwrap(pythonValues[field.pythonKey], "\(field.pythonKey) missing")
+                XCTAssertEqual(
+                    swiftValues[keyPath: field.keyPath], expected,
+                    "\(name) preset disagrees with Python on \(field.pythonKey)"
+                )
+            }
+        }
+    }
+
     // MARK: - Metadata settings: the P5/P6 mirror and the R2 upgrade rule
 
     /// The 22 inventory-v2 fields, and the presets they take. Python's
