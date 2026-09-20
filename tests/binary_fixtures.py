@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import struct
 import zlib
-from typing import List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 # -- ICC ------------------------------------------------------------------
 
@@ -880,13 +880,23 @@ def build_compobj() -> bytes:
     )
 
 
-def build_minimal_docx(*, author: str = "Nested Author", body_text: str = "Nested body") -> bytes:
-    """The smallest package ``OpcPackage`` and the probe registry accept."""
+def build_minimal_docx(
+    *,
+    author: str = "Nested Author",
+    body_text: str = "Nested body",
+    embedded: Optional[Dict[str, bytes]] = None,
+) -> bytes:
+    """The smallest package ``OpcPackage`` and the probe registry accept.
+
+    ``embedded`` maps ``word/embeddings/<name>`` to the bytes of a package
+    to put there, so a fixture can be nested as deep as a test needs.
+    """
     content_types = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Default Extension="docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>'
         '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
         '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
         "</Types>"
@@ -923,6 +933,10 @@ def build_minimal_docx(*, author: str = "Nested Author", body_text: str = "Neste
             ("docProps/core.xml", core),
             ("word/document.xml", document),
         ):
+            info = zipfile.ZipInfo(name, date_time=(2026, 6, 1, 12, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, payload)
+        for name, payload in (embedded or {}).items():
             info = zipfile.ZipInfo(name, date_time=(2026, 6, 1, 12, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, payload)

@@ -4739,17 +4739,27 @@ def _build_scrub_report(
     max_explorer_part_bytes = _env_int("MARCUT_DEEP_EXPLORER_MAX_PART_BYTES", 512 * 1024)
     max_explorer_text_chars = _env_int("MARCUT_DEEP_EXPLORER_MAX_TEXT_CHARS", 20_000)
 
-    def _nested_entries(data: bytes):
-        """``(inner name, bytes)`` for one embedding's nested package.
+    def _nested_entries(data: bytes, depth: int = 1):
+        """``(inner name, bytes, depth)`` for every nested package below ``data``.
 
-        Only one level down, and only what the embeddings probe already
-        recognizes as a package: a ZIP with content types, or the
-        ``Package`` stream inside an OLE Compound File.
+        Only what the embeddings probe already recognizes as a package: a
+        ZIP with content types, or the ``Package`` stream inside an OLE
+        Compound File. F5: this used to stop after one level while
+        ``inventory._nested_parts`` recursed to
+        ``MARCUT_NESTED_PACKAGE_MAX_DEPTH`` (2), so a depth-2 part appeared
+        in the package tree with no ``export_path`` to open. Both sides now
+        follow the same cap, and a part deeper than it is listed by neither.
+        Inner names are joined with ``!`` at every level, the naming the
+        inventory and the Swift explorer's package tree already use.
         """
         try:
             from .docx_pkg.inventory import _cfb_package_stream
-            from .docx_pkg.probes.embeddings import container_kind, max_nested_bytes
+            from .docx_pkg.probes.embeddings import (
+                container_kind, max_nested_bytes, max_nested_depth,
+            )
         except Exception:
+            return []
+        if depth > max_nested_depth():
             return []
         if not data or len(data) > max_nested_bytes():
             return []
@@ -4768,7 +4778,14 @@ def _build_scrub_report(
                 for info in nested_zip.infolist():
                     if info.is_dir():
                         continue
-                    entries.append((info.filename, nested_zip.read(info.filename)))
+                    payload = nested_zip.read(info.filename)
+                    entries.append((info.filename, payload, depth))
+                    for deeper_name, deeper_data, deeper_depth in _nested_entries(
+                        payload, depth + 1
+                    ):
+                        entries.append(
+                            (f"{info.filename}!{deeper_name}", deeper_data, deeper_depth)
+                        )
         except Exception:
             return []
         return entries
@@ -4916,7 +4933,7 @@ def _build_scrub_report(
                         # inventory and the Swift explorer's package tree
                         # already use for nesting. Counted against the same
                         # part/byte budgets as everything else.
-                        for nested_name, nested_data in _nested_entries(data):
+                        for nested_name, nested_data, nested_depth_level in _nested_entries(data):
                             if max_explorer_parts and copied_count >= max_explorer_parts:
                                 break
                             nested_size = len(nested_data)
@@ -4948,7 +4965,7 @@ def _build_scrub_report(
                                 "extension": os.path.splitext(nested_name)[1].lower(),
                                 "is_text": False,
                                 "text": "",
-                                "nested_depth": 1,
+                                "nested_depth": nested_depth_level,
                             })
         except Exception:
             return None

@@ -621,6 +621,15 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
   documented removable set per format (EMF: comment records and the header
   description; WMF: `META_ESCAPE`/`MFCOMMENT`; SVG: the metadata elements),
   so a lost drawing record still fails it.
+- **The deep explorer exports nested parts to the same depth the inventory
+  lists them** (F5). `pipeline._nested_entries` walked one level and
+  stamped `nested_depth: 1`, while `inventory._nested_parts` recursed to
+  `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (2): a depth-2 row therefore reached
+  the Swift package tree with `export_path` null and nothing to open. Both
+  now follow `max_nested_depth()`, and the export still counts every nested
+  part against the same `MARCUT_DEEP_EXPLORER_MAX_PARTS` / `_MAX_BYTES` /
+  `_MAX_PART_BYTES` budgets as a top-level one, so a pathological embedding
+  cannot blow the export budget by being deep instead of wide.
 
 ## Deviations from the plan (S1)
 

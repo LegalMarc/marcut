@@ -1010,6 +1010,60 @@ class TestNestedPackagesAndExports:
         for part in nested:
             assert (tmp_path / part["path"]).exists(), part["path"]
 
+    @pytest.fixture()
+    def doubly_embedded(self, tmp_path) -> str:
+        """A ``.docx`` inside a ``.docx`` inside a ``.docx`` (F5)."""
+        from tests import binary_fixtures as bfx
+
+        innermost = bfx.build_minimal_docx(author="Innermost Jane")
+        middle = bfx.build_minimal_docx(
+            author="Middle Jane",
+            embedded={"word/embeddings/innermost.docx": innermost},
+        )
+        path = tmp_path / "doubly_embedded.docx"
+        path.write_bytes(
+            bfx.build_minimal_docx(
+                author="Outer Jane", embedded={"word/embeddings/middle.docx": middle}
+            )
+        )
+        return str(path)
+
+    def test_depth_two_parts_are_exported_too(self, doubly_embedded, tmp_path, monkeypatch):
+        """F5: the explorer stopped one level short of the inventory.
+
+        ``inventory._nested_parts`` recurses to
+        ``MARCUT_NESTED_PACKAGE_MAX_DEPTH`` (2), so a depth-2 part was
+        listed in the package tree with ``export_path`` permanently null --
+        nothing to open. The explorer now follows the same cap.
+        """
+        from marcut.pipeline import metadata_report_only
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        report_path = tmp_path / "report.json"
+        metadata_report_only(doubly_embedded, str(report_path), generate_html=False)
+        report = json.loads(report_path.read_text())
+
+        parts = report["inventory"]["package"]["pre"]["parts"]
+        deep = [p for p in parts if p.get("nested_depth") == 2]
+        assert deep, [p["name"] for p in parts]
+        for part in deep:
+            assert part.get("export_path"), part["name"]
+            assert (tmp_path / part["export_path"]).exists(), part["export_path"]
+
+    def test_the_explorer_stops_at_the_nesting_cap(self, doubly_embedded, tmp_path, monkeypatch):
+        from marcut.pipeline import metadata_report_only
+
+        monkeypatch.setenv(INVENTORY_ENV_FLAG, "1")
+        monkeypatch.setenv("MARCUT_ENABLE_DEEP_EXPLORER", "1")
+        monkeypatch.setenv("MARCUT_NESTED_PACKAGE_MAX_DEPTH", "1")
+        report_path = tmp_path / "report.json"
+        metadata_report_only(doubly_embedded, str(report_path), generate_html=False)
+        report = json.loads(report_path.read_text())
+
+        explorer_parts = report["deep_explorer"]["pre"]["parts"]
+        assert not [p for p in explorer_parts if p.get("nested_depth", 0) > 1]
+
     def test_export_path_is_absent_without_the_deep_explorer(self, embedded, tmp_path, monkeypatch):
         from marcut.pipeline import metadata_report_only
 
