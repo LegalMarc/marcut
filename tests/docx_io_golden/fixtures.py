@@ -1385,3 +1385,255 @@ def _inject_web_extension(path: str) -> None:
             "word/webextensions/_rels/taskpanes.xml.rels": taskpane_rels,
         },
     )
+
+
+# -- leak corpus (P7) ------------------------------------------------------
+
+#: The token planted on every *metadata* surface the leak-corpus eval
+#: checks. Each is unmistakable, appears nowhere else in the package, and
+#: is long enough that the residual scanner's four-character floor and its
+#: stoplist cannot possibly refuse it.
+#:
+#: Visible document text is deliberately left alone: a metadata scrub never
+#: edits a ``w:t``, so planting a token there would test the redaction
+#: pipeline, not this one.
+LEAK_TOKENS = {
+    "author": "LEAKAUTHOR Quinnvale",
+    "email": "leak.quinn@leakcorp.test",
+    "unc": "\\\\LEAKHOST\\leakshare\\LEAKUSER\\draft.docx",
+    "user_path": "C:\\Users\\LEAKUSER\\Matters\\leakdraft.docx",
+    "picture": "C:\\Users\\LEAKUSER\\Pictures\\leakshot.png",
+    "org": "LEAKORG Holdings",
+    "manager": "LEAKMANAGER Quinnvale",
+    "template": "LEAKORG Brief.dotx",
+    "reviewer": "LEAKREVIEWER Marchetti",
+    "commenter": "LEAKCOMMENTER Quinnvale",
+    "revision_author": "LEAKEDITOR Quinnvale",
+    "field_cache": "LEAKFIELD Quinnvale",
+    "partner": "LEAKPARTNER Delacroixe",
+    "sid": "S-1-5-21-LEAKSID-0001",
+    "doc_id": "LEAKDOCID-000441",
+    "guid": "8f2e1d7c-4a3b-4c5d-9e0f-1a2b3c4d5e6f",
+    "workbook": "LEAKWORKBOOK pipeline",
+    "vml": "leakorg-logo.png",
+    "exif": "LEAKEXIFAUTHOR Quinnvale on LEAKSTATION7",
+    "ole": "LEAKOLEAUTHOR Quinnvale",
+    "nested": "LEAKNESTED Quinnvale",
+    "theme": "LEAKTHEME House Twentyfour",
+    "theme_family": "LEAKTHEME Office",
+}
+
+#: ``{part -> [(old, new), ...]}``: what each planted token replaces.
+_LEAK_SUBSTITUTIONS = {
+    "docProps/core.xml": [
+        ("Golden Fixture Author", LEAK_TOKENS["author"]),
+        ("<ns0:lastModifiedBy />",
+         f"<ns0:lastModifiedBy>{LEAK_TOKENS['author']}</ns0:lastModifiedBy>"),
+        ("Acme LLP Records Management", LEAK_TOKENS["org"]),
+        ("\\\\dms01\\matters\\acme\\2025\\draft.docx", LEAK_TOKENS["unc"]),
+        # The fixture's own "Acme" also names a style, a font, a bookmark
+        # and a list -- names a *user typed*, which a metadata scrub is
+        # not supposed to rewrite. Leaving it in a metadata value would
+        # make "Acme" an identity token and every one of those names a
+        # residual, which says nothing about whether metadata was cleaned.
+        ("Copyright Acme LLP - privileged and confidential",
+         f"Copyright {LEAK_TOKENS['org']} - privileged"),
+        ("Acme Legal Memo", f"{LEAK_TOKENS['org']} Legal Memo"),
+    ],
+    "docProps/app.xml": [
+        ("<Manager/>", f"<Manager>{LEAK_TOKENS['manager']}</Manager>"),
+        ("<Company/>", f"<Company>{LEAK_TOKENS['org']}</Company>"),
+        ("<Template>Normal.dotm</Template>",
+         f"<Template>{LEAK_TOKENS['template']}</Template>"),
+    ],
+    "docProps/custom.xml": [
+        ("Priya Raman", LEAK_TOKENS["partner"]),
+        ("ACME-2025-000441", LEAK_TOKENS["doc_id"]),
+        ("9f1c2a44-0b7e-4d33-8a1e-5c6d7e8f9a0b", LEAK_TOKENS["guid"]),
+        ("9F1C2A44-0B7E-4D33-8A1E-5C6D7E8F9A0B", LEAK_TOKENS["guid"].upper()),
+    ],
+    "docMetadata/LabelInfo.xml": [
+        ("9f1c2a44-0b7e-4d33-8a1e-5c6d7e8f9a0b", LEAK_TOKENS["guid"]),
+    ],
+    "word/people.xml": [
+        ("Dana Reviewer", LEAK_TOKENS["reviewer"]),
+        ("S-1-5-21-9988-7766-5544-3322", LEAK_TOKENS["sid"]),
+    ],
+    "word/comments.xml": [
+        ('w:author="Tester"', f'w:author="{LEAK_TOKENS["commenter"]}"'),
+    ],
+    "word/document.xml": [
+        ("PriorAuthor", LEAK_TOKENS["revision_author"]),
+        (V2_VALUES["permission_editor"], LEAK_TOKENS["email"]),
+        (V2_VALUES["filename_cache"], LEAK_TOKENS["user_path"]),
+        (V2_VALUES["author_cache"], LEAK_TOKENS["field_cache"]),
+        (V2_VALUES["include_path"], LEAK_TOKENS["unc"]),
+        (V2_VALUES["picture_name"], LEAK_TOKENS["picture"]),
+        (V2_VALUES["vml_title"], LEAK_TOKENS["vml"]),
+    ],
+    "word/glossary/document.xml": [
+        ("Drafted by Priya Raman, Acme LLP", f"Drafted by {LEAK_TOKENS['partner']}"),
+        ("{4A1F2E3D-55C6-4B7A-9E10-2233445566AA}",
+         "{" + LEAK_TOKENS["guid"].upper() + "}"),
+    ],
+    "word/charts/chart1.xml": [
+        ("'Acme pipeline Q3'", f"'{LEAK_TOKENS['workbook']}'"),
+    ],
+    "word/afchunk.mht": [
+        (V2_VALUES["alt_chunk_email"], LEAK_TOKENS["email"]),
+    ],
+    "word/theme/theme1.xml": [
+        ("Acme House Theme 2024", LEAK_TOKENS["theme"]),
+        ("Acme Office Theme", LEAK_TOKENS["theme_family"]),
+        ('name="Acme"', 'name="LEAKSCHEME"'),
+    ],
+    "customXml/itemProps1.xml": [
+        ("{EF278816-EC6F-A645-907D-7F25AECB1D4A}",
+         "{" + LEAK_TOKENS["guid"].upper() + "}"),
+    ],
+}
+
+
+def _leak_jpeg() -> bytes:
+    """The binary-fixture JPEG with its COM segment rewritten to a token.
+
+    Same length, so the segment's own length field stays correct without
+    rebuilding the file.
+    """
+    from tests import binary_fixtures
+
+    data = binary_fixtures.build_jpeg()
+    comment = binary_fixtures.JPEG_COMMENT
+    replacement = LEAK_TOKENS["exif"].encode("ascii").ljust(len(comment), b" ")[:len(comment)]
+    return data.replace(comment, replacement)
+
+
+def _leak_ole_bytes() -> bytes:
+    """An OLE payload carrying the token in both encodings the scan reads."""
+    token = LEAK_TOKENS["ole"]
+    return (
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        + b"\x00" * 8
+        + token.encode("ascii")
+        + b"\x00" * 4
+        + token.encode("utf-16-le")
+        + b"\x00" * 4
+    )
+
+
+def _leak_nested_docx() -> bytes:
+    """A minimal nested package whose own creator is a leak token."""
+    buf = io.BytesIO()
+    core = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<cp:coreProperties '
+        'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+        'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:creator>{LEAK_TOKENS["nested"]}</dc:creator></cp:coreProperties>'
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.'
+        'relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
+        '</Types>'
+    )
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, payload in (
+            ("[Content_Types].xml", content_types),
+            ("docProps/core.xml", core),
+        ):
+            info = zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, payload)
+    return buf.getvalue()
+
+
+def build_leak_corpus_docx(path: str) -> None:
+    """The kitchen-sink v2 fixture with a distinctive token on every
+    identity-bearing *metadata* surface (P7).
+
+    The eval this feeds asserts something stronger than "the inventory
+    reports no residual": that no token appears anywhere in the output ZIP
+    bytes at all, checked independently of the scanner that is supposed to
+    have caught it.
+    """
+    build_kitchen_sink_v2_docx(path)
+
+    updates: dict = {}
+    for name, pairs in _LEAK_SUBSTITUTIONS.items():
+        data = _read_zip_entry(path, name).decode("utf-8")
+        for old, new in pairs:
+            data = data.replace(old, new)
+        updates[name] = data.encode("utf-8")
+
+    # An image part with a relationship of its own, so it is not an orphan
+    # and ``clean_image_metadata`` is the setting that has to close it.
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdLeakImage",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "media/leak1.jpeg",
+    )
+    doc_rels = _add_relationship(
+        doc_rels,
+        "rIdLeakNested",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package",
+        "embeddings/leakNested.docx",
+    )
+    updates["word/_rels/document.xml.rels"] = doc_rels
+
+    content_types = _read_zip_entry(path, "[Content_Types].xml")
+    content_types = _add_default_content_type(
+        content_types, "jpeg", "image/jpeg"
+    )
+    content_types = _add_override_content_type(
+        content_types, "/word/embeddings/leakNested.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    updates["[Content_Types].xml"] = content_types
+    updates["word/embeddings/oleObject1.bin"] = _leak_ole_bytes()
+
+    _patch_zip(path, updates, new_entries={
+        "word/media/leak1.jpeg": _leak_jpeg(),
+        "word/embeddings/leakNested.docx": _leak_nested_docx(),
+    })
+
+
+def leak_tokens_present(path: str) -> dict:
+    """``{token label -> [parts]}`` for every leak token found in a package.
+
+    Deliberately independent of :mod:`marcut.docx_pkg.residuals`: it greps
+    the decompressed bytes of every entry in both encodings, so the eval
+    cannot pass because the scanner and the planting agree with each other.
+    """
+    found: dict = {}
+
+    def _grep(data: bytes, where: str) -> None:
+        lowered = data.lower()
+        for label, token in LEAK_TOKENS.items():
+            needles = (
+                token.encode("utf-8").lower(),
+                token.encode("utf-16-le").lower(),
+            )
+            if any(needle in lowered for needle in needles):
+                found.setdefault(label, []).append(where)
+
+    def _walk(blob: bytes, prefix: str, depth: int) -> None:
+        with zipfile.ZipFile(io.BytesIO(blob)) as zf:
+            for name in zf.namelist():
+                data = zf.read(name)
+                where = f"{prefix}{name}"
+                _grep(data, where)
+                # A nested package's entries are deflated inside the outer
+                # one, so a plain grep of the outer bytes can never see
+                # them. Recurse rather than let a nested leak pass.
+                if depth > 0 and data[:2] == b"PK":
+                    try:
+                        _walk(data, f"{where}!", depth - 1)
+                    except zipfile.BadZipFile:
+                        pass
+
+    with open(path, "rb") as handle:
+        _walk(handle.read(), "", 2)
+    return found

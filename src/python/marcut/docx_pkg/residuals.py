@@ -435,7 +435,13 @@ def build_token_set(inventory_pre: Any, settings: Any) -> TokenSet:
             observation.locator.kind is LocatorKind.XPATH
         ):
             text = text.partition("=")[2]
-        if category in ("identity", "organization") and text:
+        # A part name or a path is not a person: ``word/commentsExtended.xml``
+        # would otherwise yield "commentsExtended" as a person token and
+        # flag every reference to that part as a residual.
+        looks_structural = (
+            "/" in text or "\\" in text or text.lower().endswith((".xml", ".rels"))
+        )
+        if category in ("identity", "organization") and text and not looks_structural:
             if "@" in text:
                 builder.add_email(text, setting=setting)
             else:

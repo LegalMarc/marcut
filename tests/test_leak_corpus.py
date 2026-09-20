@@ -1,0 +1,171 @@
+"""The leak-corpus eval (P7).
+
+The strongest claim this project makes is that a cleaned document no longer
+carries who made it, where it lived or what it was made from. Every other
+test checks one surface at a time against the code that owns it. This one
+plants an unmistakable token on *every* identity-bearing metadata surface
+at once and then greps the output ZIP for them -- decompressing nested
+packages, in both UTF-8 and UTF-16LE -- with no reference at all to the
+residual scanner that is supposed to have caught them. If the scanner and
+the scrub are both wrong in the same way, this still fails.
+
+Under ``maximum`` with sensitivity labels opted in, nothing may survive.
+Under ``balanced``, only what that preset deliberately leaves alone may.
+"""
+from __future__ import annotations
+
+import docx
+import pytest
+
+from marcut.docx_pkg.document import DocxMap
+from marcut.docx_pkg.inventory import build_inventory
+from marcut.docx_pkg.opc.validate import validate_package
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+
+from tests.docx_io_golden import fixtures as fx
+
+#: Probes whose ``SCRUB_NO_EFFECT`` on this corpus is a known, documented
+#: property of the fixture rather than a failure to clean: an extended
+#: property whose scrubbed value equals its original ("0", "false"), and
+#: ``story.alt_chunks``'s second locator, the ``w:subDoc`` master-document
+#: reference, which ``clean_alt_chunks`` does not claim to remove.
+KNOWN_NO_EFFECT_PROBES = frozenset({
+    "docprops.app.doc_security",
+    "docprops.app.hyperlinks_changed",
+    "docprops.app.links_up_to_date",
+    "docprops.app.scale_crop",
+    "docprops.app.shared_doc",
+    "docprops.app.statistics",
+    "docprops.app.total_time",
+    "docprops.core.revision",
+    "settings.proof_state",
+    "story.alt_chunks",
+})
+
+#: What ``balanced`` deliberately leaves in place, and why. Each of these
+#: is closed by ``maximum``.
+BALANCED_SURVIVORS = {
+    "email": "clean_alt_chunks is off, so the imported MHT keeps its From: header",
+    "guid": "clean_sensitivity_labels is opt-in, so the MSIP label guid stays",
+    "partner": "clean_glossary is off, so the building block's description stays",
+    "workbook": "clean_chart_labels/glossary are off, so the chart's source formula stays",
+}
+
+
+def _scrub(source: str, output: str, settings) -> dict:
+    baseline = validate_package(source)
+    dm = DocxMap.load(source)
+    dm.harden_document(settings=settings)
+    dm.scrub_metadata(settings)
+    dm.save(output)
+    integrity = validate_package(output, baseline=baseline)
+    inventory = build_inventory(
+        source, output, settings, mode="scrub",
+        actions=getattr(dm, "scrub_actions", None),
+        integrity=integrity.as_inventory_dict(),
+    )
+    return {"inventory": inventory, "integrity": integrity}
+
+
+@pytest.fixture(scope="module")
+def corpus(tmp_path_factory) -> str:
+    path = tmp_path_factory.mktemp("leak") / "leak_corpus.docx"
+    fx.build_leak_corpus_docx(str(path))
+    return str(path)
+
+
+def test_the_corpus_actually_carries_every_token(corpus):
+    """A leak eval that plants nothing proves nothing."""
+    present = fx.leak_tokens_present(corpus)
+    missing = sorted(set(fx.LEAK_TOKENS) - set(present))
+    assert not missing, f"tokens never made it into the fixture: {missing}"
+
+
+class TestMaximum:
+    @pytest.fixture(scope="class")
+    def result(self, tmp_path_factory, corpus):
+        output = tmp_path_factory.mktemp("max") / "scrubbed.docx"
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        settings.clean_sensitivity_labels = True
+        return {"output": str(output), **_scrub(corpus, str(output), settings)}
+
+    def test_no_leak_token_survives_anywhere_in_the_output(self, result):
+        survivors = fx.leak_tokens_present(result["output"])
+        assert survivors == {}, f"leaked: {survivors}"
+
+    def test_the_residual_scan_reports_nothing_real(self, result):
+        residuals = [
+            r for r in result["inventory"].residuals if not r.expected_preserved
+        ]
+        assert residuals == [], [
+            f"{r.token_class}:{r.token} in {r.part} at {r.locator.value}"
+            for r in residuals
+        ]
+
+    def test_the_scan_actually_ran_with_tokens(self, result):
+        scan = result["inventory"].residual_scan
+        assert scan["performed"] is True
+        assert scan["tokens"] > 0
+        assert scan["parts_scanned"] > 0
+
+    def test_the_output_is_a_valid_package(self, result):
+        assert result["integrity"].ok
+        assert result["inventory"].integrity.ok is True
+
+    def test_python_docx_reopens_the_output(self, result):
+        document = docx.Document(result["output"])
+        assert document.paragraphs is not None
+
+    def test_no_unexplained_scrub_no_effect(self, result):
+        probes = {
+            warning["details"].split()[0].partition("=")[2]
+            for warning in result["inventory"].warnings
+            if warning["code"] == "SCRUB_NO_EFFECT"
+        }
+        assert probes <= KNOWN_NO_EFFECT_PROBES, sorted(probes - KNOWN_NO_EFFECT_PROBES)
+
+    def test_no_residual_forensic_finding(self, result):
+        codes = {finding.code for finding in result["inventory"].forensic_findings}
+        assert "RESIDUAL_AFTER_SCRUB" not in codes
+
+
+class TestBalanced:
+    @pytest.fixture(scope="class")
+    def result(self, tmp_path_factory, corpus):
+        output = tmp_path_factory.mktemp("bal") / "scrubbed.docx"
+        settings = MetadataCleaningSettings.from_preset("balanced")
+        return {"output": str(output), **_scrub(corpus, str(output), settings)}
+
+    def test_only_the_documented_survivors_remain(self, result):
+        survivors = set(fx.leak_tokens_present(result["output"]))
+        assert survivors == set(BALANCED_SURVIVORS), {
+            "unexpected": sorted(survivors - set(BALANCED_SURVIVORS)),
+            "unexpectedly closed": sorted(set(BALANCED_SURVIVORS) - survivors),
+        }
+
+    def test_every_reported_residual_is_expected_preserved_or_the_alt_chunk(
+        self, result
+    ):
+        """``expected_preserved`` is a property of the *token*, not of where
+        it was found: the altChunk's copy of the address is governed by
+        ``clean_alt_chunks`` (off here), but the token itself came from the
+        editing-permission surface, which balanced does clean. The residual
+        is honest -- the address is still in the output -- so it is reported
+        at high severity rather than quietly reclassified."""
+        unexpected = [
+            r for r in result["inventory"].residuals
+            if not r.expected_preserved and r.part != "word/afchunk.mht"
+        ]
+        assert unexpected == [], [
+            f"{r.token_class}:{r.token} in {r.part}" for r in unexpected
+        ]
+
+    def test_the_sensitivity_label_guid_is_reported_as_expected_preserved(self, result):
+        label_guid = fx.LEAK_TOKENS["guid"]
+        matches = [r for r in result["inventory"].residuals if r.token == label_guid]
+        assert matches
+        assert all(r.expected_preserved for r in matches)
+
+    def test_the_output_is_still_a_valid_package(self, result):
+        assert result["integrity"].ok
+        docx.Document(result["output"])
