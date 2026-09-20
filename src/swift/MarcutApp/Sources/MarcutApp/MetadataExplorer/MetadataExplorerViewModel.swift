@@ -513,14 +513,34 @@ final class MetadataExplorerViewModel: ObservableObject {
         let after = inventory?.package?.post?.parts.first { $0.name == partName }?.size
         switch (before, after) {
         case let (before?, after?) where before != after:
-            return "\(before) B → \(after) B"
+            return "\(Self.groupedDigits(before)) B → \(Self.groupedDigits(after)) B"
         case let (before?, _):
-            return "\(before) B"
+            return "\(Self.groupedDigits(before)) B"
         case let (_, after?):
-            return "\(after) B"
+            return "\(Self.groupedDigits(after)) B"
         default:
             return ""
         }
+    }
+
+    /// `12040` -> `"12,040"`.
+    ///
+    /// F10: `sizeSummary(forPart:)` promised grouped digits and printed raw ones, so
+    /// a 12 MB part read as an unbroken eight-digit run. Grouped with a fixed comma
+    /// rather than a locale-aware `NumberFormatter`: every other forensic value the
+    /// inspector shows (part names, SHA-256, ZIP fields) is byte-exact and
+    /// locale-independent, and a separator that changes with the reader's region
+    /// would make two readers quote the same report differently.
+    static func groupedDigits(_ value: Int) -> String {
+        let digits = String(abs(value))
+        var grouped = ""
+        for (offset, digit) in digits.enumerated() {
+            if offset > 0, (digits.count - offset) % 3 == 0 {
+                grouped.append(",")
+            }
+            grouped.append(digit)
+        }
+        return value < 0 ? "-" + grouped : grouped
     }
 
     /// Selects one part in the tree, expanding the folders above it, and shows the

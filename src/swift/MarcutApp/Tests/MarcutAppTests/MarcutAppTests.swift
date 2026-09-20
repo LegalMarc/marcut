@@ -6313,6 +6313,31 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// F10: `sizeSummary(forPart:)`'s doc comment promised grouped digits ("12,040
+    /// B → 8,112 B") and printed raw ones, so an eight-digit size was an unbroken
+    /// run. The grouping is a fixed comma rather than a locale-aware formatter, so
+    /// two readers quoting the same report quote the same string.
+    func testPartSizeSummaryGroupsDigits() throws {
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(0), "0")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(999), "999")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(1000), "1,000")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12040), "12,040")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12345678), "12,345,678")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(-8112), "-8,112")
+
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([packagePartJSON(name: "word/document.xml", size: 12040)]),
+                "post": packageSideJSON([packagePartJSON(name: "word/document.xml", size: 8112)]),
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.sizeSummary(forPart: "word/document.xml"), "12,040 B → 8,112 B")
+        XCTAssertEqual(viewModel.sizeSummary(forPart: "word/missing.xml"), "")
+    }
+
     // MARK: Part preview decision
 
     /// PNG magic bytes with a name and a declared media format that both lie.
