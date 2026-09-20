@@ -104,24 +104,58 @@ def _codes(hardener) -> List[str]:
 
 
 class TestDocPropsFailureWarnings:
-    def test_core_props_failure_is_a_warning(self, hardener):
-        hardener.scrub_metadata(MetadataCleaningSettings())
-        assert "CORE_PROPS_CLEAN_FAILED" in _codes(hardener)
+    """P8 moved both docProps scrubs into ``probes/docprops.py``; the two
+    warning codes and the ``FAILED`` action moved with them, so this drives
+    the probes rather than ``MetadataHardener``."""
 
-    def test_app_props_failure_is_a_warning(self, hardener):
-        hardener.scrub_metadata(MetadataCleaningSettings())
-        assert "APP_PROPS_CLEAN_FAILED" in _codes(hardener)
+    @staticmethod
+    def _run(part_name: str):
+        from marcut.docx_pkg.probes.base import ScrubContext
+        from marcut.docx_pkg.probes.registry import REGISTRY
 
-    def test_warnings_carry_the_underlying_detail(self, hardener):
-        hardener.scrub_metadata(MetadataCleaningSettings())
-        failures = [
-            w for w in hardener.warnings
-            if w["code"] in ("CORE_PROPS_CLEAN_FAILED", "APP_PROPS_CLEAN_FAILED")
-        ]
-        assert failures
-        for warning in failures:
-            assert "simulated docProps failure" in warning.get("details", "")
-            assert warning["message"]
+        class _ExplodingEditor:
+            name = part_name
+
+            def parse(self):
+                raise RuntimeError("simulated docProps failure")
+
+        from marcut.docx_pkg.probes.docprops import APP_PROPERTIES, CORE_PROPERTIES
+
+        table = CORE_PROPERTIES if part_name.endswith("core.xml") else APP_PROPERTIES
+        moved = {row[1] for row in table}
+        ctx = ScrubContext(settings=MetadataCleaningSettings())
+        settings = MetadataCleaningSettings()
+        for probe in REGISTRY:
+            if probe.spec.id in moved and hasattr(probe, "apply"):
+                probe.apply(_ExplodingEditor(), settings, None, ctx)
+        return ctx
+
+    def test_core_props_failure_is_a_warning(self):
+        ctx = self._run("docProps/core.xml")
+        assert "CORE_PROPS_CLEAN_FAILED" in [w["code"] for w in ctx.warnings]
+
+    def test_app_props_failure_is_a_warning(self):
+        ctx = self._run("docProps/app.xml")
+        assert "APP_PROPS_CLEAN_FAILED" in [w["code"] for w in ctx.warnings]
+
+    def test_warnings_carry_the_underlying_detail(self):
+        for part in ("docProps/core.xml", "docProps/app.xml"):
+            ctx = self._run(part)
+            failures = [
+                w for w in ctx.warnings
+                if w["code"] in ("CORE_PROPS_CLEAN_FAILED", "APP_PROPS_CLEAN_FAILED")
+            ]
+            assert failures, part
+            for warning in failures:
+                assert "simulated docProps failure" in warning.get("details", "")
+                assert warning["message"]
+
+    def test_the_failure_is_recorded_as_a_scrub_action(self):
+        for part in ("docProps/core.xml", "docProps/app.xml"):
+            ctx = self._run(part)
+            failed = [a for a in ctx.actions if a.action is Action.FAILED]
+            assert failed, part
+            assert {a.part for a in failed} == {part}
 
     def test_nothing_is_printed_to_stdout(self, hardener, capsys):
         hardener.scrub_metadata(MetadataCleaningSettings())
@@ -142,11 +176,17 @@ class TestDocPropsFailureWarnings:
 
 
 class TestScrubActions:
-    def test_actions_start_empty_and_record_failures(self, hardener):
+    def test_actions_start_empty_and_record_failures(
+        self, relationship_failure_hardener
+    ):
+        """P8: the docProps failures moved to the probes (above), so the
+        hardener's own remaining failure path is the relationship walk."""
+        hardener = relationship_failure_hardener
         assert hardener.actions == []
         hardener.scrub_metadata(MetadataCleaningSettings())
         failed = [a for a in hardener.actions if a.action is Action.FAILED]
-        assert {a.part for a in failed} == {"docProps/core.xml", "docProps/app.xml"}
+        assert failed
+        assert all(a.probe_id for a in failed)
 
     def test_actions_are_scrub_action_records(self, hardener):
         hardener.scrub_metadata(MetadataCleaningSettings())

@@ -210,6 +210,132 @@ def _custom_properties_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
     return findings
 
 
+# -- scrub (P8: moved out of ``MetadataHardener.scrub_metadata``) ----------
+#
+# These two closures are the whole of what the object graph used to do to
+# ``docProps``. The behavior is deliberately identical, element for
+# element: the six statistics elements the hardener zeroed are zeroed here
+# and the two it never touched (``HeadingPairs``/``TitlesOfParts``, which
+# the inspect table does report) are still left alone; ``cp:revision`` is
+# set to "1" rather than removed, as Word expects the element to exist.
+
+
+def _core_apply(setting: str, path: str):
+    """Remove one ``docProps/core.xml`` element, or reset the revision."""
+
+    def apply(spec, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not getattr(settings, setting, False) or editor.name != CORE_PART:
+            return False
+        try:
+            root = editor.parse()
+            if root is None:
+                return False
+            changed = 0
+            for element in root.findall(path, namespaces=NS):
+                if path == "cp:revision":
+                    if (element.text or "") != "1":
+                        element.text = "1"
+                        changed += 1
+                    continue
+                parent = element.getparent()
+                if parent is not None:
+                    parent.remove(element)
+                    changed += 1
+            if not changed:
+                return False
+            editor.write(root)
+        except Exception as exc:
+            ctx.warn(
+                "CORE_PROPS_CLEAN_FAILED",
+                "Core document properties (docProps/core.xml) could not be cleaned.",
+                str(exc),
+            )
+            ctx.record(spec.id, Action.FAILED, part=CORE_PART, detail=str(exc))
+            return False
+        ctx.record(
+            spec.id,
+            Action.REPLACED if path == "cp:revision" else Action.REMOVED,
+            part=CORE_PART,
+            locator_value=path,
+            detail=f"{changed} {path} element(s)",
+        )
+        return True
+
+    return apply
+
+
+#: ``docProps/app.xml`` elements the hardener reset to a fixed value
+#: instead of removing -- a missing ``DocSecurity`` reads differently to
+#: Word than a zeroed one.
+_APP_RESET_VALUES = {
+    "TotalTime": "0",
+    "Words": "0", "Characters": "0", "CharactersWithSpaces": "0",
+    "Lines": "0", "Paragraphs": "0", "Pages": "0",
+    "DocSecurity": "0",
+    "ScaleCrop": "false", "LinksUpToDate": "false",
+    "SharedDoc": "false", "HyperlinksChanged": "false",
+}
+
+
+#: ``clean_statistics`` reports eight elements and scrubs six. Word
+#: rebuilds ``HeadingPairs``/``TitlesOfParts`` from the document on its
+#: next save, and each is a ``vt:vector`` of part titles rather than a
+#: count -- removing them is a structural edit the object-graph pass never
+#: made, so the move does not make it either. They stay reported and
+#: unscrubbed, which the inventory shows as ``preserved``.
+_APP_NOT_SCRUBBED = frozenset({"HeadingPairs", "TitlesOfParts"})
+
+
+def _app_apply(setting: str, tags: Tuple[str, ...]):
+    """Remove or reset the ``docProps/app.xml`` elements of one family."""
+
+    tags = tuple(tag for tag in tags if tag not in _APP_NOT_SCRUBBED)
+
+    def apply(spec, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not tags or not getattr(settings, setting, False):
+            return False
+        if editor.name != APP_PART:
+            return False
+        try:
+            root = editor.parse()
+            if root is None:
+                return False
+            changed = 0
+            for tag in tags:
+                reset = _APP_RESET_VALUES.get(tag)
+                for element in list(root.findall(f".//ep:{tag}", namespaces=NS)):
+                    if reset is not None:
+                        if (element.text or "") != reset:
+                            element.text = reset
+                            changed += 1
+                        continue
+                    parent = element.getparent()
+                    if parent is not None:
+                        parent.remove(element)
+                        changed += 1
+            if not changed:
+                return False
+            editor.write(root)
+        except Exception as exc:
+            ctx.warn(
+                "APP_PROPS_CLEAN_FAILED",
+                "Extended document properties (docProps/app.xml) could not be cleaned.",
+                str(exc),
+            )
+            ctx.record(spec.id, Action.FAILED, part=APP_PART, detail=str(exc))
+            return False
+        ctx.record(
+            spec.id, Action.REMOVED, part=APP_PART,
+            locator_value="|".join(tags),
+            detail=f"{changed} element(s)",
+        )
+        return True
+
+    return apply
+
+
 def build_probes() -> List[FunctionProbe]:
     """Every ``docProps`` probe, ready for registration."""
     probes: List[FunctionProbe] = []
@@ -221,11 +347,12 @@ def build_probes() -> List[FunctionProbe]:
                 category=category,
                 default_severity=severity,
                 settings=(setting,),
-                scope=Scope.OBJECT_GRAPH,
+                scope=Scope.ZIP_STREAM,
                 glossary_key=glossary,
                 parts=(CORE_PART,),
             ),
             _core_inspect(path, category),
+            _core_apply(setting, path),
         ))
     for setting, probe_id, tags, surface, glossary, category, severity in APP_PROPERTIES:
         probes.append(FunctionProbe(
@@ -235,11 +362,12 @@ def build_probes() -> List[FunctionProbe]:
                 category=category,
                 default_severity=severity,
                 settings=(setting,),
-                scope=Scope.OBJECT_GRAPH,
+                scope=Scope.ZIP_STREAM,
                 glossary_key=glossary,
                 parts=(APP_PART,),
             ),
             _app_inspect(tags, category),
+            _app_apply(setting, tags),
         ))
     probes.append(FunctionProbe(
         ProbeSpec(

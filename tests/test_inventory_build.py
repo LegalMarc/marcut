@@ -307,39 +307,52 @@ class TestScrubMode:
         assert "SCRUB_NO_EFFECT" in codes
 
     def test_failed_action_from_the_scrub_trail(self, kitchen_sink, tmp_path, monkeypatch):
-        """F2: ``MetadataHardener`` records a core-properties failure at
-        whole-part granularity (probe id ``docprops.core``), not per field
-        -- there is no ``docprops.core.creator`` entry in the trail even
-        though that is the probe id the inventory reports on. Drive a
-        genuine failure (rather than hand-crafting a same-named
-        ``ScrubAction``, which exercised only an exact-match lookup that
-        never happens in real code) and check every finer-grained
-        ``docprops.core.*`` observation reports ``failed``.
+        """F2/P8: a core-properties scrub that fails must reach the
+        inventory as ``failed``, not as a silently unchanged surface.
+
+        P8 moved the ``docProps/core.xml`` scrub into the stream probes,
+        so the failure is recorded per probe id (``docprops.core.creator``
+        and friends) rather than at the whole-part granularity the
+        hardener used. Drive a genuine failure -- the part will not parse
+        -- rather than hand-crafting a ``ScrubAction``, which exercised
+        only an exact-match lookup that never happens in real code.
         """
-        from lxml import etree as lxml_etree
+        from marcut.docx_pkg.probes.base import PartEditor
 
         output = tmp_path / "copy.docx"
         dm = DocxMap.load(kitchen_sink)
         settings = MetadataCleaningSettings()
 
-        def _boom(*args, **kwargs):
-            raise RuntimeError("boom")
+        real_parse = PartEditor.parse
+
+        def _boom(self):
+            if self.name == "docProps/core.xml":
+                raise RuntimeError("boom")
+            return real_parse(self)
 
         with monkeypatch.context() as m:
-            m.setattr(lxml_etree, "tostring", _boom)
+            m.setattr(PartEditor, "parse", _boom)
             dm.scrub_metadata(settings)
-        dm.save(str(output))
+            dm.save(str(output))
 
         actions = dm.scrub_actions
         assert any(
-            a.probe_id == "docprops.core" and a.action is ProbeAction.FAILED for a in actions
-        ), "the hardener should have recorded a whole-part failure"
+            a.probe_id.startswith("docprops.core.") and a.action is ProbeAction.FAILED
+            for a in actions
+        ), "the stream probes should have recorded the failure"
 
         inventory = build_inventory(
             kitchen_sink, str(output), settings, mode="scrub", actions=actions
         )
+        from marcut.docx_pkg.probes.docprops import CORE_PROPERTIES
+
+        moved = {row[1] for row in CORE_PROPERTIES}
         core_observations = [
-            o for o in inventory.observations if o.probe_id.startswith("docprops.core.")
+            o for o in inventory.observations
+            # A setting that is off never ran, so it never failed:
+            # ``clean_created_date``/``clean_modified_date`` are off by
+            # default and correctly report ``preserved``.
+            if o.probe_id in moved and o.setting_enabled
         ]
         assert core_observations
         assert all(o.action is Action.FAILED for o in core_observations)

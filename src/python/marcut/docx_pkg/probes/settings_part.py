@@ -181,6 +181,126 @@ _SETTINGS_PROBES: Tuple[Tuple[str, str, str, str, Category, Severity, Callable],
 )
 
 
+# -- scrub (P8: moved out of ``MetadataHardener.scrub_metadata``) ----------
+#
+# ``w:rsids``, ``w:docVars``, ``w:mailMerge``, ``w14:docId`` and the two
+# fast-save flags are single elements the hardener removed off the live
+# ``doc.settings.element``; ``w:proofState`` it normalized (or created).
+# Same decisions here, one row per probe, on the part's own bytes.
+#
+# ``clean_mail_merge``'s *other* half -- converting the story parts'
+# MERGEFIELD codes to plain text -- stays in ``MetadataHardener``: that
+# rewrites the text the redaction index is built over, which is the object
+# graph's business, not settings.xml's.
+
+#: probe id -> elements it removes from ``w:settings``, as ``(ns, tag)``.
+_SETTINGS_REMOVALS = {
+    "settings.rsids": ((_W, "rsids"),),
+    "settings.doc_id": ((_W14, "docId"),),
+    "settings.doc_vars": ((_W, "docVars"),),
+    "settings.mail_merge": ((_W, "mailMerge"),),
+    "settings.fast_save": ((_W, "savePreviewPicture"), (_W, "saveThroughXslt")),
+}
+
+
+def _settings_removal_apply(probe_id: str, setting: str):
+    removals = _SETTINGS_REMOVALS[probe_id]
+
+    def apply(spec, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not getattr(settings, setting, False):
+            return False
+        if editor.name.lower() != SETTINGS_PART.lower():
+            return False
+        try:
+            root = editor.parse()
+            if root is None:
+                return False
+            removed = 0
+            for namespace, tag in removals:
+                # ``w14:docId`` can sit below the top level, which is why
+                # the hardener used ``iter()`` for it; the rest are direct
+                # children. ``iter()`` covers both.
+                for element in list(root.iter(f"{{{namespace}}}{tag}")):
+                    parent = element.getparent()
+                    if parent is not None:
+                        parent.remove(element)
+                        removed += 1
+            if not removed:
+                return False
+            editor.write(root)
+        except Exception as exc:
+            ctx.warn(
+                "DOC_SETTINGS_CLEAN_FAILED",
+                "Document settings cleanup failed.",
+                str(exc),
+            )
+            ctx.record(spec.id, Action.FAILED, part=editor.name, detail=str(exc))
+            return False
+        ctx.record(
+            spec.id, Action.REMOVED, part=editor.name,
+            locator_value=spec.surface, detail=f"{removed} element(s)",
+        )
+        return True
+
+    return apply
+
+
+def _proof_state_apply(spec, editor, settings, plan, ctx) -> bool:
+    """Normalize ``w:proofState`` to a clean spelling/grammar result.
+
+    Word stores *where the proofing run stopped*, which says how far the
+    author read and on which machine's dictionary. The hardener kept the
+    first element, forced both attributes to "clean", dropped every other
+    attribute and every duplicate, and created the element when there was
+    none -- so the absence of a proofState is not itself a tell. Same here.
+    """
+    del plan
+    if not settings.clean_spell_grammar_state:
+        return False
+    if editor.name.lower() != SETTINGS_PART.lower():
+        return False
+    try:
+        root = editor.parse()
+        if root is None:
+            return False
+        tag = f"{{{_W}}}proofState"
+        states = root.findall(tag)
+        if states:
+            primary = states[0]
+            primary.set(f"{{{_W}}}spelling", "clean")
+            primary.set(f"{{{_W}}}grammar", "clean")
+            for attribute in list(primary.attrib):
+                if attribute not in (f"{{{_W}}}spelling", f"{{{_W}}}grammar"):
+                    del primary.attrib[attribute]
+            for extra in states[1:]:
+                root.remove(extra)
+        else:
+            created = root.makeelement(tag, {
+                f"{{{_W}}}spelling": "clean", f"{{{_W}}}grammar": "clean",
+            })
+            root.append(created)
+        editor.write(root)
+    except Exception as exc:
+        ctx.warn(
+            "SPELL_GRAMMAR_CLEAN_FAILED",
+            "Spell/grammar state cleanup failed.",
+            str(exc),
+        )
+        ctx.record(spec.id, Action.FAILED, part=editor.name, detail=str(exc))
+        return False
+    ctx.record(
+        spec.id, Action.REPLACED, part=editor.name, locator_value="w:proofState",
+    )
+    return True
+
+
+def _settings_apply_for(probe_id: str, setting: str):
+    if probe_id == "settings.proof_state":
+        return _proof_state_apply
+    return _settings_removal_apply(probe_id, setting)
+
+
 def build_probes() -> List[FunctionProbe]:
     return [
         FunctionProbe(
@@ -190,11 +310,12 @@ def build_probes() -> List[FunctionProbe]:
                 category=category,
                 default_severity=severity,
                 settings=(setting,),
-                scope=Scope.OBJECT_GRAPH,
+                scope=Scope.ZIP_STREAM,
                 glossary_key=glossary,
                 parts=(SETTINGS_PART,),
             ),
             inspect,
+            _settings_apply_for(probe_id, setting),
         )
         for probe_id, setting, surface, glossary, category, severity, inspect in _SETTINGS_PROBES
     ] + build_p6_probes()

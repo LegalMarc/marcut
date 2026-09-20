@@ -58,24 +58,12 @@ __all__ = [
 #: probe id -> ``MetadataHardener`` method that currently performs its scrub.
 #: Shrinks as surfaces move into their own probes.
 OBJECT_GRAPH_DELEGATES: Dict[str, str] = {
-    # docProps/core.xml and docProps/app.xml are one method each way.
-    **{f"docprops.core.{name}": "scrub_metadata" for name in (
-        "creator", "last_modified_by", "title", "subject", "keywords", "description",
-        "category", "content_status", "created", "modified", "last_printed",
-        "revision", "identifier", "language", "version",
-    )},
-    **{f"docprops.app.{name}": "scrub_metadata" for name in (
-        "company", "manager", "total_time", "application", "app_version", "template",
-        "hyperlink_base", "statistics", "doc_security", "scale_crop",
-        "links_up_to_date", "shared_doc", "hyperlinks_changed",
-    )},
-    # word/settings.xml surfaces.
-    "settings.rsids": "scrub_metadata",
-    "settings.doc_id": "scrub_metadata",
-    "settings.proof_state": "scrub_metadata",
-    "settings.doc_vars": "scrub_metadata",
-    "settings.mail_merge": "scrub_metadata",
-    "settings.fast_save": "scrub_metadata",
+    # (P8: the twenty-eight ``docprops.core.*``/``docprops.app.*`` entries
+    # and the six ``settings.*`` entries left this map -- they own their
+    # own stream-phase ``apply`` now, ``probes/docprops.py`` and
+    # ``probes/settings_part.py``. Nothing about those parts needs the
+    # redaction index, which is the only thing the object graph has that
+    # the stream does not.)
     # Story surfaces with a dedicated hardener helper. These delegate to
     # ``scrub_metadata`` (not the helper itself, e.g. ``_remove_hidden_text``)
     # because that is where the ``if settings.clean_hidden_text:`` gate that

@@ -166,7 +166,10 @@ class TestParityFailsLoudly:
         """
         original = dict(OBJECT_GRAPH_DELEGATES)
         try:
-            OBJECT_GRAPH_DELEGATES["docprops.core.creator"] = "_remove_watermarks"
+            # P8: ``docprops.core.creator`` owns its own apply now, so it
+            # never reaches the delegate check. ``story.hidden_text`` is
+            # one of the surfaces that genuinely still delegates.
+            OBJECT_GRAPH_DELEGATES["story.hidden_text"] = "_remove_watermarks"
             with pytest.raises(
                 AssertionError, match="neither its source nor any private method"
             ):

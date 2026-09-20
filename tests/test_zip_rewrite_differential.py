@@ -93,6 +93,33 @@ POST_P1_SETTINGS = frozenset({
     "clean_font_fingerprint", "clean_theme_identity", "clean_numbering_ids",
     "clean_people_identities", "clean_chart_caches", "clean_web_extensions",
     "clean_sensitivity_labels",
+    # P8 (plan item 10): the ``docProps/core.xml``, ``docProps/app.xml``
+    # and ``word/settings.xml`` surfaces moved out of
+    # ``MetadataHardener.scrub_metadata`` into stream probes. The frozen
+    # copy is a copy of ``rewrite_docx_zip`` *only* -- it never implemented
+    # a single one of these (``grep 'settings.clean_author'`` over it
+    # returns nothing, and the same for every other name below), because
+    # the object graph did that work. So there is nothing to compare, the
+    # same situation as every other name in this list, and the same
+    # remedy. What the move preserves is pinned instead by the golden
+    # snapshots, which run the whole ``DocxMap`` path, and by
+    # ``tests/test_docprops_settings_probes.py``.
+    "clean_author", "clean_last_modified_by", "clean_title", "clean_subject",
+    "clean_keywords", "clean_comments", "clean_category", "clean_content_status",
+    "clean_created_date", "clean_modified_date", "clean_last_printed",
+    "clean_revision_number", "clean_identifier", "clean_language", "clean_version",
+    "clean_company", "clean_manager", "clean_total_editing_time",
+    "clean_application", "clean_app_version", "clean_template",
+    "clean_hyperlink_base", "clean_statistics", "clean_doc_security",
+    "clean_scale_crop", "clean_links_up_to_date", "clean_shared_doc",
+    "clean_hyperlinks_changed",
+    "clean_rsids", "clean_document_guid", "clean_document_variables",
+    "clean_mail_merge", "clean_fast_save_data",
+    # P5-Q1 kept this one unpinned so the gate would keep covering the
+    # pre-P1 behavior; P8 gives the rewrite the ``w:proofState``
+    # normalization the object graph used to do, which the frozen copy
+    # cannot implement either, so it joins the list.
+    "clean_spell_grammar_state",
 })
 
 FIELDS: Tuple[str, ...] = tuple(
@@ -531,6 +558,8 @@ def _compose_p6(
         )
     except Exception:
         return old_bytes, new_bytes
+
+
 
 
 def _is_expected_p6_difference(
@@ -1057,6 +1086,7 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
                 if _is_expected_p6_difference(kw, a, b, [n], src)
             ]
             rest = [n for n in rest if n not in explained]
+
         if _media_differences_explained(kw, media, a, b) and (
             not rest or _is_expected_f1_difference(kw, a, b, rest, src)
         ):
@@ -1482,11 +1512,13 @@ def _carries_hyperlink_field(root) -> bool:
 
 @pytest.mark.parametrize("builder", ["kitchen_sink", "synthetic"])
 def test_no_fixture_carries_a_p5_deepened_surface(builder, tmp_path):
-    """P5-Q1's guard: keep the two deepened settings honestly unpinned.
+    """P5-Q1's guard: keep the deepened settings honestly unpinned.
 
-    ``clean_hyperlink_urls`` and ``clean_spell_grammar_state`` stay in
-    ``FIELDS`` so this gate keeps covering the pre-P1 behavior the frozen
-    copy does implement. That is only safe while no fixture here carries a
+    ``clean_hyperlink_urls`` stays in ``FIELDS`` so this gate keeps
+    covering the pre-P1 behavior the frozen copy does implement.
+    (``clean_spell_grammar_state`` joined ``POST_P1_SETTINGS`` in P8, when
+    the ``w:proofState`` normalization moved into the rewrite; the guard
+    below still covers its surface, harmlessly.) That is only safe while no fixture here carries a
     surface P5 added to them -- the frozen copy will never scrub a
     ``@w:tooltip``, a ``@w:docLocation``, a ``HYPERLINK`` field's address
     or a ``w:proofErr``, so one appearing in a fixture would make the two

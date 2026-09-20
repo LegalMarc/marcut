@@ -187,6 +187,17 @@ class ScrubContext:
     ) -> None:
         self.actions.append(ScrubAction(probe_id, action, part, detail, locator_value))
 
+    def warn(self, code: str, message: str, details: str = "") -> None:
+        """Same shape as ``InspectContext.warn`` (P8).
+
+        Stream probes had been appending the dict literal themselves,
+        which meant every one of them owned the shape of a warning.
+        """
+        warning: Dict[str, Any] = {"code": code, "message": message}
+        if details:
+            warning["details"] = details
+        self.warnings.append(warning)
+
 
 @dataclass
 class RemovalPlan:
@@ -378,13 +389,24 @@ InspectFn = Callable[[Any, InspectContext], List[ProbeFinding]]
 
 
 class FunctionProbe:
-    """A probe whose ``inspect`` is a plain function. The common case."""
+    """A probe whose ``inspect`` is a plain function. The common case.
 
-    __slots__ = ("spec", "_inspect")
+    An optional ``apply_fn`` makes it a stream probe too (P8): the
+    table-driven ``docProps`` and ``word/settings.xml`` families are one
+    row per setting, so their scrub is one shared closure per family
+    rather than a class apiece. ``apply`` is only *defined* when an
+    ``apply_fn`` was supplied, because ``ProbeRegistry.stream_probes``
+    selects on ``hasattr(probe, "apply")``.
+    """
 
-    def __init__(self, spec: ProbeSpec, inspect_fn: InspectFn):
+    __slots__ = ("spec", "_inspect", "_apply", "apply")
+
+    def __init__(self, spec: ProbeSpec, inspect_fn: InspectFn, apply_fn=None):
         self.spec = spec
         self._inspect = inspect_fn
+        self._apply = apply_fn
+        if apply_fn is not None:
+            self.apply = self._run_apply
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"<FunctionProbe {self.spec.id}>"
@@ -399,3 +421,6 @@ class FunctionProbe:
                 str(exc),
             )
             return []
+
+    def _run_apply(self, editor, settings, plan, ctx) -> bool:
+        return bool(self._apply(self.spec, editor, settings, plan, ctx))

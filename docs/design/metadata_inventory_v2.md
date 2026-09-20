@@ -2217,6 +2217,126 @@ slice, each with its own commit and behavior test
   pinning F7's `w:headerReference` pruning; that stays covered by its unit
   test in `tests/test_p6_review_followups.py`.
 
+## P8: the legacy capture, the delegate map, and the generated doc
+
+Three things, one theme: there is one inventory now, and the registry is
+the only place a metadata surface is described.
+
+### The legacy capture is gone
+
+`pipeline._read_metadata_values` (1,120 lines of `python-docx` capture)
+and the hardcoded eighty-eight-row `(field, setting, before_key)` table in
+`_build_scrub_report` are deleted. `legacy_report.legacy_groups_from_inventory`
+derives the same six groups, the same `{field, before, after, status}` row
+shape and the same `summary` totals from the observations of one probe
+pass, keyed on each `ProbeSpec.glossary_key` -- which
+`registry.assert_parity()` already required to exist in
+`report_html._FIELD_GLOSSARY`. `ScrubReport` still requires
+`summary`/`groups`; `report_html` is untouched.
+
+`_build_scrub_report` builds the inventory itself and returns
+`(report, inventory)`; `_attach_inventory` only serializes it (and still
+only when `MARCUT_INVENTORY_V2` is set -- the groups need the inventory
+either way, so it is built either way). The pipeline's own forensic
+heuristics read the inventory (the `docProps` observations plus the
+timeline's ordered actors) and `inventory.merge_forensic_findings` puts
+their findings back into it, in the same position ahead of the
+package-level probe heuristics. The inventory's own warnings now reach
+`report["warnings"]` whether or not the payload is emitted, which is what
+the capture's truncation warnings used to do.
+
+Also deleted: `_legacy_capture_oversized` and
+`LEGACY_CAPTURE_SKIPPED_OVERSIZED` (the bounded OPC reader is the only
+thing that opens a package now, so N7's guard has nothing left to guard --
+an oversized part is reported by `INVENTORY_PART_TOO_LARGE`), and
+`_detect_encryption` with its "Package Encryption" row. `metadata_report_only`
+checks its input explicitly, because the `python-docx` load that used to
+fail a missing or corrupt file went with the capture.
+
+**Rows that disappeared.** The legacy table emitted a row for every field
+whether or not the document carried the surface, so most of its
+"unchanged" rows said only that the document had no VBA project. A row now
+appears only for a surface the document has. On the kitchen sink the six
+groups go 88 rows -> 58, and twenty glossary keys the table never had
+(`Editor State`, `Automatic Bookmarks`, `People & Presence`, `Style
+Fingerprint`, `Theme Identity`, `Chart Source Data`, `Office Add-ins`, ...)
+appear for the first time. Of the legacy field names that no longer appear
+anywhere, each was checked against the fixture:
+
+- Most (`VBA Macros`, `Digital Signatures`, `Printer Settings`,
+  `Embedded Files`, `Ink Annotations`, `Document Versions`, `Watermarks`,
+  `Data Bindings`, `Document Variables`, the four `Nuclear Option:` rows)
+  name surfaces the document does not have. They come back the moment it
+  does; `tests/test_metadata_scrubbing.py` covers each against a document
+  that has it.
+- `Hyperlink List (HLinks)`, `Heading Pairs`, `Titles of Parts`,
+  `Content Type`, the nine `Rights (Copyright)`/`Publisher`/`Type (DC)`/...
+  rows, `Digital Signature Details` and `Printer Settings Details` were
+  *second* rows on a surface another row already reported. They collapsed
+  into the row whose probe owns the scrub (`Extended Dublin Core`,
+  `Document Statistics`, `Digital Signatures`, `Printer Settings`).
+- `Attached Template Path` is the interesting one. `w:attachedTemplate`
+  carries only an `r:id`; the path itself is the relationship target, and
+  it is `clean_external_links` (`container.external.file_paths`, the
+  `External Link Paths` row) that removes it -- not `clean_template`, which
+  the legacy row named and which never touched it. The surface is still
+  reported and still scrubbed, under the row that actually does the work.
+  That mismatch is the drift this phase exists to remove.
+- `Package Encryption` is the one genuine loss: no probe reports package
+  encryption. It is a backlog item; an unopenable package is reported by
+  `validate_package` (`ZIP_UNREADABLE`) in the meantime.
+
+### `OBJECT_GRAPH_DELEGATES`: 47 -> 13
+
+The twenty-eight `docprops.core.*`/`docprops.app.*` entries and the six
+`settings.*` entries left the map: they own a stream-phase `apply` now
+(`probes/docprops.py`, `probes/settings_part.py`, both table-driven off
+the rows they already used for `inspect`). `FunctionProbe` takes an
+optional `apply_fn` so a family of one-row-per-setting probes does not
+need a class apiece.
+
+The move is byte-identical end to end -- the golden snapshots, which run
+the whole `DocxMap` path, did not move. Two details made that true and are
+deliberate: `cp:revision` is reset to "1" rather than removed (Word
+expects the element), and `HeadingPairs`/`TitlesOfParts` are reported by
+`clean_statistics` but not scrubbed by it, exactly as before -- each is a
+`vt:vector` of part titles Word rebuilds on its next save, and removing
+one is a structural edit the object-graph pass never made.
+
+The differential gate cannot compare the move: the frozen pre-P1 copy is a
+copy of `rewrite_docx_zip` *only*, and it implements none of these
+settings (the object graph did that work), so the thirty-four setting
+names join `POST_P1_SETTINGS` for the same reason every other name there
+did. `clean_spell_grammar_state` joins them too, reversing P5-Q1's
+decision to leave it unpinned: the `w:proofState` normalization is in the
+rewrite now.
+
+**What still delegates, and why.** Thirteen entries, each of which needs
+something the stream phase does not have -- the live object graph, the
+redaction index built over it, or the package's relationship collection.
+`tests/test_docprops_settings_probes.py` pins the list.
+
+| Probe | Why it cannot move yet |
+|---|---|
+| `story.hidden_text` | Removes runs from the story tree the redaction index is built over; moving it would invalidate the index mid-pass. |
+| `story.invisible_objects` | Same: deletes drawing/shape elements inside the indexed tree. |
+| `story.data_bindings` | Rewrites `w:dataBinding` on content controls the index walks. |
+| `story.watermarks` | Removes the VML/header shapes the index and `_remove_headers_footers` share. |
+| `story.ink_elements` | Deletes `w:ink` from the story tree and the relationship that names it. |
+| `story.alt_text` | Edits `wp:docPr`/`pic:cNvPr` on drawings the index resolves. |
+| `story.form_defaults` | Rewrites `w:ffData` defaults inside indexed runs. |
+| `story.language_settings` | Rewrites `w:lang` on indexed runs and paragraph marks. |
+| `container.vba` | Deletes the relationship from the live `part.rels`, not the ZIP entry. |
+| `container.glossary` | Same, for the glossary document relationship. |
+| `container.hyperlink_rels` | Runs in `harden_document`, before the index is built, and unlinks the relationship the index's hyperlink runs point at. |
+| `container.comments_visible` | Needs the comment *visibility* map, which is computed from the indexed story tree. |
+| `container.comments_state` | Same map, for the hidden/resolved classification. |
+
+`assert_parity()` still requires the AST reference check for every one of
+them: the delegate named must be a real `MetadataHardener` method whose
+source (or a private method it calls) actually loads the setting the probe
+claims.
+
 ## Verification
 
 ```bash
