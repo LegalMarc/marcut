@@ -510,6 +510,44 @@ class TestFieldsInsideTrackedDeletions:
         assert list(root.iter(f"{{{W}}}delInstrText"))
 
 
+MOVED_FIELD_BODY = (
+    '<w:p><w:moveFrom w:id="91" w:author="Jane Partner" '
+    'w:date="2024-03-03T00:00:00Z">'
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    '<w:r><w:delInstrText xml:space="preserve"> AUTHOR </w:delInstrText></w:r>'
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    "<w:r><w:delText>Jane Partner</w:delText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    "</w:moveFrom></w:p>"
+)
+
+
+@pytest.fixture()
+def moved_field_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "moved_field.docx"), MOVED_FIELD_BODY)
+
+
+class TestFieldsInsideTrackedMoves:
+    """The source half of a tracked move is a deletion as far as run
+    content goes: its runs carry w:delText, never w:t. The replacement
+    run only tested for w:del, so scrubbing a field inside a w:moveFrom
+    emitted w:t there and produced markup Word rejects (P5-NF2)."""
+
+    def test_the_replacement_run_carries_delText(self, moved_field_docx):
+        scrub_preset(moved_field_docx, "balanced")
+        move = next(document_root(moved_field_docx).iter(f"{{{W}}}moveFrom"))
+        assert not list(move.iter(f"{{{W}}}t"))
+        assert list(move.iter(f"{{{W}}}r"))
+        assert not validate_package(moved_field_docx).errors
+
+    def test_the_cached_identity_is_gone(self, moved_field_docx):
+        scrub_preset(moved_field_docx, "balanced")
+        root = document_root(moved_field_docx)
+        assert "Jane Partner" not in "".join(
+            t.text or "" for t in root.iter(f"{{{W}}}delText")
+        )
+
+
 class TestIdentityFields:
     def test_inspect_lists_instruction_and_cache(self, fields_docx):
         from marcut.docx_pkg.probes.story import IdentityFieldsProbe

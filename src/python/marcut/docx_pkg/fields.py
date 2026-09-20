@@ -52,6 +52,12 @@ _FLD_SIMPLE = f"{{{_W}}}fldSimple"
 _INSTR_TEXT = f"{{{_W}}}instrText"
 _DEL_INSTR_TEXT = f"{{{_W}}}delInstrText"
 _DEL = f"{{{_W}}}del"
+_MOVE_FROM = f"{{{_W}}}moveFrom"
+#: Containers whose runs carry ``w:delText`` rather than ``w:t``: a
+#: tracked deletion, and the source half of a tracked *move* -- which is a
+#: deletion as far as run content goes. Emitting ``w:t`` inside a
+#: ``w:moveFrom`` produces markup Word rejects.
+_DELETED_TEXT_CONTAINERS = (_DEL, _MOVE_FROM)
 _INSTR = f"{{{_W}}}instr"
 _T = f"{{{_W}}}t"
 _DEL_TEXT = f"{{{_W}}}delText"
@@ -358,7 +364,7 @@ def replace_field_with_text(instance: FieldInstance, text: str) -> bool:
             return False
         parent.insert(
             parent.index(element),
-            _new_run(text, template, deleted=parent.tag == _DEL),
+            _new_run(text, template, deleted=parent.tag in _DELETED_TEXT_CONTAINERS),
         )
         parent.remove(element)
         return True
@@ -370,7 +376,7 @@ def replace_field_with_text(instance: FieldInstance, text: str) -> bool:
     parent = first.getparent()
     parent.insert(
         parent.index(first),
-        _new_run(text, template, deleted=parent.tag == _DEL),
+        _new_run(text, template, deleted=parent.tag in _DELETED_TEXT_CONTAINERS),
     )
     for run in runs:
         run_parent = run.getparent()
