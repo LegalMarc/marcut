@@ -6454,6 +6454,36 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(described.describedSessionIndex(atParagraph: 1), 7)
     }
 
+    /// The chart caption says the bars are the control, so a tap on one has to map
+    /// back to its session and select it -- and `toggleSession`, which had no caller
+    /// at all, is what it calls.
+    func testSessionChartBarSelectionTogglesTheSelectedSession() throws {
+        XCTAssertEqual(SessionMapModel.barLabel(forSession: 4), "Session 4")
+        XCTAssertEqual(SessionMapModel.sessionIndex(fromBarLabel: "Session 4"), 4)
+        XCTAssertNil(SessionMapModel.sessionIndex(fromBarLabel: "Sessions"), "a gap is not a bar")
+        XCTAssertNil(SessionMapModel.sessionIndex(fromBarLabel: "Session x"))
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 2], [1, 2]],
+        ]))
+        viewModel.pinnedParagraphIndex = 3
+
+        viewModel.toggleSession(1)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 1)
+        XCTAssertNil(viewModel.pinnedParagraphIndex, "selecting a session drops a stale pin")
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertLessThan(viewModel.sessionOpacity(forSession: 0), 1, "the others dim")
+
+        viewModel.toggleSession(0)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 0)
+
+        viewModel.toggleSession(0)
+        XCTAssertNil(viewModel.selectedSessionIndex, "clicking the selected bar clears the selection")
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.

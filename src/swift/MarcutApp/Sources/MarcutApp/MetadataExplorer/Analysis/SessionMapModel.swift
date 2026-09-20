@@ -128,6 +128,19 @@ enum SessionMapModel {
         return SessionStyle(hue: hue, saturation: step.saturation, brightness: step.brightness)
     }
 
+    /// How a session is labelled on the bar chart's categorical axis, and how that
+    /// label is read back when a click lands on a bar. One definition, because the
+    /// chart plots by label and the tap handler has nothing else to map back from.
+    static func barLabel(forSession index: Int) -> String {
+        "Session \(index)"
+    }
+
+    static func sessionIndex(fromBarLabel label: String) -> Int? {
+        let prefix = "Session "
+        guard label.hasPrefix(prefix) else { return nil }
+        return Int(label.dropFirst(prefix.count))
+    }
+
     /// The colour an unattributed (`-1`) stretch is hatched in.
     static let unattributedColor = Color.secondary
 

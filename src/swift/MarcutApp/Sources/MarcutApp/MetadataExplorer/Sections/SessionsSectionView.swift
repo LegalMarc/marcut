@@ -193,7 +193,7 @@ struct SessionsSectionView: View {
             Chart(model.sessions) { session in
                 BarMark(
                     x: .value(viewModel.sessionMetric.title, viewModel.sessionMetric.value(session)),
-                    y: .value("Session", "Session \(session.index)")
+                    y: .value("Session", SessionMapModel.barLabel(forSession: session.index))
                 )
                 .foregroundStyle(
                     SessionMapModel.style(forSession: session.index).color
@@ -205,14 +205,37 @@ struct SessionsSectionView: View {
             }
             .chartLegend(.hidden)
             .frame(height: max(80, CGFloat(model.sessions.count) * 24 + 40))
+            // The caption says the bars are the control, so they have to be: a tap
+            // maps back to the bar's session through the one label definition.
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onTapGesture { location in
+                            guard let index = sessionIndex(
+                                at: location, chart: proxy, geometry: geometry
+                            ) else { return }
+                            viewModel.toggleSession(index)
+                        }
+                }
+            }
             .accessibilityIdentifier("explorer.sessions.chart")
-            Text("Selecting a session dims the others in the strip above. Deleted counts a session's "
-                + "removed text, which is why a session with no characters can still be the interesting "
-                + "one.")
+            Text("Click a bar to select that session, which dims the others in the strip above; "
+                + "clicking it again clears the selection. Deleted counts a session's removed text, "
+                + "which is why a session with no characters can still be the interesting one.")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// The session whose bar is under a point, or `nil` for the gaps between bars.
+    private func sessionIndex(
+        at location: CGPoint, chart: ChartProxy, geometry: GeometryProxy
+    ) -> Int? {
+        guard let plotFrame = chart.plotFrame else { return nil }
+        let y = location.y - geometry[plotFrame].origin.y
+        guard let label: String = chart.value(atY: y) else { return nil }
+        return SessionMapModel.sessionIndex(fromBarLabel: label)
     }
 
     // MARK: Table
