@@ -2,7 +2,8 @@
 
 Status: **Phases P1, S1, P2, P3, P4, P5, P6 and P7 implemented; the P4 review
 (F1-F14, Q2), the P5 fix pass (A-G, Q1), the P5 review closure
-(F1-F15), the P6 review closure (F1-F11, D1, Q1) and the two P5
+(F1-F15), the P6 review closure (F1-F11, D1, Q1), the P7 review closure
+(F1-F11, below) and the two P5
 follow-ups (NF1, NF2) are closed**. P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
@@ -13,7 +14,7 @@ through every probe that already reads an identifier, plus
 *input* revealed and greps the *output* for them, XML and binary, nested
 packages included). It also adds six package-level forensic heuristics
 (`probes/fingerprint.py`) and the leak-corpus eval (`tests/test_leak_corpus.py`)
-that plants twenty-one tokens on every metadata surface and proves,
+that plants twenty-six tokens on every metadata surface and proves,
 independently of the scanner, that `maximum` leaves none of them behind.
 The P5 fix pass
 found one bug that predates this whole branch and shipped:
@@ -612,14 +613,15 @@ either way it is entered.
 | `MARCUT_INVENTORY_MAX_OBSERVATIONS` | 5000 | Observation cap; truncation sets `observations_truncated` and warns |
 | `MARCUT_INVENTORY_MAX_SAMPLES` | 20 | Per-observation sample cap |
 | `MARCUT_INVENTORY_MAX_RESIDUALS` | 500 | Residual cap (P7); over it, `INVENTORY_RESIDUALS_TRUNCATED` |
-| `MARCUT_INVENTORY_MAX_CORRELATION_IDS` (P7) | 500 | Cap on `correlation_ids`. It has to exist and it has to be low: a real document carries one rsid per editing session, and `sample-files/SHA - failing document.docx` carries 2 123 of them. Over it, `INVENTORY_CORRELATION_IDS_TRUNCATED` |
+| `MARCUT_INVENTORY_MAX_CORRELATION_IDS` (P7) | 500 | Cap on `correlation_ids`. It has to exist and it has to be low: a real document carries one rsid per editing session, and `sample-files/SHA - failing document.docx` carries 2 123 of them. Over it, `INVENTORY_CORRELATION_IDS_TRUNCATED`. Session correlations are collected **last** and take at most half the cap (`rsidRoot` always kept), so the rsids of a heavily edited document cannot starve every other kind of identifier (F5) |
+| `MARCUT_INVENTORY_MAX_SESSIONS` (P7 review, F6) | 500 | Cap on `sessions[]`, which was 78% of the JSON on `sample-files/SHA - failing document.docx`. Sessions with coverage (`paragraph_count`/`char_count` > 0) are kept first, then the rest in index order; indices are never renumbered, so `paragraph_sessions_rle` stays valid. Over it, `truncated = true` and `INVENTORY_SESSIONS_TRUNCATED` |
 | `MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES` (P7) | 8 MiB | Largest single part the residual scan will read. Over it the part is skipped with `RESIDUAL_SCAN_PART_SKIPPED` and named in `residual_scan.parts_skipped` -- never silently unscanned |
 | `MARCUT_RESIDUAL_SCAN_MAX_BYTES` (P7) | 64 MiB | Total bytes one scan will read across every part, nested packages included. Reaching it emits `RESIDUAL_SCAN_BUDGET_EXHAUSTED` once and sets `residual_scan.budget_exhausted` |
 | `MARCUT_INVENTORY_MAX_TIMELINE` | 2000 | Timeline-event cap |
 | `MARCUT_INVENTORY_MAX_PARTS` | 2000 | Package part-list cap |
 | `MARCUT_INVENTORY_MAX_LEAKS` (P5) | 500 | Cap on `content_leakage` entries; over it, `INVENTORY_LEAKS_TRUNCATED` |
 | `MARCUT_INVENTORY_MAX_EXCERPT_CHARS` | 2000 | Text-excerpt cap; also gates the per-part `text_excerpt` length below `MARCUT_ENABLE_DEEP_EXPLORER` |
-| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `samples` and `paragraph_refs` (live since P7; the run-length-encoded strip, which is what the explorer actually paints and is orders of magnitude smaller, survives both); (4) observations below `medium` severity, entirely; (5) every remaining sample, `medium` and above included. Still over budget after all five: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
+| `MARCUT_INVENTORY_MAX_BYTES` | 4 MiB | Total budget. Drop order, resolved by the plan's Q3 (revised from the original single-pass order): (1) per-part `zip` metadata; (2) samples on observations below `medium` severity; (3) session `samples` and `paragraph_refs` (live since P7; the run-length-encoded strip, which is what the explorer actually paints and is orders of magnitude smaller, survives both); (4) sessions that wrote nothing -- no paragraph and no character coverage, which the strip never points at (F6); (5) observations below `medium` severity, entirely; (6) every remaining sample, `medium` and above included. Still over budget after all six: a terminal `INVENTORY_OVER_BUDGET` warning (F13) instead of silently shipping an oversized inventory |
 | `MARCUT_ENABLE_DEEP_EXPLORER` | unset | `1` populates `PackagePart.text_excerpt` for XML/`.rels`/`.txt` parts (F21), and (pre-existing, legacy) gates the `forensic_explorer/<label>/` export directory `_build_scrub_report` writes beside the report -- independent of `--no-html`/`generate_html`, since that export happens before the HTML-vs-JSON-only branch runs |
 | `MARCUT_NESTED_PACKAGE_MAX_DEPTH` (P4) | 2 | How many packages deep `probes/embeddings.py` will open and scrub: the document is depth 0, an embedded `.docx` depth 1. Exceeding it emits `NESTED_PACKAGE_DEPTH_EXCEEDED` and the nested package is left alone, never silently skipped. Also bounds the inventory's nested `PackagePart` listing and the deep explorer's nested export. It does *not* bound `binary/cfb.py`, which has no recursion to bound: a Compound File's `Package` stream is read once and handed back to the probe, and it is the probe's own descent that this cap governs (F11) |
 | `MARCUT_NESTED_PACKAGE_MAX_BYTES` (P4) | 32 MiB | Largest embedded object or Compound File stream that is read at all, for inspection or for scrubbing. Over it: `NESTED_PACKAGE_TOO_LARGE`, and for an OLE stream a `BinaryParseError` that fails the strip closed |
@@ -883,12 +885,16 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
    warning: verification never fails a document that otherwise scrubbed
    cleanly.
 
-2. **Visible story text is excluded from the scan.** A token found in a
-   `w:t`/`w:delText`/`w:instrText` of a story part is not reported. A
+2. **Visible story text is excluded from the scan** -- for names.
+   A person, organization or username token found in a `w:t`/`w:delText`
+   of a story part is not reported. A
    metadata scrub deliberately never edits visible document content --
    removing a name from a sentence is the redaction pipeline's job -- so
    reporting one there would mean every document whose author's name also
-   appears in its text is "not cleaned". Attributes on those same elements
+   appears in its text is "not cleaned". Narrowed by the P7 review (F2):
+   a path, URL, email address or guid in that same text was written by
+   Word rather than typed, and `w:instrText`/`w:delInstrText` are field
+   *instructions*, not content, so all of those stay in scope. Attributes on those same elements
    are still scanned (`w:author` on the `w:ins` around a run is metadata
    even when the run's text is not), as is every non-story part and every
    other element's text. The leak-corpus eval's independent grep covers
@@ -912,7 +918,11 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
    (R4) -- only the opt-in `clean_sensitivity_labels` removes a label.
    Attributing a surviving label guid to `clean_custom_properties` would
    report a documented retention as a scrub failure, so
-   `residuals.LABEL_SETTING` overrides it.
+   `residuals.LABEL_SETTING` overrides it. The P7 review (F1) found the
+   override was applied in the observation loop only, while the identity
+   and correlation loops -- which run first and win, the builder keeping
+   the first insertion -- had already claimed the same guids: every
+   label-governed value is now collected before any loop runs.
 
 5. **OLE CLSIDs are not emitted as correlation ids.** The plan lists them.
    No probe reads one today: `binary/cfb.py` walks the directory for
@@ -965,6 +975,59 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
     toggle against it, so the matrix exercises a package that carries a
     known token on every surface rather than whatever a sample file
     happens to contain.
+
+## P7 review closure (F1-F11)
+
+Nine code fixes and one documentation pass, each landed on its own commit
+with a behaviour test that fails without it.
+
+- **F1 (high) -- a retained sensitivity label reported as a scrub
+  failure.** Deviation 4's label exception was applied in the observation
+  loop only; the identity and correlation loops run first, claimed the
+  same guids under `clean_custom_properties` (on in both shipping
+  presets), and `_TokenBuilder.add` keeps the first insertion. Any
+  document carrying an MSIP label raised `RESIDUAL_AFTER_SCRUB` under
+  `maximum` and `balanced`. `residuals._label_governed_texts` now collects
+  every label-governed value -- the `MSIP_Label_<guid>` guid, the
+  `SiteId`/`ActionId` values, the `sensitivity_label_id`/`tenant_id`
+  correlations sourced from a label property -- before any loop, and
+  `add()` forces `LABEL_SETTING` for those texts whatever the order.
+- **F2 -- field codes are not visible content.** `w:instrText` and
+  `w:delInstrText` left `_VISIBLE_TEXT_TAGS`, and the remaining
+  `w:t`/`w:delText` exclusion was scoped to the `person`/`org`/`username`
+  classes. A surviving `FILENAME` cache or `INCLUDETEXT` UNC is reported
+  now; a name in a sentence still is not.
+- **F3/F11 -- the binary scan.** UTF-16LE is decoded at both parities of
+  every window with the shift carried into the byte range, the range's end
+  uses `2 * len(text)`, and a window records only the hits starting in its
+  own non-overlap region (the final window keeps everything), so a token
+  in the overlap is not counted twice. The leak corpus's OLE payload puts
+  its UTF-16 copy at an odd offset deliberately.
+- **F4 -- nested text boxes double-counted.** `probes/sessions.py`
+  attributes runs, characters and excerpts to their nearest `w:p`/`w:r`
+  ancestor, so a text box's inner paragraph is counted once, by itself.
+- **F5 -- rsids starved the correlation cap.** Session correlations are
+  collected after the observation pass and take at most half
+  `MARCUT_INVENTORY_MAX_CORRELATION_IDS`, `rsidRoot` first and always
+  kept.
+- **F6 -- `sessions[]` is capped.** `MARCUT_INVENTORY_MAX_SESSIONS`
+  (500), coverage first, indices never renumbered,
+  `INVENTORY_SESSIONS_TRUNCATED` on truncation; coverage-less sessions are
+  step 4 of the byte-budget drop order, ahead of any observation.
+- **F7 -- text collisions.** `TokenSet._by_text` keeps the most
+  conservative token for a shared text: setting-on over
+  expected-preserved, then higher severity.
+- **F8 -- the matrix harness.** `tests/scripts/run_metadata_matrix.py`
+  puts the repository root on `sys.path` as well as `tests/`, so
+  `--leak-corpus` can import its fixtures on the documented invocation.
+- **F9 -- the leak corpus covers the container's external targets.** The
+  `attachedTemplate` UNC, an external file-path target and a hyperlink
+  relationship each carry their own token; all three are closed by
+  `maximum`, and `balanced` keeps the hyperlink (`clean_hyperlink_urls` is
+  off), which is recorded as a fifth documented survivor.
+- **F10 -- documentation.** The token count (twenty-six, not twenty-one),
+  the straddle/parity claim in `docs/METADATA_HARDENING.md`, and the
+  Python test count in `CLAUDE.md`.
 
 ## Deviations from the plan (P6)
 

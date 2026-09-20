@@ -357,17 +357,34 @@ document" and costs far more trust than it buys.
 
 **Where it looks.** Every XML part, element by element: text, tail and
 every attribute value, each hit located by xpath. Every binary part,
-decoded as both Latin-1 and UTF-16LE over a window that overlaps by 64 KiB
-so a token straddling a boundary is still found, each hit located by byte
-range. Nested packages are re-entered within the same caps. Reads are
+decoded as Latin-1 and as UTF-16LE from **both** the even and the odd
+offset of each window (nothing aligns the strings inside a CFB stream),
+each hit located by byte range. Successive windows overlap by 64 KiB so a
+token straddling a boundary is still found whole; a window records only
+the hits that start in its own non-overlap region, so the overlap is never
+counted twice, and the final window keeps everything to the end. Nested packages are re-entered within the same caps. Reads are
 bounded by `MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES` (8 MiB per part; over it,
 the part is named in `parts_skipped` and warned about, never silently
 passed) and `MARCUT_RESIDUAL_SCAN_MAX_BYTES` (64 MiB in total).
 
-**Where it deliberately does not look.** The visible text of a story part
-(`w:t`, `w:delText`, `w:instrText`). Metadata cleaning never edits a
-sentence -- removing a name from the body is the redaction pipeline's job
--- so a token found there is content, not a residual.
+**Where it deliberately does not look.** Person, organization and username
+tokens in the visible text of a story part (`w:t`, `w:delText`). Metadata
+cleaning never edits a sentence -- removing a name from the body is the
+redaction pipeline's job -- so a name found there is content, not a
+residual. Everything else in that same text is still in scope: a path, a
+URL, an email address or a GUID sitting in body text was written by Word,
+not typed into a sentence. Field codes (`w:instrText`, `w:delInstrText`)
+are instructions rather than content and are always scanned, so an
+`INCLUDETEXT` share or a `FILENAME` cache is reported like any other
+surface.
+
+A value a Microsoft Information Protection label is the reason for (the
+label GUID, its `SiteId`/`ActionId`, the tenant id derived from them) is
+attributed to `clean_sensitivity_labels`, the opt-in that actually removes
+a label, no matter which surface reports it first -- otherwise a
+deliberately retained label would read as a scrub failure. Where two
+tokens share a text, the most conservative of them decides: a token whose
+setting is on outranks one that is expected to survive.
 
 **What a hit means.** A token whose controlling setting was **on** and
 which is still present is a failure: high severity, a
@@ -381,9 +398,11 @@ scrub removes those ids rather than rewriting them.
 Residuals are de-duplicated by `(token, part, encoding)` with a `count`,
 and the list is capped by `MARCUT_INVENTORY_MAX_RESIDUALS` (500).
 
-**What proves it works.** `tests/test_leak_corpus.py` plants twenty-one
+**What proves it works.** `tests/test_leak_corpus.py` plants twenty-six
 distinctive tokens on every identity-bearing metadata surface of the
-kitchen-sink fixture and then greps the output ZIP for them -- nested
+kitchen-sink fixture -- the container's own external relationship targets
+(the `attachedTemplate` UNC, an external file path, a hyperlink) included,
+and with the OLE payload's UTF-16 copy at a deliberately odd offset -- and then greps the output ZIP for them -- nested
 packages decompressed, both encodings -- without going through the scanner
 at all. Under `maximum` with `--clean-sensitivity-labels`, none survives.
 
