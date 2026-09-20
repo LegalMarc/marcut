@@ -17,11 +17,18 @@ not something to rewrite around.
 from __future__ import annotations
 
 import zlib
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 from . import icc
 from ._reader import MAX_CHUNKS, MAX_PIXEL_CHUNKS, BoundedReader
-from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
+from ._types import (
+    BinaryObservation,
+    BinaryParseError,
+    Format,
+    Severity,
+    StripResult,
+    text_excerpt,
+)
 
 __all__ = ["DROPPED_CHUNKS", "KEPT_CHUNKS", "MAGIC", "inspect", "is_png", "strip"]
 
@@ -132,12 +139,6 @@ def _chunk_bytes(chunk_type: bytes, payload: bytes) -> bytes:
     )
 
 
-def _text_excerpt(payload: bytes, limit: int = 120) -> Optional[str]:
-    text = payload.decode("latin-1", "replace").replace("\x00", " ")
-    collapsed = " ".join(text.split())
-    return collapsed[:limit] or None
-
-
 def inspect(data: bytes) -> List[BinaryObservation]:
     """Metadata chunks, ICC identity and any post-``IEND`` trailer."""
     try:
@@ -153,7 +154,7 @@ def inspect(data: bytes) -> List[BinaryObservation]:
                 offset=offset,
                 length=len(payload),
                 label=f"PNG {chunk_type.decode('ascii', 'replace')} chunk ({description})",
-                value=_text_excerpt(payload) if chunk_type in (b"tEXt", b"iTXt") else None,
+                value=text_excerpt(payload) if chunk_type in (b"tEXt", b"iTXt") else None,
                 severity=severity,
             ))
         elif chunk_type == _ICCP:
@@ -234,8 +235,33 @@ def strip(data: bytes) -> StripResult:
     if trailer_offset < len(data):
         removed.append(f"PNG trailing bytes after IEND ({len(data) - trailer_offset} bytes)")
 
-    changed = bytes(out) != data
-    return StripResult(data=bytes(out), changed=changed, removed=removed, partial=partial)
+    stripped = bytes(out)
+    try:
+        _verify_pixels(chunks, stripped)
+    except BinaryParseError as exc:
+        return StripResult.untouched(data, f"png: post-strip verification failed: {exc}")
+    return StripResult(
+        data=stripped, changed=stripped != data, removed=removed, partial=partial
+    )
+
+
+def _pixel_payload(chunks) -> bytes:
+    return b"".join(
+        payload for _offset, chunk_type, payload in chunks
+        if chunk_type in _PIXEL_CHUNKS
+    )
+
+
+def _verify_pixels(original_chunks, stripped: bytes) -> None:
+    """Re-walk what the strip wrote and prove the pixels survived it.
+
+    The ADR's guarantee -- pixel payloads copied byte for byte, never
+    re-encoded -- is checked against the bytes actually produced rather than
+    assumed from the code path that produced them.
+    """
+    chunks, _trailer = _walk(stripped)
+    if _pixel_payload(chunks) != _pixel_payload(original_chunks):
+        raise BinaryParseError("pixel payload changed")
 
 
 FORMAT = Format.PNG

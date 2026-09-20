@@ -23,7 +23,14 @@ from typing import List, Optional, Tuple
 
 from . import icc, tiff
 from ._reader import MAX_PIXEL_CHUNKS, MAX_SEGMENTS, BoundedReader
-from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
+from ._types import (
+    BinaryObservation,
+    BinaryParseError,
+    Format,
+    Severity,
+    StripResult,
+    text_excerpt,
+)
 
 __all__ = ["DROPPED_MARKERS", "MAGIC", "SNIFF_MAGIC", "inspect", "is_jpeg", "strip"]
 
@@ -295,7 +302,7 @@ def _inspect_segment(segment: _Segment) -> List[BinaryObservation]:
             offset=segment.offset,
             length=len(payload),
             label=f"JPEG {_app_label(marker)} segment",
-            value=_comment_excerpt(payload) if marker == _COM else None,
+            value=text_excerpt(payload) if marker == _COM else None,
             severity=Severity.MEDIUM,
         )]
     return []
@@ -306,11 +313,6 @@ def _trailer_label(recovered: bool) -> str:
     if recovered:
         return "JPEG trailing bytes after the final EOI (an earlier EOI sat inside the scan)"
     return "JPEG trailing bytes after EOI"
-
-
-def _comment_excerpt(payload: bytes, limit: int = 120) -> Optional[str]:
-    text = " ".join(payload.decode("latin-1", "replace").split())
-    return text[:limit] or None
 
 
 def _trimmed_jfif(payload: bytes) -> bytes:

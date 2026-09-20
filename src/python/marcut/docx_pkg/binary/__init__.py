@@ -19,7 +19,7 @@ import struct
 import zlib
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Callable, Dict, List, Optional
+from typing import Dict, List, Optional
 
 from . import gif, icc, jpeg, png, tiff, webp
 from ...inventory_schema import SEVERITY_ORDER
@@ -179,6 +179,3 @@ def default_severity(fmt: Format) -> Severity:
     """Severity for "this format carries metadata we could not parse"."""
     return Severity.HIGH if fmt in HIGH_RISK_FORMATS else Severity.MEDIUM
 
-
-InspectFn = Callable[[bytes], List[BinaryObservation]]
-StripFn = Callable[[bytes], StripResult]

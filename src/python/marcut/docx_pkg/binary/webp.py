@@ -28,10 +28,15 @@ _EXIF = b"EXIF"
 _XMP = b"XMP "
 _ICCP = b"ICCP"
 
-#: ``VP8X`` feature flags, by chunk.
-_FLAG_ICC = 0x20
+#: ``VP8X`` feature flags for the chunks this module *drops*. ``ICCP`` has
+#: one too (0x20), but the profile is scrubbed in place and never removed,
+#: so its flag must stay set -- clearing it would tell decoders a profile
+#: that is still there is gone.
 _FLAG_EXIF = 0x08
 _FLAG_XMP = 0x04
+
+#: Chunks that carry the image itself, copied byte for byte.
+_IMAGE_CHUNKS = (b"VP8 ", b"VP8L", b"ALPH", b"ANIM", b"ANMF")
 
 _DROPPED = {
     _EXIF: ("Exif block", Severity.HIGH),
@@ -134,7 +139,23 @@ def strip(data: bytes) -> StripResult:
         body[flag_offset] &= ~dropped_flags & 0xFF
 
     out = _RIFF + (len(_WEBP) + len(body)).to_bytes(4, "little") + _WEBP + bytes(body)
+    try:
+        _verify_image_chunks(chunks, out)
+    except BinaryParseError as exc:
+        return StripResult.untouched(data, f"webp: post-strip verification failed: {exc}")
     return StripResult(data=out, changed=out != data, removed=removed, partial=partial)
+
+
+def _image_payload(chunks) -> bytes:
+    return b"".join(
+        payload for _offset, chunk_id, payload in chunks if chunk_id in _IMAGE_CHUNKS
+    )
+
+
+def _verify_image_chunks(original_chunks, stripped: bytes) -> None:
+    """Re-walk the rewritten RIFF and prove the image chunks are untouched."""
+    if _image_payload(_walk(stripped)) != _image_payload(original_chunks):
+        raise BinaryParseError("image chunk payload changed")
 
 
 FORMAT = Format.WEBP

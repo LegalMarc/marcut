@@ -17,7 +17,7 @@ import pytest
 from marcut.docx_pkg import binary
 from marcut.docx_pkg.binary import gif, icc, jpeg, png, tiff, webp
 from marcut.docx_pkg.binary._reader import BoundedReader
-from marcut.docx_pkg.binary._types import BinaryParseError, Format
+from marcut.docx_pkg.binary._types import BinaryParseError, Format, text_excerpt
 from tests import binary_fixtures as fx
 
 
@@ -175,6 +175,37 @@ class TestPng:
 
     def test_second_inspect_finds_nothing(self):
         assert png.inspect(png.strip(fx.build_png()).data) == []
+
+
+class TestTextExcerpt:
+    """One excerpt helper, shared by every format that reports a value."""
+
+    def test_non_printable_bytes_become_spaces(self):
+        assert text_excerpt(b"Jane\x00Doe\x01\x02") == "Jane Doe"
+
+    def test_whitespace_collapses(self):
+        assert text_excerpt(b"a  \t\n  b") == "a b"
+
+    def test_an_empty_or_blank_payload_is_none(self):
+        assert text_excerpt(b"") is None
+        assert text_excerpt(b"\x00\x00\x00") is None
+
+    def test_the_excerpt_is_bounded(self):
+        assert len(text_excerpt(b"x" * 10_000, limit=40)) == 40
+
+    def test_only_a_bounded_window_is_examined(self):
+        """A megabyte comment must not cost a megabyte of decoding."""
+        payload = b"a" * 40 + b"z" * 1_000_000
+        assert text_excerpt(payload, limit=10) == "a" * 10
+
+    @pytest.mark.parametrize("builder, needle", [
+        (fx.build_png, "Jane"),
+        (fx.build_jpeg, "Jane"),
+        (fx.build_gif, "Jane"),
+    ])
+    def test_every_format_still_reports_a_readable_value(self, builder, needle):
+        values = [o.value for o in binary.inspect_media(builder()) if o.value]
+        assert any(needle in value for value in values), values
 
 
 class TestPrematureEoi:

@@ -23,7 +23,27 @@ __all__ = [
     "Format",
     "Severity",
     "StripResult",
+    "text_excerpt",
 ]
+
+
+def text_excerpt(payload: bytes, limit: int = 120) -> Optional[str]:
+    """A short, printable, whitespace-collapsed excerpt, or ``None``.
+
+    One helper for every format: a PNG ``tEXt`` payload, a JPEG ``COM``, a
+    GIF comment block and an ICC text tag all want the same thing -- enough
+    of the value to recognize it in a report, with nothing in it that could
+    break the report's own rendering. Bytes outside printable ASCII become
+    spaces (which also handles the NUL separators these payloads use), runs
+    of whitespace collapse, and the result is cut to ``limit``.
+
+    Only the first ``limit * 4`` bytes are examined, so a megabyte-long
+    comment costs the same as a short one.
+    """
+    window = payload[: limit * 4]
+    text = "".join(chr(b) if 32 <= b < 127 else " " for b in window)
+    collapsed = " ".join(text.split())
+    return collapsed[:limit] or None
 
 
 class Format(str, Enum):

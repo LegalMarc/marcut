@@ -17,7 +17,14 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from ._reader import MAX_SEGMENTS, BoundedReader
-from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
+from ._types import (
+    BinaryObservation,
+    BinaryParseError,
+    Format,
+    Severity,
+    StripResult,
+    text_excerpt,
+)
 
 __all__ = ["KEPT_APPLICATIONS", "inspect", "is_gif", "strip"]
 
@@ -97,7 +104,7 @@ def _walk(data: bytes) -> Tuple[int, List[_Block]]:
             payload = _read_sub_blocks(reader)
             blocks.append(_Block(
                 start, reader.pos, "comment", "GIF comment extension",
-                drop=True, excerpt=_excerpt(payload),
+                drop=True, excerpt=text_excerpt(payload),
             ))
             continue
         if label == _APPLICATION_LABEL:
@@ -115,11 +122,6 @@ def _walk(data: bytes) -> Tuple[int, List[_Block]]:
         _read_sub_blocks(reader)
         blocks.append(_Block(start, reader.pos, "extension", f"GIF extension 0x{label:02X}", drop=False))
     raise BinaryParseError("GIF ended without a trailer")
-
-
-def _excerpt(payload: bytes, limit: int = 120) -> Optional[str]:
-    text = " ".join(payload.decode("latin-1", "replace").split())
-    return text[:limit] or None
 
 
 def inspect(data: bytes) -> List[BinaryObservation]:

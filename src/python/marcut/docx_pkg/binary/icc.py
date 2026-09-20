@@ -15,10 +15,17 @@ count/record fields that follow the signature become 0).
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
 from ._reader import MAX_ENTRIES, BoundedReader
-from ._types import BinaryObservation, BinaryParseError, Format, Severity, StripResult
+from ._types import (
+    BinaryObservation,
+    BinaryParseError,
+    Format,
+    Severity,
+    StripResult,
+    text_excerpt,
+)
 
 __all__ = ["HEADER_SIZE", "inspect", "is_icc", "scrub", "strip"]
 
@@ -67,13 +74,6 @@ def _read_tag_table(data: bytes) -> List[Tuple[bytes, int, int]]:
     return tags
 
 
-def _ascii_excerpt(payload: bytes, limit: int = 120) -> Optional[str]:
-    """A printable excerpt of a text-tag payload, or ``None`` when there is none."""
-    text = "".join(chr(b) if 32 <= b < 127 else " " for b in payload[4:4 + limit * 2])
-    collapsed = " ".join(text.split())
-    return collapsed[:limit] or None
-
-
 def inspect(data: bytes) -> List[BinaryObservation]:
     """Identity-bearing header fields and text tags present in the profile."""
     if not is_icc(data):
@@ -102,7 +102,8 @@ def inspect(data: bytes) -> List[BinaryObservation]:
             offset=offset,
             length=size,
             label=f"ICC '{signature.decode('ascii', 'replace')}' tag",
-            value=_ascii_excerpt(data[offset:offset + size]),
+            # Past the 4-byte type signature: the text itself.
+            value=text_excerpt(data[offset + 4:offset + size]),
             severity=Severity.MEDIUM,
         ))
     return found

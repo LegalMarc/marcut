@@ -197,7 +197,7 @@ def _walk(data: bytes, little: bool) -> List[Tuple[_Directory, bool]]:
 # -- inspect --------------------------------------------------------------
 
 
-def _observe(data: bytes, directory: _Directory) -> List[BinaryObservation]:
+def _observe(directory: _Directory) -> List[BinaryObservation]:
     found: List[BinaryObservation] = []
     for entry in directory.entries:
         if entry.tag in _TAG_INFO:
@@ -221,7 +221,7 @@ def inspect(data: bytes) -> List[BinaryObservation]:
         return []
     found: List[BinaryObservation] = []
     for directory, _is_sub in directories:
-        found.extend(_observe(data, directory))
+        found.extend(_observe(directory))
     found.extend(_inspect_icc_payloads(data, directories))
     return found
 
