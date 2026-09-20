@@ -5,12 +5,23 @@ Status: **Phases P1, S1, P2, P3, P4, P5, P6, P7, P8 and P9 implemented; the P4 r
 (F1-F15), the P6 review closure (F1-F11, D1, Q1), the P7 review closure
 (F1-F11, below), the seven queued follow-ups (Q1-Q7), the two P5
 follow-ups (NF1, NF2) and the final Python fix pass (the P7 and P8 review
-items P7-N1/N2/N3, P8-F1 through P8-F8, and the P9 review items) are
+items P7-N1/N2/N3, P8-F1 through P8-F8, and the P9 review items) and the
+closing review (N1-N3) are
 closed**. The final pass also fixed one shipped defect of its own, in the
 same family as the P5/P6 namespace bugs: `dsp:`, the whole body of
 `word/diagrams/drawing*.xml`, was classed as a Microsoft extension, so
 `clean_microsoft_extension_xml` deleted the visible half of every SmartArt
-graphic from a scrubbed document. P8 is the last Python phase: the
+graphic from a scrubbed document. The closing review found the third of
+that family and closed it the same way: an `mc:AlternateContent` with a
+`mc:Choice` and no `mc:Fallback` -- legal MCE, emitted by several non-Word
+producers -- had its container deleted by `clean_alternate_content` and its
+`wps:`/`wpg:`/`wpc:` subtree deleted by `clean_microsoft_extension_xml`,
+losing a text box's visible text under the shipped defaults. The choice is
+promoted in place now, with an `ALTERNATE_CONTENT_NO_FALLBACK` warning, and
+those three namespaces are content (N1). N2 pinned
+`scripts/release_preflight.sh`'s header step list against the `run_step`
+sequence it had drifted from; N3 moved `hardening.py`'s two
+`word/comments.xml` parses onto the entity-disabled parser. P8 is the last Python phase: the
 legacy metadata capture (`pipeline._read_metadata_values` and the
 eighty-eight-row report table it fed) is deleted and the scrub report's
 groups are derived from the one inventory
