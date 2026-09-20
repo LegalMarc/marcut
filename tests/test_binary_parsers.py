@@ -659,6 +659,24 @@ class TestIcc:
         result = icc.scrub(fx.build_icc_profile())
         assert b"desc" in result.data and b"text" in result.data
 
+    def test_a_tag_block_shared_with_a_retained_tag_is_left_alone(self):
+        """Blanking it would blank what the retained tag reads."""
+        original = fx.build_icc_profile_with_a_shared_tag_block()
+        result = icc.scrub(original)
+
+        assert result.unsupported is None
+        assert fx.ICC_DESC in result.data, "the shared block is still readable"
+        assert result.partial == ["ICC 'desc' tag shares its data with a retained tag"]
+        assert fx.ICC_CPRT not in result.data, "the unshared text tag is still blanked"
+        assert result.changed and len(result.data) == len(original)
+
+    def test_the_shared_block_fixture_really_shares(self):
+        """Guard the guard: two tags, one offset."""
+        profile = fx.build_icc_profile_with_a_shared_tag_block()
+        table = profile[132:132 + 36]
+        entries = {table[i:i + 4]: table[i + 4:i + 12] for i in range(0, 36, 12)}
+        assert entries[b"desc"] == entries[b"wtpt"]
+
     def test_truncated_tag_table_is_unsupported(self):
         original = fx.build_icc_profile()[:140]
         result = icc.scrub(original)

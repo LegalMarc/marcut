@@ -124,23 +124,42 @@ def scrub(data: bytes) -> StripResult:
 
     buffer = bytearray(data)
     removed: List[str] = []
+    partial: List[str] = []
     for offset, length, label in _HEADER_FIELDS:
         if buffer[offset:offset + length].strip(b"\x00"):
             buffer[offset:offset + length] = b"\x00" * length
             removed.append(f"ICC {label}")
-    for signature, offset, size in tags:
-        if signature not in TEXT_TAGS or size <= 4:
-            continue
+    blankable = [
+        index for index, (signature, _offset, size) in enumerate(tags)
+        if signature in TEXT_TAGS and size > 4
+    ]
+    kept = [
+        (offset, offset + size)
+        for index, (_signature, offset, size) in enumerate(tags)
+        if size and index not in set(blankable)
+    ]
+    for index in blankable:
+        signature, offset, size = tags[index]
+        name = signature.decode("ascii", "replace")
         payload_start = offset + 4
-        if buffer[payload_start:offset + size].strip(b"\x00"):
-            buffer[payload_start:offset + size] = b"\x00" * (size - 4)
-            removed.append(f"ICC '{signature.decode('ascii', 'replace')}' tag")
+        if not buffer[payload_start:offset + size].strip(b"\x00"):
+            continue
+        # Nothing in ICC forbids two tags pointing at one data block, and
+        # real profiles share them to save space. Blanking a text tag that
+        # a tag we keep also points at would corrupt the kept one.
+        if any(payload_start < end and start < offset + size for start, end in kept):
+            partial.append(f"ICC '{name}' tag shares its data with a retained tag")
+            continue
+        buffer[payload_start:offset + size] = b"\x00" * (size - 4)
+        removed.append(f"ICC '{name}' tag")
     scrubbed = bytes(buffer)
     try:
         _verify_scrub(data, scrubbed)
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"icc: post-scrub verification failed: {exc}")
-    return StripResult(data=scrubbed, changed=bool(removed), removed=removed)
+    return StripResult(
+        data=scrubbed, changed=bool(removed), removed=removed, partial=partial
+    )
 
 
 def _verify_scrub(original: bytes, scrubbed: bytes) -> None:

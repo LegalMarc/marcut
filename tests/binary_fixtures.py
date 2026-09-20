@@ -59,6 +59,41 @@ def build_icc_profile(*, with_text_tags: bool = True) -> bytes:
     return bytes(header) + bytes(table) + bytes(payload)
 
 
+def build_icc_profile_with_a_shared_tag_block() -> bytes:
+    """A profile where a text tag and a retained tag share one data block.
+
+    Nothing in ICC forbids it, and real profiles do it to save space:
+    ``desc`` and the (retained) ``wtpt`` here point at the very same bytes,
+    so blanking the text tag would blank what the other one reads.
+    """
+    shared = b"desc" + b"\x00" * 8 + ICC_DESC + b"\x00"
+    own = b"text" + b"\x00" * 4 + ICC_CPRT + b"\x00"
+    table_size = 4 + 12 * 3
+    shared_offset = 128 + table_size
+    own_offset = shared_offset + len(shared) + (-len(shared) % 4)
+    payload = bytearray(shared)
+    while len(payload) % 4:
+        payload.append(0)
+    payload.extend(own)
+    while len(payload) % 4:
+        payload.append(0)
+
+    total = 128 + table_size + len(payload)
+    header = bytearray(b"\x00" * 128)
+    header[0:4] = total.to_bytes(4, "big")
+    header[36:40] = b"acsp"
+    header[40:44] = b"APPL"
+
+    table = bytearray((3).to_bytes(4, "big"))
+    for signature, offset, size in (
+        (b"desc", shared_offset, len(shared)),
+        (b"wtpt", shared_offset, len(shared)),
+        (b"cprt", own_offset, len(own)),
+    ):
+        table.extend(signature + offset.to_bytes(4, "big") + size.to_bytes(4, "big"))
+    return bytes(header) + bytes(table) + bytes(payload)
+
+
 # -- TIFF / WDP -----------------------------------------------------------
 
 TIFF_ARTIST = b"Jane Example\x00"
