@@ -80,6 +80,52 @@ def _clean_inventory_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+#: The ``w:rsidRoot`` of the synthetic heavily-edited document below.
+MANY_RSIDS_ROOT = "00FF0001"
+MANY_RSIDS_DOC_GUID = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
+#: The one listed rsid that still owns a paragraph, deliberately not the
+#: first in the list so the coverage ordering has something to prove.
+MANY_RSIDS_WRITER = "00000005"
+
+
+def _many_rsids_docx(tmp_path, count: int = 1000, name: str = "many_rsids.docx") -> str:
+    """A document with ``count`` listed rsids and a ``w15:docId`` (F5/F6).
+
+    Only the one paragraph python-docx writes has any coverage, which is
+    exactly the shape of a real heavily-edited document: a long append-only
+    rsid list, almost none of whose entries still owns text.
+    """
+    from docx import Document
+
+    from tests.docx_io_golden import fixtures as fx
+
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    w15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+    rsids = "".join(f'<w:rsid w:val="00{index:06X}"/>' for index in range(1, count))
+    settings_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:settings xmlns:w="{w}" xmlns:w15="{w15}">'
+        f'<w15:docId w15:val="{MANY_RSIDS_DOC_GUID}"/>'
+        f'<w:rsids><w:rsidRoot w:val="{MANY_RSIDS_ROOT}"/>{rsids}</w:rsids>'
+        f'</w:settings>'
+    ).encode("utf-8")
+    body = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:document xmlns:w="{w}"><w:body>'
+        f'<w:p w:rsidR="{MANY_RSIDS_WRITER}" w:rsidRDefault="{MANY_RSIDS_WRITER}">'
+        f'<w:r><w:t>A paragraph one session owns.</w:t></w:r></w:p>'
+        f'</w:body></w:document>'
+    ).encode("utf-8")
+    path = tmp_path / name
+    Document().save(str(path))
+    fx._patch_zip(str(path), {
+        "word/settings.xml": settings_xml,
+        "word/document.xml": body,
+    })
+    return str(path)
+
+
+
 class TestInspectMode:
     def test_builds_a_valid_inventory(self, kitchen_sink):
         inventory = build_inventory(kitchen_sink, None, MetadataCleaningSettings(), mode="inspect")
@@ -178,37 +224,16 @@ class TestInspectMode:
         """F5: a heavily edited document carries thousands of rsids. They
         are collected last and may take at most half the cap, so the
         identifiers that actually link two documents still fit."""
-        from docx import Document
-
-        from tests.docx_io_golden import fixtures as fx
-
-        W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
-        W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-        doc_guid = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}"
-        root_rsid = "00FF0001"
-        rsids = "".join(
-            f'<w:rsid w:val="00{index:06X}"/>' for index in range(1, 1000)
-        )
-        settings_xml = (
-            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-            f'<w:settings xmlns:w="{W}" xmlns:w15="{W15}">'
-            f'<w15:docId w15:val="{doc_guid}"/>'
-            f'<w:rsids><w:rsidRoot w:val="{root_rsid}"/>{rsids}</w:rsids>'
-            f'</w:settings>'
-        ).encode("utf-8")
-        path = tmp_path / "many_rsids.docx"
-        Document().save(str(path))
-        fx._patch_zip(str(path), {"word/settings.xml": settings_xml})
-
+        path = _many_rsids_docx(tmp_path)
         inventory = build_inventory(
-            str(path), None, MetadataCleaningSettings(), mode="inspect"
+            path, None, MetadataCleaningSettings(), mode="inspect"
         )
 
         by_kind = {}
         for entry in inventory.correlation_ids:
             by_kind.setdefault(entry.kind, []).append(entry.value)
         assert "document_guid" in by_kind, sorted(by_kind)
-        assert by_kind["rsid_root"] == [root_rsid]
+        assert by_kind["rsid_root"] == [MANY_RSIDS_ROOT]
         cap = Budgets().max_correlation_ids
         assert len(by_kind["rsid"]) + 1 <= cap // 2
         codes = {warning["code"] for warning in inventory.warnings}
@@ -1203,3 +1228,48 @@ class TestNestedPackagesAndExports:
         report = json.loads(report_path.read_text())
         parts = report["inventory"]["package"]["pre"]["parts"]
         assert not [p for p in parts if p.get("export_path")]
+
+
+class TestSessionBudget:
+    """F6: ``sessions[]`` gets a cap of its own, and a place in the
+    byte-budget drop order."""
+
+    def test_the_session_list_is_capped_with_a_warning(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_SESSIONS", "10")
+        path = _many_rsids_docx(tmp_path, name="capped.docx")
+        inventory = build_inventory(
+            path, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        assert len(inventory.sessions.sessions) == 10
+        assert inventory.sessions.truncated is True
+        codes = {warning["code"] for warning in inventory.warnings}
+        assert "INVENTORY_SESSIONS_TRUNCATED" in codes
+
+    def test_sessions_that_wrote_something_are_kept_first(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_SESSIONS", "3")
+        path = _many_rsids_docx(tmp_path, name="coverage.docx")
+        inventory = build_inventory(
+            path, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        kept = inventory.sessions.sessions
+        with_coverage = [s for s in kept if s.paragraph_count or s.char_count]
+        assert with_coverage, [s.rsid for s in kept]
+        # Indices are never renumbered, so the paragraph strip still
+        # points at the session it always pointed at.
+        strip = {index for index, _length in inventory.sessions.paragraph_sessions_rle}
+        assert {s.index for s in with_coverage} >= (strip - {-1})
+
+    def test_the_byte_budget_drops_sessions_before_observations(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setenv("MARCUT_INVENTORY_MAX_BYTES", "1")
+        path = _many_rsids_docx(tmp_path, name="overbudget.docx")
+        inventory = build_inventory(
+            path, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        codes = {warning["code"] for warning in inventory.warnings}
+        assert "INVENTORY_BUDGET_DROPPED_SESSIONS" in codes
+        assert all(
+            session.paragraph_count or session.char_count
+            for session in inventory.sessions.sessions
+        )

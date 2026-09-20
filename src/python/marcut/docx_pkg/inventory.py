@@ -111,6 +111,7 @@ class Budgets:
         self.max_parts = _env_int("MARCUT_INVENTORY_MAX_PARTS", 2000)
         self.max_excerpt_chars = _env_int("MARCUT_INVENTORY_MAX_EXCERPT_CHARS", 2000)
         self.max_leaks = _env_int("MARCUT_INVENTORY_MAX_LEAKS", 500)
+        self.max_sessions = _env_int("MARCUT_INVENTORY_MAX_SESSIONS", 500)
         self.max_bytes = _env_int("MARCUT_INVENTORY_MAX_BYTES", 4 * 1024 * 1024)
         # Shared with the legacy report budgets so one knob moves both.
         self.max_string_chars = _env_int("MARCUT_METADATA_REPORT_MAX_STRING_CHARS", 20_000)
@@ -122,6 +123,7 @@ class Budgets:
             "max_samples": self.max_samples,
             "max_residuals": self.max_residuals,
             "max_correlation_ids": self.max_correlation_ids,
+            "max_sessions": self.max_sessions,
             "max_timeline": self.max_timeline,
             "max_parts": self.max_parts,
             "max_excerpt_chars": self.max_excerpt_chars,
@@ -971,6 +973,9 @@ def build_inventory(
         # rsids left to map. ``sessions.build_session_map`` memoizes per
         # package, so the probe's own ``inspect`` above shared this walk.
         session_map = build_session_map(pre_pkg, ctx)
+        # F6: the correlation collector and the forensic heuristics see
+        # every session; only the list the report ships is capped.
+        sessions_reported = _cap_sessions(session_map, budgets, warn)
 
         post_pkg = None
         after_findings: Dict[str, List[ProbeFinding]] = {}
@@ -1094,7 +1099,7 @@ def build_inventory(
         timeline=collector.timeline,
         locations=collector.locations,
         software_fingerprint=fingerprint,
-        sessions=session_map,
+        sessions=sessions_reported,
         content_leakage=collector.content_leakage,
         correlation_ids=collector.correlation_ids,
         package=PackageInventory(pre=package_pre, post=package_post),
@@ -1112,6 +1117,39 @@ def build_inventory(
     )
     _apply_byte_budget(inventory, budgets)
     return inventory
+
+
+def _session_has_coverage(session) -> bool:
+    """Did this session actually write anything the map can point at?"""
+    return bool(session.paragraph_count or session.char_count)
+
+
+def _cap_sessions(session_map, budgets: Budgets, warn):
+    """The session list the inventory ships, bounded by its own budget (F6).
+
+    ``sessions[]`` was the one P7 list with no cap of its own, and on a
+    heavily edited document it is most of the JSON -- one entry per rsid,
+    thousands of them, the great majority owning no text at all. Sessions
+    with coverage are kept first (they are what the paragraph strip points
+    at), then the rest in index order; indices are never renumbered, so
+    ``paragraph_sessions_rle`` stays valid either way.
+    """
+    if session_map is None:
+        return session_map
+    limit = budgets.max_sessions
+    sessions = session_map.sessions
+    if not limit or len(sessions) <= limit:
+        return session_map
+    ordered = sorted(
+        sessions, key=lambda session: (not _session_has_coverage(session), session.index)
+    )
+    kept = sorted(ordered[:limit], key=lambda session: session.index)
+    warn(
+        "INVENTORY_SESSIONS_TRUNCATED",
+        "The session list was truncated to keep the inventory within budget.",
+        f"{len(sessions)} sessions > {limit}",
+    )
+    return session_map.model_copy(update={"sessions": kept, "truncated": True})
 
 
 def _collect_session_correlations(session_map, collector: "_Collector") -> None:
@@ -1584,7 +1622,26 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
         if _inventory_bytes(inventory) <= budgets.max_bytes:
             return
 
-    # 4. Observations below medium severity, entirely.
+    # 4. Sessions that wrote nothing (F6). They are the bulk of the map on
+    # a heavily edited document and the paragraph strip never points at
+    # them, so they go before any observation does.
+    if inventory.sessions is not None and inventory.sessions.sessions:
+        kept_sessions = [
+            session for session in inventory.sessions.sessions
+            if _session_has_coverage(session)
+        ]
+        if len(kept_sessions) != len(inventory.sessions.sessions):
+            inventory.sessions.sessions = kept_sessions
+            inventory.sessions.truncated = True
+            warn(
+                "INVENTORY_BUDGET_DROPPED_SESSIONS",
+                "Sessions with no paragraph or character coverage were dropped to "
+                "keep the inventory within its byte budget.",
+            )
+        if _inventory_bytes(inventory) <= budgets.max_bytes:
+            return
+
+    # 5. Observations below medium severity, entirely.
     kept = [
         obs for obs in inventory.observations
         if SEVERITY_ORDER.get(obs.severity.value, 99) <= below_medium
@@ -1599,7 +1656,7 @@ def _apply_byte_budget(inventory: MetadataInventory, budgets: Budgets) -> None:
     if _inventory_bytes(inventory) <= budgets.max_bytes:
         return
 
-    # 5. Every remaining sample, medium severity and above included.
+    # 6. Every remaining sample, medium severity and above included.
     dropped_remaining_samples = False
     for observation in inventory.observations:
         if observation.samples:
