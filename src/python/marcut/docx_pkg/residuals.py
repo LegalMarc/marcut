@@ -275,6 +275,12 @@ LABEL_SETTING = "clean_sensitivity_labels"
 _LABEL_PROBE_IDS = frozenset({
     "container.sensitivity_labels", "docprops.custom.label_retention",
 })
+#: Probes that report a value *because* a label carries it. A value from
+#: one of these is label-governed no matter which probe reports it first.
+_LABEL_VALUE_SOURCES = frozenset(_LABEL_PROBE_IDS | {"docprops.custom.typed"})
+#: Correlation kinds a label property produces (``docprops.custom.typed``
+#: derives both from ``MSIP_Label_<guid>_SiteId``).
+_LABEL_CORRELATION_KINDS = frozenset({"sensitivity_label_id", "tenant_id"})
 
 
 def _setting_for_probe(probe_id: str) -> Optional[str]:
@@ -319,10 +325,68 @@ def _unc_segments(value: str) -> List[str]:
     return parts[:2]
 
 
+def _from_label_source(sources: Sequence[str]) -> bool:
+    return any(source in _LABEL_VALUE_SOURCES for source in sources or ())
+
+
+def _label_governed_texts(inventory_pre: Any) -> Set[str]:
+    """Every value a sensitivity label is the reason for, lowercased.
+
+    F1: the label exception cannot be applied per-loop. ``docprops.custom.typed``
+    reports the label's SiteId as a tenant identity and as two correlation
+    ids, and those loops run before the observation loop that knows the
+    value came from an ``MSIP_Label_*`` property -- so the first insertion
+    would claim the guid under ``clean_custom_properties`` (on) and a
+    retained label would read as a scrub failure. Collecting the
+    label-governed values up front makes the attribution independent of
+    loop order.
+
+    A guid a label carries *and* some other surface also carries is
+    attributed to the label: the label is a documented reason for it to
+    still be in the output, so reporting it as a residual would be wrong
+    either way.
+    """
+    texts: Set[str] = set()
+
+    def absorb(value: Any) -> None:
+        if not isinstance(value, str):
+            return
+        value = value.strip()
+        if not value:
+            return
+        texts.add(value.lower())
+        for match in _GUID_RE.finditer(value):
+            texts.add(match.group(0).lower())
+
+    for observation in getattr(inventory_pre, "observations", ()) or ():
+        locator_value = observation.locator.value if observation.locator else ""
+        if "msip_label_" not in (locator_value or "").lower():
+            continue
+        absorb(locator_value)
+        before = observation.before
+        if isinstance(before, str):
+            absorb(before.partition("=")[2] if "=" in before else before)
+
+    for entry in getattr(inventory_pre, "correlation_ids", ()) or ():
+        kind = getattr(entry.kind, "value", entry.kind)
+        if kind == "sensitivity_label_id" or (
+            kind in _LABEL_CORRELATION_KINDS and _from_label_source(entry.sources)
+        ):
+            absorb(entry.value)
+
+    for identity in getattr(inventory_pre, "identities", ()) or ():
+        kind = getattr(identity.kind, "value", identity.kind)
+        if kind == "tenant" and _from_label_source(identity.sources):
+            absorb(identity.value)
+
+    return texts
+
+
 class _TokenBuilder:
-    def __init__(self, settings: Any):
+    def __init__(self, settings: Any, label_texts: Optional[Set[str]] = None):
         self._settings = settings
         self._tokens: Dict[Tuple[str, str], Token] = {}
+        self._label_texts: Set[str] = label_texts or set()
 
     def add(
         self,
@@ -338,7 +402,12 @@ class _TokenBuilder:
             return
         if token_class in ("person", "org", "username") and not _usable(text, minimum):
             return
-        key = (token_class, text.lower())
+        lowered = text.lower()
+        # F1: label-governed values are label-governed whichever loop
+        # reaches them first.
+        if lowered in self._label_texts:
+            setting = LABEL_SETTING
+        key = (token_class, lowered)
         if key in self._tokens:
             return
         enabled = True
@@ -385,7 +454,7 @@ def build_token_set(inventory_pre: Any, settings: Any) -> TokenSet:
     :class:`~marcut.inventory_schema.MetadataInventory`, or the partially
     built one ``build_inventory`` has in hand when it runs the scan.
     """
-    builder = _TokenBuilder(settings)
+    builder = _TokenBuilder(settings, _label_governed_texts(inventory_pre))
 
     for identity in getattr(inventory_pre, "identities", ()) or ():
         setting = _setting_for_sources(identity.sources)

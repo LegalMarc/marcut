@@ -13,6 +13,8 @@ import zipfile
 import pytest
 from docx import Document
 
+from marcut.docx_pkg.document import DocxMap
+from marcut.docx_pkg.inventory import build_inventory
 from marcut.docx_pkg.opc.package import OpcPackage
 from marcut.docx_pkg.residuals import (
     MIN_TOKEN_CHARS,
@@ -198,6 +200,68 @@ class TestTokenRules:
         assert guid_tokens
         assert all(t.setting == "clean_sensitivity_labels" for t in guid_tokens)
         assert all(t.expected_preserved for t in guid_tokens)
+
+    def test_a_label_guid_stays_label_governed_whichever_loop_sees_it_first(self):
+        """F1: the identity and correlation loops run before the observation
+        loop, so the exception has to be decided before any of them."""
+        guid = "11111111-2222-3333-4444-555555555555"
+        observation = Observation(
+            id="obs_000001",
+            probe_id="docprops.custom.typed",
+            surface="custom property",
+            category=Category.IDENTITY,
+            severity=Severity.HIGH,
+            part="docProps/custom.xml",
+            locator=Locator(
+                kind=LocatorKind.XPATH,
+                value=f"op:property[@name='MSIP_Label_{guid}_SiteId']",
+            ),
+            before=f"MSIP_Label_{guid}_SiteId={guid}",
+            setting="clean_custom_properties",
+            setting_enabled=True,
+            action=Action.PRESERVED,
+        )
+        tokens = build_token_set(
+            _sources(
+                identities=[
+                    _identity(
+                        IdentityKind.TENANT, guid,
+                        sources=("docprops.custom.typed",), ident="idn_0001",
+                    )
+                ],
+                correlation_ids=[
+                    CorrelationId(
+                        id="cid_0001", kind="sensitivity_label_id", value=guid,
+                        sources=["docprops.custom.typed"],
+                    ),
+                    CorrelationId(
+                        id="cid_0002", kind="tenant_id", value=guid,
+                        sources=["docprops.custom.typed"],
+                    ),
+                ],
+                observations=[observation],
+            ),
+            MetadataCleaningSettings.from_preset("maximum"),
+        )
+        guid_tokens = [t for t in tokens.tokens if t.token_class == "guid"]
+        assert guid_tokens
+        assert all(t.setting == "clean_sensitivity_labels" for t in guid_tokens)
+        assert all(t.expected_preserved for t in guid_tokens)
+
+    def test_label_guids_are_not_label_governed_once_the_label_is_gone(self):
+        """With no label surface reporting it, the guid is ordinary again."""
+        guid = "11111111-2222-3333-4444-555555555555"
+        tokens = build_token_set(
+            _sources(correlation_ids=[CorrelationId(
+                id="cid_0001", kind="doc_id", value=guid,
+                sources=["docprops.custom.typed"],
+            )]),
+            MetadataCleaningSettings.from_preset("maximum"),
+        )
+        guid_tokens = [t for t in tokens.tokens if t.token_class == "guid"]
+        assert guid_tokens
+        assert all(t.setting != "clean_sensitivity_labels" for t in guid_tokens)
+
 
 
 def _token_set(*tokens: Token, check_rsids: bool = False):
@@ -431,3 +495,50 @@ class TestCaps:
         assert "RESIDUAL_IDENTITY_TOKENS_FOUND" not in warnings
         assert residual_forensic_finding(residuals) is None
         assert stats["expected_preserved"] == len(residuals)
+
+
+class TestSensitivityLabelAttribution:
+    """F1 end to end: a Fee-Letter-shaped document whose only identity-ish
+    values are the ones an MSIP label carries."""
+
+    def _labelled(self, tmp_path) -> str:
+        path = tmp_path / "fee_letter.docx"
+        document = Document()
+        document.add_paragraph("Fee arrangement for the matter.")
+        document.core_properties.author = ""
+        document.core_properties.last_modified_by = ""
+        document.save(str(path))
+        fx._inject_typed_custom_properties(str(path))
+        return str(path)
+
+    def _scrub(self, source: str, output: str, settings):
+        dm = DocxMap.load(source)
+        dm.harden_document(settings=settings)
+        dm.scrub_metadata(settings)
+        dm.save(output)
+        return build_inventory(
+            source, output, settings, mode="scrub",
+            actions=getattr(dm, "scrub_actions", None),
+        )
+
+    def _real(self, inventory):
+        return [r for r in inventory.residuals if not r.expected_preserved]
+
+    def test_a_retained_label_is_not_a_residual(self, tmp_path):
+        source = self._labelled(tmp_path)
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        assert settings.clean_sensitivity_labels is False
+        assert settings.clean_custom_properties is True
+        inventory = self._scrub(source, str(tmp_path / "out_kept.docx"), settings)
+        assert self._real(inventory) == [
+        ], [f"{r.token_class}:{r.token} in {r.part}" for r in self._real(inventory)]
+        codes = {finding.code for finding in inventory.forensic_findings}
+        assert "RESIDUAL_AFTER_SCRUB" not in codes
+
+    def test_a_removed_label_is_not_a_residual_either(self, tmp_path):
+        source = self._labelled(tmp_path)
+        settings = MetadataCleaningSettings.from_preset("maximum")
+        settings.clean_sensitivity_labels = True
+        inventory = self._scrub(source, str(tmp_path / "out_gone.docx"), settings)
+        assert self._real(inventory) == [
+        ], [f"{r.token_class}:{r.token} in {r.part}" for r in self._real(inventory)]
