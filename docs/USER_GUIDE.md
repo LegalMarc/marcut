@@ -312,11 +312,11 @@ SHA-256, nesting depth and the ZIP entry's own metadata -- and a preview.
 what the document claims it is.** Text and XML parts show their text (with *Load
 full text* when the report exported the part). Still images -- PNG, JPEG, GIF,
 TIFF, BMP -- are shown with the properties ImageIO reads out of them, the camera
-and capture date and coordinates included. Everything else is shown as a short
-hex dump and **deliberately never rendered** -- including SVG, EMF and WMF, which
-are instruction formats the document controls, and which a forensic viewer must
-not execute. An SVG is XML, so its hex dump reads as text; an EMF or WMF is
-binary and reads as bytes. Neither is drawn. A file named `.png` that is really an EMF is treated as an EMF; a file
+and capture date and coordinates included. Everything else is **deliberately never
+rendered** -- SVG, EMF and WMF are instruction formats the document controls, and a
+forensic viewer must not execute them. An SVG is XML, so it is shown as its XML text,
+never handed to an image decoder; an EMF or WMF is binary and is shown as a short hex
+dump. Neither is drawn. A file named `.png` that is really an EMF is treated as an EMF; a file
 named `.bin` that is really a PNG is shown as a PNG. Marcut can reveal an exported
 part in Finder, but never opens one.
 
