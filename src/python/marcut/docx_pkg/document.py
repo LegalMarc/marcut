@@ -285,6 +285,10 @@ class DocxMap:
             path,
             settings,
             actions=actions,
+            # The stream phase's warnings land on the document's own warning
+            # list, the same one the hardener writes to, so they reach the
+            # report instead of dying in a ``ScrubContext``.
+            warnings=getattr(self, "warnings", None),
             # Marcut's own redaction revisions must survive
             # ``anonymize_revision_authors`` with their author intact: they
             # are what distinguishes a redaction from the document author's

@@ -20,7 +20,7 @@ closing over method-local state.
 
 import os
 import zipfile
-from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
 
 from docx.oxml.ns import qn
 from lxml import etree
@@ -853,6 +853,7 @@ def rewrite_docx_zip(
     actions: Optional[List["ScrubAction"]] = None,
     registry=None,
     preserve_authors: Iterable[str] = (),
+    warnings: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
     """Rewrite the DOCX ZIP package at ``path`` in place per ``settings``.
 
@@ -868,6 +869,12 @@ def rewrite_docx_zip(
     per part changed or removed, for the inventory's before/after pairing.
     ``registry`` defaults to the shared ``REGISTRY``.
 
+    ``warnings`` collects the stream phase's own warnings (a media part too
+    large to scrub, an altChunk removed with its content, a table-of-contents
+    bookmark kept because something still references it). Without it a probe's
+    warning is recorded into a ``ScrubContext`` nobody reads, which is how
+    every stream-phase warning up to P5 was silently dropped.
+
     ``preserve_authors`` names revision authors that
     ``anonymize_revision_authors`` must leave alone -- in practice Marcut's
     own redaction author, whose ``w:ins``/``w:del`` marks *are* the audit
@@ -879,7 +886,11 @@ def rewrite_docx_zip(
     from .probes.base import PartEditor, ScrubContext
 
     registry = registry if registry is not None else _default_registry()
-    ctx = ScrubContext(settings=settings, actions=actions if actions is not None else [])
+    ctx = ScrubContext(
+        settings=settings,
+        actions=actions if actions is not None else [],
+        warnings=warnings if warnings is not None else [],
+    )
     ctx.state["revisions.preserve_authors"] = frozenset(preserve_authors)
     stream_probes = registry.stream_probes()
 
@@ -903,6 +914,10 @@ def rewrite_docx_zip(
                 plan.style_id_map.update(produced.style_id_map)
                 plan.style_name_map.update(produced.style_name_map)
                 plan.quarantined_media.update(produced.quarantined_media)
+                plan.referenced_bookmarks.update(produced.referenced_bookmarks)
+                plan.bookmark_scan_complete = (
+                    plan.bookmark_scan_complete and produced.bookmark_scan_complete
+                )
                 for part_name, rel_ids in produced.quarantine_refs.items():
                     plan.quarantine_refs.setdefault(part_name, set()).update(rel_ids)
                 for part_name, rel_ids in produced.removed_object_refs.items():

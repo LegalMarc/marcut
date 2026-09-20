@@ -10,14 +10,17 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..xml_utils import _safe_fromstring
 from ._util import NS, local_name, story_roots, xml_parts
 from .base import (
+    Action,
     Category,
     FunctionProbe,
     InspectContext,
     LocatorKind,
     ProbeFinding,
     ProbeSpec,
+    RemovalPlan,
     Scope,
     Severity,
 )
@@ -333,4 +336,312 @@ def build_probes() -> List[FunctionProbe]:
         ),
         _namespace_inspect(microsoft=True),
     ))
+    probes.extend(_p5_probes())
     return probes
+
+
+def _p5_probes() -> List[Any]:
+    """The P5 story probes: bookmarks (and the rest, added below)."""
+    return [
+        AutomaticBookmarksProbe(),
+        UserBookmarksProbe(),
+    ]
+
+
+# =========================================================================
+# P5: story-part surfaces with a real ZIP-stream scrub
+# =========================================================================
+#
+# Everything below owns one surface in both directions: ``inspect`` reads it
+# out of the package, ``apply`` rewrites it on the raw ZIP entry, wherever a
+# story lives -- the body, headers, footers, footnotes, endnotes, comments
+# and the glossary document.
+
+
+def is_story_entry(name: str) -> bool:
+    """Is this ZIP entry name a story part the P5 probes rewrite?
+
+    Name-based rather than content-type based because the stream phase has
+    only the entry name: it never reads ``[Content_Types].xml`` for a
+    decision it can make from ``word/header3.xml``.
+    """
+    lowered = name.lower()
+    if not lowered.endswith(".xml") or not lowered.startswith("word/"):
+        return False
+    tail = lowered[len("word/glossary/"):] if lowered.startswith("word/glossary/") \
+        else lowered[len("word/"):]
+    if "/" in tail:
+        return False
+    return (
+        tail in ("document.xml", "footnotes.xml", "endnotes.xml", "comments.xml")
+        or tail.startswith(("header", "footer"))
+    )
+
+
+def _serialize(root) -> bytes:
+    from lxml import etree
+
+    return etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+
+
+def _remove(element) -> bool:
+    parent = element.getparent()
+    if parent is None:
+        return False
+    parent.remove(element)
+    return True
+
+
+# -- bookmarks ------------------------------------------------------------
+
+_BOOKMARK_START = f"{{{_W}}}bookmarkStart"
+_BOOKMARK_END = f"{{{_W}}}bookmarkEnd"
+_W_NAME = f"{{{_W}}}name"
+_W_ID = f"{{{_W}}}id"
+_W_ANCHOR = f"{{{_W}}}anchor"
+_W_INSTR = f"{{{_W}}}instr"
+_INSTR_TEXT = f"{{{_W}}}instrText"
+
+#: Largest story part the plan-phase bookmark-reference scan will read. Over
+#: it the scan gives up and the pass turns conservative rather than growing
+#: peak memory on a document whose one huge part it cannot afford to parse
+#: (``tests/test_large_docx_performance.py``).
+MAX_BOOKMARK_SCAN_BYTES = 4 * 1024 * 1024
+
+#: Field instructions that point *at* a bookmark.
+_BOOKMARK_REFERENCING_KEYWORDS = ("REF", "PAGEREF", "NOTEREF", "HYPERLINK")
+
+
+def is_auto_bookmark(name: str) -> bool:
+    """Word's own bookmarks, as opposed to one a person named."""
+    return name == "_GoBack" or name.startswith("_Hlk") or name.startswith("_Toc")
+
+
+def _referenced_bookmark_names(root) -> set:
+    """Every bookmark name something in this part still points at.
+
+    Three shapes: a ``w:hyperlink @w:anchor``, a ``w:fldSimple @w:instr``,
+    and a complex field's ``w:instrText`` runs -- which Word routinely
+    splits mid-word across several runs, so the instruction is concatenated
+    per paragraph before it is read.
+    """
+    names: set = set()
+    for element in root.iter(f"{{{_W}}}hyperlink"):
+        anchor = element.get(_W_ANCHOR)
+        if anchor:
+            names.add(anchor)
+    for element in root.iter(f"{{{_W}}}fldSimple"):
+        names.update(_bookmarks_in_instruction(element.get(_W_INSTR) or ""))
+    for paragraph in root.iter(f"{{{_W}}}p"):
+        instruction = "".join(
+            (el.text or "") for el in paragraph.iter(_INSTR_TEXT)
+        )
+        if instruction:
+            names.update(_bookmarks_in_instruction(instruction))
+    return names
+
+
+def _bookmarks_in_instruction(instruction: str) -> set:
+    """Bookmark names a field instruction references.
+
+    ``REF _Toc1 \\h``, ``PAGEREF _Toc1``, ``HYPERLINK \\l "_Toc1"``. Switch
+    arguments are skipped; everything else after the keyword is a candidate
+    name, which keeps this tolerant of instruction shapes it has not seen.
+    """
+    tokens = instruction.replace('"', " ").split()
+    found: set = set()
+    index = 0
+    while index < len(tokens):
+        keyword = tokens[index].upper()
+        if keyword not in _BOOKMARK_REFERENCING_KEYWORDS:
+            index += 1
+            continue
+        index += 1
+        while index < len(tokens):
+            token = tokens[index]
+            if token.upper() in _BOOKMARK_REFERENCING_KEYWORDS:
+                break
+            if token.startswith("\\"):
+                index += 1
+                continue
+            found.add(token)
+            index += 1
+            # Only the first non-switch argument is the target; the rest of
+            # a HYPERLINK instruction is a URL or display text.
+            break
+    return found
+
+
+def _bookmark_scan(zin, items) -> Tuple[set, bool]:
+    referenced: set = set()
+    complete = True
+    for item in items:
+        if not is_story_entry(item.filename):
+            continue
+        if item.file_size > MAX_BOOKMARK_SCAN_BYTES:
+            complete = False
+            continue
+        try:
+            root = _safe_fromstring(zin.read(item.filename))
+        except Exception:
+            complete = False
+            continue
+        referenced.update(_referenced_bookmark_names(root))
+    return referenced, complete
+
+
+def _bookmarks(root) -> List[Tuple[Any, str, str]]:
+    return [
+        (element, element.get(_W_NAME) or "", element.get(_W_ID) or "")
+        for element in root.iter(_BOOKMARK_START)
+    ]
+
+
+def _bookmarks_inspect(pkg, ctx: InspectContext, *, auto: bool) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    referenced: set = set()
+    for _part, root in story_roots(pkg):
+        referenced.update(_referenced_bookmark_names(root))
+    for part, root in story_roots(pkg):
+        names = [
+            name for _el, name, _id in _bookmarks(root)
+            if name and is_auto_bookmark(name) == auto
+        ]
+        if not names:
+            continue
+        evidence = []
+        if auto:
+            kept = sorted({n for n in names if n.startswith("_Toc") and n in referenced})
+            if kept:
+                evidence.append(f"referenced and therefore kept: {', '.join(kept[:8])}")
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="w:bookmarkStart/@w:name" + ("" if auto else " (user-named)"),
+            before=ctx.sample(sorted(set(names))),
+            count=len(names),
+            samples=ctx.sample(sorted(set(names))),
+            evidence=evidence,
+        ))
+    return findings
+
+
+class AutomaticBookmarksProbe:
+    """``_GoBack``, ``_Hlk*`` and unreferenced ``_Toc*`` bookmarks.
+
+    ``_GoBack`` records where the cursor sat at the last save and ``_Hlk*``
+    is left behind wherever Word autoformatted a hyperlink -- both are pure
+    editing residue. ``_Toc*`` is load-bearing when a table of contents
+    still points at it, so a referenced one is kept (and said so), and the
+    reference scan covers *every* story part because a ``_Toc`` bookmark in
+    the body is routinely referenced from a header.
+    """
+
+    id = "story.bookmarks_auto"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Word's automatic bookmarks (_GoBack, _Hlk*, unreferenced _Toc*)",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.LOW,
+        settings=("clean_bookmarks_auto",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Automatic Bookmarks",
+        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "Word leaves its own bookmarks behind: _GoBack marks where the cursor was "
+            "at the last save, and _Hlk bookmarks accumulate wherever a hyperlink was "
+            "autoformatted."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _bookmarks_inspect(pkg, ctx, auto=True)
+
+    def plan(self, zin, items, settings) -> RemovalPlan:
+        plan = RemovalPlan()
+        if not settings.clean_bookmarks_auto:
+            return plan
+        referenced, complete = _bookmark_scan(zin, items)
+        plan.referenced_bookmarks.update(referenced)
+        plan.bookmark_scan_complete = complete
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        if not settings.clean_bookmarks_auto or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        referenced = getattr(plan, "referenced_bookmarks", set())
+        complete = getattr(plan, "bookmark_scan_complete", True)
+        removed_ids: set = set()
+        removed_names: List[str] = []
+        kept: List[str] = []
+        for element, name, bookmark_id in _bookmarks(root):
+            if not name or not is_auto_bookmark(name):
+                continue
+            if name.startswith("_Toc") and (name in referenced or not complete):
+                kept.append(name)
+                continue
+            if _remove(element):
+                removed_names.append(name)
+                if bookmark_id:
+                    removed_ids.add(bookmark_id)
+        for element in list(root.iter(_BOOKMARK_END)):
+            if (element.get(_W_ID) or "") in removed_ids:
+                _remove(element)
+        if kept:
+            ctx.warnings.append({
+                "code": "BOOKMARK_REFERENCED_TOC_RETAINED",
+                "message": (
+                    "A table-of-contents bookmark is still referenced, so it was kept."
+                ),
+                "details": f"{editor.name}: {', '.join(sorted(set(kept))[:8])}"
+                + ("" if complete else " (reference scan incomplete)"),
+            })
+        if not removed_names:
+            return False
+        editor.data = _serialize(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{len(removed_names)} automatic bookmark(s)",
+            locator_value="w:bookmarkStart/@w:name",
+        )
+        return True
+
+
+class UserBookmarksProbe:
+    """Bookmarks a person named. Reported, never removed.
+
+    A user bookmark's name is chosen by an author and routinely leaks the
+    working title, matter number or client name a section was drafted
+    under, so it belongs in the inventory -- but removing it would break
+    every cross-reference pointing at it, so this probe has no setting and
+    no scrub.
+    """
+
+    id = "story.bookmarks_user"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="User-named bookmarks",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.INFO,
+        settings=(),
+        scope=Scope.REPORT_ONLY,
+        glossary_key="Automatic Bookmarks",
+        parts=("word/document.xml",),
+        scanned_by_redaction=False,
+        explanation=(
+            "A bookmark name an author chose can name the matter, client or working "
+            "title a section was drafted under. Removing one would break the "
+            "cross-references that point at it, so these are reported, not removed."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _bookmarks_inspect(pkg, ctx, auto=False)

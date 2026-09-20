@@ -152,6 +152,8 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     # caveat as the three above: ``positive_flag_for`` derives
     # ``--scrub-nested-packages``.
     ("--no-scrub-nested-packages", "scrub_nested_packages"),
+    # Story parts (metadata inventory v2, phase P5).
+    ("--no-clean-bookmarks-auto", "clean_bookmarks_auto"),
 ]
 
 
@@ -402,6 +404,15 @@ class MetadataCleaningSettings:
     #: ``clean_ole_objects`` -- which removes the object outright -- is the
     #: only thing that has ever addressed them.
     scrub_nested_packages: bool = True
+
+    # Story parts (metadata inventory v2, phase P5)
+    #: Remove Word's own automatic bookmarks -- ``_GoBack`` (where the
+    #: cursor was when the document was last saved), ``_Hlk*`` (left behind
+    #: by an autoformatted hyperlink) and any ``_Toc*`` no field or
+    #: hyperlink in the package still points at. A user-named bookmark is
+    #: never touched, and a referenced ``_Toc*`` is kept so the table of
+    #: contents keeps working.
+    clean_bookmarks_auto: bool = True
 
     @classmethod
     def from_preset(cls, preset: str) -> "MetadataCleaningSettings":

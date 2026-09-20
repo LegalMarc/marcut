@@ -197,6 +197,16 @@ class RemovalPlan:
     #: embedding whose reference survives is a dangling ``r:id``, which
     #: ``validate_package`` fails the run on (``R_REF_DANGLING``).
     removed_object_refs: Dict[str, set] = field(default_factory=dict)
+    #: Bookmark names some field, hyperlink or ``REF``/``PAGEREF``
+    #: instruction in *any* story part still points at (P5). Resolved once
+    #: in the plan phase because the stream phase sees one entry at a time
+    #: and a ``_Toc`` bookmark in ``document.xml`` is routinely referenced
+    #: from a header.
+    referenced_bookmarks: set = field(default_factory=set)
+    #: False when a story part was too large to scan for those references,
+    #: which makes the bookmark pass conservative (``_Toc*`` is kept) rather
+    #: than deleting a bookmark something may still reference.
+    bookmark_scan_complete: bool = True
     style_id_map: Dict[str, str] = field(default_factory=dict)
     style_name_map: Dict[str, str] = field(default_factory=dict)
     notes: List[str] = field(default_factory=list)

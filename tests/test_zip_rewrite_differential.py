@@ -63,6 +63,8 @@ from tests.legacy import zip_postprocess_pre_p1 as OLD
 #: runs in ``DocxMap._finalize_container``, outside this gate by design.
 POST_P1_SETTINGS = frozenset({
     "normalize_container", "anonymize_revision_authors", "replace_unparseable_media",
+    # P5 story-part settings (``tests/test_story_probes.py`` owns them).
+    "clean_bookmarks_auto",
 })
 
 FIELDS: Tuple[str, ...] = tuple(
