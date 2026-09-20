@@ -75,6 +75,16 @@ final class DocumentRedactionViewModel: ObservableObject {
     @Published var isPythonInitializing: Bool = (AppDelegate.pythonRunner == nil)
     @Published var pythonInitializationError: String?
 
+    /// Seam for showing one inventory record in its explorer window.
+    ///
+    /// The real implementation opens (or re-fronts) the window through
+    /// `LifecycleUtils`, which needs an `NSApplication` and therefore does nothing
+    /// under `swift test`. Injecting it keeps the *decision* to show a window --
+    /// which is behavior (F2: a successful verification must land the reader on its
+    /// own Verification record, not leave them staring at the same report) --
+    /// testable without an application object.
+    var presentInventoryWindow: ((DocumentItem, MetadataInventoryStore.Kind) -> Bool)?
+
     /// True when another Python call is in flight or the runtime is not usable, so
     /// starting one more would only queue behind it.
     ///

@@ -6819,6 +6819,66 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNotNil(viewModel.packageActionMessage)
     }
 
+    /// F2: a re-inspection succeeded silently -- its Verification record was
+    /// reachable only by going back to the document row and pressing Explore again,
+    /// so the reader stayed on the report they had already read. The launcher
+    /// closure opens the explorer for `(item, .postScrubInspect)` on success, and
+    /// on failure opens nothing.
+    func testReinspectOpensTheVerificationRecordOnSuccess() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+        // The scrub record the explorer was opened over, carrying the output to verify.
+        _ = viewModel.metadataInventoryStore.register(
+            documentID: item.id,
+            kind: .scrub,
+            inventory: nil,
+            header: InventoryHeader(
+                mode: .scrub, reportType: "scrub", inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: tempDir.appendingPathComponent("scrub_report.json"),
+            htmlURL: nil,
+            scrubbedOutputURL: scrubbed
+        )
+
+        var opened: [MetadataInventoryStore.Kind] = []
+        viewModel.presentInventoryWindow = { presentedItem, kind in
+            XCTAssertEqual(presentedItem.id, item.id)
+            opened.append(kind)
+            return true
+        }
+
+        let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
+        let reinspect = try XCTUnwrap(actions.reinspectScrubbedOutput)
+
+        let firstRun = await reinspect()
+        XCTAssertTrue(firstRun)
+        XCTAssertEqual(
+            opened, [.postScrubInspect],
+            "a successful verification lands the reader on its own record"
+        )
+
+        // A failed verification has nothing to show, so it opens nothing.
+        opened.removeAll()
+        runner.reportScript = .init(success: false, error: "inspect failed", report: nil)
+        let secondRun = await reinspect()
+        XCTAssertFalse(secondRun)
+        XCTAssertTrue(opened.isEmpty)
+    }
+
     /// The re-inspect path runs the inspect bridge call over an arbitrary file and
     /// registers the result as a `.postScrubInspect` ("Verification") record,
     /// leaving the document's own inspect/scrub records and report URLs alone.

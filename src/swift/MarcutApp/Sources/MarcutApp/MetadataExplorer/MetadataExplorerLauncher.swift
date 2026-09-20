@@ -46,6 +46,16 @@ extension DocumentRedactionViewModel {
         )
     }
 
+    /// Shows one inventory record in its explorer window, through the injectable
+    /// `presentInventoryWindow` seam when a test installed one.
+    @discardableResult
+    func presentInventory(_ item: DocumentItem, kind: MetadataInventoryStore.Kind) -> Bool {
+        if let presentInventoryWindow {
+            return presentInventoryWindow(item, kind)
+        }
+        return openMetadataExplorer(item, kind: kind)
+    }
+
     /// The explorer's outward edges. Everything here already existed for the HTML
     /// report; the explorer reuses it rather than growing a second path to disk.
     func makeExplorerActions(
@@ -108,12 +118,24 @@ extension DocumentRedactionViewModel {
                       let runner = self.runnerProvider()
 
                 else { return false }
-                return await self.processRunner.generateMetadataReport(
+                let ok = await self.processRunner.generateMetadataReport(
                     forFileAt: url,
                     item: item,
                     kind: .postScrubInspect,
                     runner: runner
                 )
+                // F2: a re-inspection used to succeed silently. Its Verification
+                // record was reachable only by going back to the document row and
+                // pressing Explore again, so the reader stayed on the report they
+                // had already read and the whole point of the action -- seeing
+                // whether the scrub actually removed what it claimed -- was one
+                // undiscoverable step away. On success the explorer opens (or
+                // re-fronts, `openMetadataExplorerWindow` dedupes on the record's
+                // represented URL) the window for that record.
+                if ok {
+                    self.presentInventory(item, kind: .postScrubInspect)
+                }
+                return ok
             },
             isAppBusy: { [weak self] in
                 self?.isBusyForPythonWork ?? true
