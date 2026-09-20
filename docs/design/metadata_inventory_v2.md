@@ -12,8 +12,11 @@ groups are derived from the one inventory
 docProps and `word/settings.xml` moving into stream probes byte-identically;
 and `docs/METADATA_HARDENING.md`'s probe table is generated from the registry
 (`scripts/gen_metadata_inventory_doc.py`). See "P8: the legacy capture, the
-delegate map, and the generated doc" below. What remains of the plan is S7
-(the Swift docs) and P9 (SmartArt redaction, a stretch phase). P7 closes the last three empty sections of the
+delegate map, and the generated doc" below. S7 (the Swift docs) is
+done: `docs/design/metadata_explorer_native.md` is the condensed Swift design
+record, and `docs/USER_GUIDE.md`, `docs/TECHNICAL_ARCHITECTURE.md`, `CLAUDE.md`
+and the INDEX carry the explorer and the settings mirror. What remains of the
+plan is P9 (SmartArt redaction, a stretch phase). P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
 `correlation_ids` (a new `ProbeFinding.correlation_values` channel wired
@@ -56,9 +59,9 @@ container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
 its bounded nested-package recursion, and the two inventory fields the
 Swift side found permanently empty (`PackagePart.export_path`,
 `nested_depth`). P1: the OPC package layer
-Status: **Phases P1, S1, P2, S2, S3, S4, S5 and S6 implemented; the S2 review
+Status: **Phases P1, S1, P2, S2, S3, S4, S5, S6 and S7 implemented; the S2 review
 (F1-F9, O1, O2, O4), its re-review (N1-N6), the S3 review (F1-F10, N4 residual),
-the S4 and S5 reviews and the S6 review (F1-F4) are closed** -- every finding fixed with its own test, see the S2 and S3 sections
+the S4 and S5 reviews and the S6 review (F1-F4) are closed, as are the three S6 follow-ups (N1 the suite count, N2 the scrub gate's post-suspension re-check, N3 the snapshot/restore branch test)** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 75
