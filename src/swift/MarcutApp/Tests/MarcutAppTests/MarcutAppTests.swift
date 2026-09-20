@@ -5484,11 +5484,24 @@ final class MarcutAppTests: XCTestCase {
             "severity": "high", "part": "docProps/core.xml", "action": "removed",
             "identity_refs": ["idn_removed"], "timeline_refs": [], "location_refs": ["loc_removed"],
         ]
+        // An identity observed twice: once on a part the scrub removed, once on a part
+        // it preserved. It survives into After, but narrowed to the survivor.
+        let splitRemovedObservation: [String: Any] = [
+            "id": "obs_split_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "critical", "part": "word/settings.xml", "action": "removed",
+            "identity_refs": ["idn_split"], "timeline_refs": [], "location_refs": [],
+        ]
+        let splitKeptObservation: [String: Any] = [
+            "id": "obs_split_kept", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "medium", "part": "docProps/app.xml", "action": "preserved",
+            "identity_refs": ["idn_split"], "timeline_refs": [], "location_refs": [],
+        ]
         let inventory = try makeInventoryJSON(
             mode: "scrub",
             identities: [
                 identityJSON(id: "idn_kept", kind: "person", value: "Kept Author"),
                 identityJSON(id: "idn_removed", kind: "person", value: "Removed Author"),
+                identityJSON(id: "idn_split", kind: "person", value: "Partly Removed Author"),
             ],
             observations: [
                 observationJSON(
@@ -5496,6 +5509,8 @@ final class MarcutAppTests: XCTestCase {
                     identityRefs: ["idn_kept"], locationRefs: ["loc_kept"]
                 ),
                 removedObservation,
+                splitRemovedObservation,
+                splitKeptObservation,
             ],
             locations: [
                 ["id": "loc_kept", "value": "/Users/kept/file.docx", "kind": "posix_path", "sources": ["probe"]],
@@ -5517,21 +5532,34 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.snapshot, .before, "a scrub inventory opens on Before")
 
         XCTAssertEqual(
-            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_removed"],
-            "both identities existed in the input"
+            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_removed", "idn_split"],
+            "every identity existed in the input"
         )
         XCTAssertEqual(Set(viewModel.filteredLocations.map(\.id)), ["loc_kept", "loc_removed"])
         XCTAssertEqual(Set(viewModel.filteredContentLeaks.map(\.id)), ["leak_kept", "leak_removed"])
 
+        let splitBefore = try XCTUnwrap(viewModel.identityGraph.nodes.first { $0.id == "idn_split" })
+        XCTAssertEqual(splitBefore.parts, ["docProps/app.xml", "word/settings.xml"])
+        XCTAssertEqual(Set(splitBefore.observationIDs), ["obs_split_removed", "obs_split_kept"])
+        XCTAssertEqual(splitBefore.severity, .critical, "the removed observation is the most severe in Before")
+
         viewModel.snapshot = .after
 
         XCTAssertEqual(
-            viewModel.identityGraph.nodes.map(\.id), ["idn_kept"],
-            "a removed-only identity must not appear in After"
+            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_split"],
+            "a removed-only identity must not appear in After; a partly-removed one must"
         )
         XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_kept"])
         XCTAssertEqual(viewModel.filteredContentLeaks.map(\.id), ["leak_kept"])
+
+        // The surviving identity is narrowed to what the output still carries: the part
+        // the scrub removed, its observation and its severity are all gone from After.
+        let splitAfter = try XCTUnwrap(viewModel.identityGraph.nodes.first { $0.id == "idn_split" })
+        XCTAssertEqual(splitAfter.parts, ["docProps/app.xml"])
+        XCTAssertEqual(splitAfter.observationIDs, ["obs_split_kept"])
+        XCTAssertEqual(splitAfter.severity, .medium, "severity follows the surviving observation only")
     }
+
 
     /// F1: the timeline analyzer keeps running its anomaly rules over the *whole*
     /// timeline regardless of snapshot (filtering the rules' input would invent or
