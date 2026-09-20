@@ -6388,6 +6388,65 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.sizeSummary(forPart: "word/missing.xml"), "")
     }
 
+    /// F1: `expandedPackageNodeIDs` was write-only -- the section rendered a bare
+    /// `OutlineGroup` that kept its expansion privately, so `reveal(part:)` filled
+    /// this set and the tree never opened. The rows read and write it through
+    /// `packageExpansionBinding(forNodeID:)`, which is the binding source this
+    /// asserts through, and every ancestor of a revealed leaf must be in it.
+    func testRevealExpandsEveryAncestorThroughTheBindingTheTreeReads() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+                packagePartJSON(name: "word/media/image1.png", kind: "media"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin", kind: "embedding"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin!word/document.xml", nestedDepth: 1),
+                packagePartJSON(name: "[Content_Types].xml", kind: "content_types"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        // Nothing is expanded until something asks for it.
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.isEmpty)
+        XCTAssertFalse(viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue)
+
+        viewModel.reveal(part: "word/media/image1.png")
+
+        let ancestors = viewModel.packageTree.ancestorIDs(ofPart: "word/media/image1.png")
+        XCTAssertEqual(ancestors, ["word", "word/media"])
+        for ancestor in ancestors {
+            XCTAssertTrue(
+                viewModel.packageExpansionBinding(forNodeID: ancestor).wrappedValue,
+                "the tree reads \(ancestor) through this binding; a revealed leaf must be visible"
+            )
+            XCTAssertTrue(viewModel.isPackageNodeExpanded(ancestor))
+        }
+        XCTAssertFalse(
+            viewModel.packageExpansionBinding(forNodeID: "word/embeddings").wrappedValue,
+            "a folder that is not on the path stays closed"
+        )
+
+        // A part inside a nested package expands the container part too, not only
+        // the folders above it.
+        viewModel.reveal(part: "word/embeddings/oleObject1.bin!word/document.xml")
+        for ancestor in ["word", "word/embeddings", "word/embeddings/oleObject1.bin"] {
+            XCTAssertTrue(
+                viewModel.packageExpansionBinding(forNodeID: ancestor).wrappedValue,
+                "\(ancestor) must open for a part inside a nested package"
+            )
+        }
+
+        // The binding writes back: collapsing a row in the tree removes it here.
+        viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue = false
+        XCTAssertFalse(viewModel.expandedPackageNodeIDs.contains("word"))
+        viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue = true
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.contains("word"))
+
+        // A fresh body resets expansion along with every other selection.
+        viewModel.apply(inventory)
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.isEmpty)
+    }
+
     // MARK: Part preview decision
 
     /// PNG magic bytes with a name and a declared media format that both lie.

@@ -543,6 +543,33 @@ final class MetadataExplorerViewModel: ObservableObject {
         return value < 0 ? "-" + grouped : grouped
     }
 
+    /// Whether the tree row with this node id is expanded.
+    func isPackageNodeExpanded(_ nodeID: String) -> Bool {
+        expandedPackageNodeIDs.contains(nodeID)
+    }
+
+    /// The two-way binding `PackageSectionView`'s `DisclosureGroup`s are driven by.
+    ///
+    /// F1: `expandedPackageNodeIDs` was write-only. The section rendered a bare
+    /// `OutlineGroup` with no expansion binding, so `reveal(part:)` filled this set
+    /// and the tree never opened -- a reveal from an observation or the Overview
+    /// selected a part nobody could see. Every disclosure row now reads and writes
+    /// this one set, which makes the view's expansion state and the view model's the
+    /// same state rather than two that happen to agree.
+    func packageExpansionBinding(forNodeID nodeID: String) -> Binding<Bool> {
+        Binding(
+            get: { [weak self] in self?.expandedPackageNodeIDs.contains(nodeID) ?? false },
+            set: { [weak self] expanded in
+                guard let self else { return }
+                if expanded {
+                    self.expandedPackageNodeIDs.insert(nodeID)
+                } else {
+                    self.expandedPackageNodeIDs.remove(nodeID)
+                }
+            }
+        )
+    }
+
     /// Selects one part in the tree, expanding the folders above it, and shows the
     /// Package section.
     ///
