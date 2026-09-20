@@ -831,6 +831,24 @@ class TestEmf:
         assert result.unsupported is not None
         assert result.data == broken and not result.changed
 
+    def test_a_description_inside_the_fixed_fields_is_refused(self):
+        """F8: ``offDescription`` must clear ``EmfMetafileHeader``'s 88 bytes.
+
+        The bound was 72, far enough to clear ``nDescription``/
+        ``offDescription`` themselves but not ``szlDevice`` /
+        ``szlMillimeters``, so a file aiming its description at 72 had the
+        device geometry zeroed and the strip reported success.
+        """
+        data = bytearray(fx.build_emf())
+        struct.pack_into("<I", data, 64, 72)
+        device_fields = bytes(data[72:88])
+
+        result = emf.strip(bytes(data))
+
+        assert result.unsupported is not None
+        assert result.data == bytes(data) and not result.changed
+        assert result.data[72:88] == device_fields
+
     def test_a_broken_embedded_wmf_fails_the_whole_strip(self):
         """Fail closed rather than ship an EMF whose inner metafile we guessed at."""
         broken_wmf = fx.build_wmf()[:30]

@@ -54,6 +54,11 @@ __all__ = [
 EMF_SIGNATURE = 0x464D4520
 _EMR_HEADER = 1
 _EMR_EOF = 14
+
+#: Size of ``EmfMetafileHeader``'s fixed fields (MS-EMF 2.3.4.2): the
+#: record header and bounds through ``szlMicrometers``. A description can
+#: only begin at or after this.
+HEADER_FIXED_SIZE = 88
 _EMR_COMMENT = 70
 
 #: ``"EMF+"`` / ``"GDIC"`` comment signatures, little-endian.
@@ -131,14 +136,23 @@ def _emf_records(data: bytes) -> List[Tuple[int, int, bytes]]:
 
 
 def _header_description(header: bytes) -> Tuple[int, int, Optional[str]]:
-    """``(offset, byte length, text)`` of the header's description string."""
-    if len(header) < 72:
+    """``(offset, byte length, text)`` of the header's description string.
+
+    ``offDescription`` must point past the fixed fields. Those run to
+    :data:`HEADER_FIXED_SIZE` (88) -- the record's own header and bounds
+    through ``szlMicrometers`` -- not to 72, which was only far enough to
+    clear ``nDescription``/``offDescription`` themselves (F8). A file
+    pointing the description at 72 had the scrub zero eight bytes of
+    ``szlDevice``/``szlMillimeters``, silently changing the drawing's
+    device geometry; it is now refused, untouched, with a reason.
+    """
+    if len(header) < HEADER_FIXED_SIZE:
         raise BinaryParseError("EMR_HEADER shorter than its fixed fields")
     char_count, offset = struct.unpack_from("<II", header, 60)
     if not char_count or not offset:
         return 0, 0, None
     byte_length = char_count * 2
-    if offset < 72 or offset + byte_length > len(header):
+    if offset < HEADER_FIXED_SIZE or offset + byte_length > len(header):
         raise BinaryParseError("EMR_HEADER description runs outside the record")
     raw = header[offset:offset + byte_length]
     text = raw.decode("utf-16-le", "replace").replace("\x00", " ").strip()
