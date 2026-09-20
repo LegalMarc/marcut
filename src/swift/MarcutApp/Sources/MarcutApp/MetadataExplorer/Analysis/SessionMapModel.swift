@@ -321,6 +321,36 @@ enum SessionMapModel {
             return (CGFloat(paragraph) * step) ... (CGFloat(paragraph + 1) * step)
         }
 
+        /// A part label and the x it belongs at, under the strip.
+        struct PartLabel: Identifiable, Equatable {
+            let id: String
+            let text: String
+            let x: CGFloat
+        }
+
+        /// Part labels placed under their own tick marks.
+        ///
+        /// F10: they used to be evenly spaced in an `HStack` regardless of where
+        /// their ticks fell, so a label sat under a part it did not name -- worse
+        /// than no label. Each one now sits at its tick, and labels that would
+        /// collide are dropped rather than overprinted: the strip is a map, and a
+        /// map with unreadable labels is read wrong rather than not read.
+        func partLabels(width: CGFloat, minimumSpacing: CGFloat = 56) -> [PartLabel] {
+            guard boundaries.count > 1, paragraphCount > 0, width > 0 else { return [] }
+            var labels: [PartLabel] = []
+            var lastX: CGFloat?
+            for boundary in boundaries {
+                let x = min(
+                    max(CGFloat(boundary.firstParagraph) / CGFloat(paragraphCount) * width, 0),
+                    max(width - 8, 0)
+                )
+                if let lastX, x - lastX < minimumSpacing { continue }
+                lastX = x
+                labels.append(PartLabel(id: boundary.id, text: boundary.shortLabel, x: x))
+            }
+            return labels
+        }
+
         /// The runs to actually paint in a strip `width` points wide.
         ///
         /// A 4,000-paragraph document in a 600-point strip gives each paragraph 0.15

@@ -133,19 +133,25 @@ struct SessionStripView: View {
 
     // MARK: Labels and popover
 
-    /// Part labels under the strip. Only the parts, in order -- the paragraph
-    /// numbers themselves are in the popover, where they are actually readable.
+    /// Part labels under the strip, each at its own tick. Only the parts -- the
+    /// paragraph numbers themselves are in the popover, where they are readable.
     @ViewBuilder
     private var legend: some View {
         if model.boundaries.count > 1 {
-            HStack(spacing: 10) {
-                ForEach(model.boundaries) { boundary in
-                    Text(boundary.shortLabel)
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            GeometryReader { geometry in
+                ZStack(alignment: .topLeading) {
+                    ForEach(model.partLabels(width: geometry.size.width)) { label in
+                        Text(label.text)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .offset(x: label.x)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .frame(height: 12)
         }
     }
 

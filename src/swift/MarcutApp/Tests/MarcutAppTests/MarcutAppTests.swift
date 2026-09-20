@@ -6517,6 +6517,38 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.sessionModelBuildCount, builds + 1, "a new report is a real rebuild")
     }
 
+    /// A part label evenly spaced regardless of its tick sits under a part it does
+    /// not name. Each label sits at its own tick, and crowded ones are dropped
+    /// rather than overprinted.
+    func testSessionPartLabelsSitAtTheirTicks() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 100]],
+            "paragraph_parts": [
+                ["word/document.xml", 0, 50],
+                ["word/footnotes.xml", 50, 25],
+                ["word/endnotes.xml", 75, 25],
+            ],
+        ]))
+
+        let labels = model.partLabels(width: 400)
+        XCTAssertEqual(labels.map(\.text), ["document.xml", "footnotes.xml", "endnotes.xml"])
+        XCTAssertEqual(labels.map(\.x), [0, 200, 300], "each label sits at its own tick")
+
+        // Too narrow for three: the crowded ones are dropped, never overprinted,
+        // and what survives is still at its own tick.
+        let crowded = model.partLabels(width: 120)
+        XCTAssertEqual(crowded.map(\.text), ["document.xml", "footnotes.xml"])
+        XCTAssertEqual(crowded.map(\.x), [0, 60])
+        for (previous, next) in zip(crowded, crowded.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(next.x - previous.x, 56)
+        }
+
+        // A single part needs no labels, and degenerate widths produce none.
+        XCTAssertTrue(model.partLabels(width: 0).isEmpty)
+        XCTAssertTrue(SessionMapModel.Model.empty.partLabels(width: 400).isEmpty)
+    }
+
     // MARK: - Metadata Explorer: security invariants
 
     /// The explorer's own sources, read from disk relative to this test file.
