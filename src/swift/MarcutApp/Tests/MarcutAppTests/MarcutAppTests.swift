@@ -5095,6 +5095,57 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// N3: the snapshot/restore pair's three branches, driven directly rather than
+    /// through a scrub run. The one that has no coverage anywhere else is
+    /// **unset -> unset**: `snapshotMetadataSettingsEnvironment` stores `.some(nil)`
+    /// for a key that is currently unset, and only because it binds the value to a
+    /// named `let` first. Written as `values[key] = getenv(key).map { ... }` the
+    /// `[String: String?]` double-optional collapses, Swift reads the `nil` as
+    /// "remove this entry", the key never appears in the snapshot at all, and
+    /// `restoreMetadataSettingsEnvironment` then leaves behind whatever the
+    /// overriding run set -- which is the exact leak S6 review F1 fixed.
+    func testMetadataSettingsEnvironmentSnapshotRestoresUnsetAndSetKeys() throws {
+        let keys = ProcessRunner.metadataSettingsEnvironmentKeys
+        XCTAssertEqual(keys.count, 3, "the snapshot covers exactly the keys the apply sets")
+
+        let entryEnvironment = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        defer { ProcessRunner.restoreMetadataSettingsEnvironment(entryEnvironment) }
+
+        // A known starting state: one key unset, one carrying a value, one empty.
+        let absentKey = keys[0]
+        let presentKey = keys[1]
+        let emptyKey = keys[2]
+        unsetenv(absentKey)
+        setenv(presentKey, "saved-value", 1)
+        setenv(emptyKey, "", 1)
+
+        let snapshot = ProcessRunner.snapshotMetadataSettingsEnvironment()
+        XCTAssertEqual(
+            snapshot.count,
+            keys.count,
+            "an unset key must be stored as .some(nil), not dropped -- a shorter snapshot is the double-optional trap"
+        )
+        XCTAssertTrue(snapshot.keys.contains(absentKey))
+        XCTAssertEqual(snapshot[absentKey], String?.none, "the unset key is recorded as 'was unset'")
+        XCTAssertEqual(snapshot[presentKey], "saved-value")
+        XCTAssertEqual(snapshot[emptyKey], "", "'was empty string' must stay distinct from 'was unset'")
+
+        // What an overriding run does to all three.
+        for key in keys { setenv(key, "override", 1) }
+        for key in keys {
+            XCTAssertEqual(getenv(key).map { String(cString: $0) }, "override")
+        }
+
+        ProcessRunner.restoreMetadataSettingsEnvironment(snapshot)
+
+        XCTAssertNil(
+            getenv(absentKey),
+            "a key absent before the override must be absent after the restore, not left carrying it"
+        )
+        XCTAssertEqual(getenv(presentKey).map { String(cString: $0) }, "saved-value")
+        XCTAssertEqual(getenv(emptyKey).map { String(cString: $0) }, "")
+    }
+
     /// The explorer's action persists only when the checkbox asked it to, and
     /// persists before the run rather than after it.
     @MainActor
