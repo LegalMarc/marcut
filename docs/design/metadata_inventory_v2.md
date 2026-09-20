@@ -196,6 +196,25 @@ argument are gone (F14); and `docs/METADATA_HARDENING.md` now records the
 two fields that carry author text and are deliberately kept -- PNG's
 `sPLT` palette name and the GIF Plain Text extension (F15).
 
+**The P3 re-review (N1-N6) is closed.** Two were serious: `_replace_drawings`
+deduplicated its quarantine targets on `id(target)`, and lxml frees a
+detached element's proxy so CPython reuses the address -- 400 pictures
+inside `mc:AlternateContent` left 396 drawings in the document with their
+media part already gone (N3); and `tiff`'s strip extents were bounded by a
+linear scan of every known offset per strip, which is quadratic and let a
+32 MB TIFF hang a scrub (N2, now a bisect over the sorted offsets, merged
+protected ranges, and a `MAX_PIXEL_EXTENTS` refusal). N1 narrows P3's F11:
+extending the scan to the last `EOI` shipped any trailer that happened to
+contain `FF D9`, and the gap between two `EOI` markers cannot be told from
+a cut-short scan, so the image ends at the first one -- where a decoder
+ends it anyway -- and the trailer is dropped with a label saying a later
+`EOI` followed, which keeps F11's "never silent" without F11's leak. The
+rest close reporting and precision gaps: GIF and WebP now report the
+trailing bytes they already dropped (N4), `tiff._verify_pixels` no longer
+refuses the bytes the strip itself zeroed when a removed tag stopped
+bounding the extent beside it (N5), and `icc.scrub` leaves a text tag whose
+data block a retained tag shares, reporting it in `partial` (N6).
+
 Phases P4-P9 and S2-S7 remain (see the plan,
 `docs/adr/0002-deterministic-container-normalization.md`. S2: the native
 Metadata Explorer shell -- window, sidebar, Overview, Observations table with
