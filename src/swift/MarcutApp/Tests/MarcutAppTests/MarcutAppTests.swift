@@ -4664,6 +4664,68 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// S6 review F2: the 71 hand-built (legacy) sheet rows must not spell their labels
+    /// a second time. The registry owns every label and `anchorID` is built from it, so
+    /// a row whose label drifted would leave the explorer's "jump to setting" scrolling
+    /// to an identifier no row carries. This reads the rows the sheet actually renders
+    /// -- all eight groups, legacy and registry-built alike -- and holds them against
+    /// the registry, label for label and in order.
+    @MainActor
+    func testLegacyGroupRowsMatchTheFieldRegistry() {
+        var settings = MetadataCleaningSettings.balanced
+        let sheet = MetadataCleaningSheet(
+            settings: Binding(get: { settings }, set: { settings = $0 })
+        )
+
+        let renderedByGroup: [String: [MetadataItem]] = [
+            "appProperties": sheet.appPropertiesItems,
+            "coreProperties": sheet.corePropertiesItems,
+            "customProperties": sheet.customPropertiesItems,
+            "documentStructure": sheet.documentStructureItems,
+            "embeddedContent": sheet.embeddedContentItems,
+            "advancedHardening": sheet.advancedHardeningItems,
+            "fingerprintsIdentifiers": sheet.registryItems(inGroup: "fingerprintsIdentifiers"),
+            "containerNestedContent": sheet.registryItems(inGroup: "containerNestedContent"),
+        ]
+        XCTAssertEqual(
+            Set(renderedByGroup.keys), Set(MetadataCleaningSheet.groupKeys),
+            "every group the sheet renders must be covered here"
+        )
+
+        var renderedPairs: [String] = []
+        for group in MetadataCleaningSheet.groupKeys {
+            let rendered = try? XCTUnwrap(renderedByGroup[group])
+            let renderedLabels = (rendered ?? []).map(\.label)
+            let registryLabels = MetadataCleaningSettings.fieldRegistry
+                .filter { $0.group == group }
+                .map(\.label)
+            XCTAssertEqual(
+                renderedLabels, registryLabels,
+                "\(group) renders labels the registry does not carry (or in another order)"
+            )
+            renderedPairs.append(contentsOf: renderedLabels.map { "metadata.\(group).item.\($0)" })
+        }
+
+        // All 93 rows, and every anchor id the sheet hands `MetadataGroupView` distinct
+        // -- a duplicate would make a jump ambiguous.
+        XCTAssertEqual(renderedPairs.count, 93)
+        XCTAssertEqual(Set(renderedPairs).count, 93, "anchor ids must be unique across every rendered row")
+        XCTAssertEqual(
+            Set(renderedPairs), Set(MetadataCleaningSettings.fieldRegistry.map(\.anchorID)),
+            "the sheet's rendered anchor ids must be exactly the registry's"
+        )
+    }
+
+    /// The lookup the legacy rows now go through, pinned on one well-known row: a key
+    /// the registry covers renders the registry's label.
+    func testLegacyLabelComesFromTheRegistry() {
+        XCTAssertEqual(MetadataCleaningSheet.legacyLabel(for: "cleanAuthor"), "Author")
+        XCTAssertEqual(
+            MetadataCleaningSheet.legacyLabel(for: "cleanTotalEditingTime"),
+            MetadataCleaningSettings.field(forPythonKey: "clean_total_editing_time")?.label
+        )
+    }
+
     /// The sheet renders every group the registry names, and the two S6 groups hold
     /// exactly the fields the plan assigns them. A registry entry in a group the
     /// sheet does not render would be a setting with an anchor id nothing scrolls to.

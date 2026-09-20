@@ -107,73 +107,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "Company",
-                                description: "Organization name (often auto-filled from system)",
-                                binding: makeCustomBinding($settings.cleanCompany)
-                            ),
-                            MetadataItem(
-                                label: "Manager",
-                                description: "Manager's name field",
-                                binding: makeCustomBinding($settings.cleanManager)
-                            ),
-                            MetadataItem(
-                                label: "Total Editing Time",
-                                description: "Cumulative minutes spent editing",
-                                binding: makeCustomBinding($settings.cleanTotalEditingTime)
-                            ),
-                            MetadataItem(
-                                label: "Application",
-                                description: "Application name (e.g., \"Microsoft Office Word\")",
-                                binding: makeCustomBinding($settings.cleanApplication)
-                            ),
-                            MetadataItem(
-                                label: "App Version",
-                                description: "Specific Office version number",
-                                binding: makeCustomBinding($settings.cleanAppVersion)
-                            ),
-                            MetadataItem(
-                                label: "Template",
-                                description: "Template name used (e.g., \"Normal.dotm\")",
-                                binding: makeCustomBinding($settings.cleanTemplate)
-                            ),
-                            MetadataItem(
-                                label: "Hyperlink Base",
-                                description: "Base URL for resolving relative links",
-                                binding: makeCustomBinding($settings.cleanHyperlinkBase)
-                            ),
-                            MetadataItem(
-                                label: "Document Statistics",
-                                description: "Character, word, line, paragraph, and page counts",
-                                binding: makeCustomBinding($settings.cleanStatistics)
-                            ),
-                            MetadataItem(
-                                label: "Document Security",
-                                description: "Security settings value",
-                                binding: makeCustomBinding($settings.cleanDocSecurity)
-                            ),
-                            MetadataItem(
-                                label: "Thumbnail Settings",
-                                description: "Scale/crop display settings",
-                                binding: makeCustomBinding($settings.cleanScaleCrop)
-                            ),
-                            MetadataItem(
-                                label: "Shared Document Flag",
-                                description: "Whether document was shared",
-                                binding: makeCustomBinding($settings.cleanSharedDoc)
-                            ),
-                            MetadataItem(
-                                label: "Links Up-to-Date Flag",
-                                description: "Status of external link updates",
-                                binding: makeCustomBinding($settings.cleanLinksUpToDate)
-                            ),
-                            MetadataItem(
-                                label: "Hyperlinks Changed Flag",
-                                description: "Status of hyperlink modifications",
-                                binding: makeCustomBinding($settings.cleanHyperlinksChanged)
-                            ),
-                        ],
+                        items: appPropertiesItems,
                         onSelectAll: { switchToCustomAndApply { selectAllInGroup(appProperties: true) } },
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(appProperties: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(appProperties: true) } }
@@ -189,83 +123,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "Author",
-                                description: "Document creator's name",
-                                binding: makeCustomBinding($settings.cleanAuthor)
-                            ),
-                            MetadataItem(
-                                label: "Last Modified By",
-                                description: "Last person who edited",
-                                binding: makeCustomBinding($settings.cleanLastModifiedBy)
-                            ),
-                            MetadataItem(
-                                label: "Title",
-                                description: "Document title",
-                                binding: makeCustomBinding($settings.cleanTitle)
-                            ),
-                            MetadataItem(
-                                label: "Subject",
-                                description: "Document subject",
-                                binding: makeCustomBinding($settings.cleanSubject)
-                            ),
-                            MetadataItem(
-                                label: "Keywords",
-                                description: "Search keywords/tags",
-                                binding: makeCustomBinding($settings.cleanKeywords)
-                            ),
-                            MetadataItem(
-                                label: "Comments",
-                                description: "Document description field",
-                                binding: makeCustomBinding($settings.cleanComments)
-                            ),
-                            MetadataItem(
-                                label: "Category",
-                                description: "Document category",
-                                binding: makeCustomBinding($settings.cleanCategory)
-                            ),
-                            MetadataItem(
-                                label: "Content Status",
-                                description: "Status (Draft, Final, etc.)",
-                                binding: makeCustomBinding($settings.cleanContentStatus)
-                            ),
-                            MetadataItem(
-                                label: "Created Date",
-                                description: "Creation timestamp",
-                                binding: makeCustomBinding($settings.cleanCreatedDate)
-                            ),
-                            MetadataItem(
-                                label: "Modified Date",
-                                description: "Last modification timestamp",
-                                binding: makeCustomBinding($settings.cleanModifiedDate)
-                            ),
-                            MetadataItem(
-                                label: "Last Printed",
-                                description: "Last print timestamp",
-                                binding: makeCustomBinding($settings.cleanLastPrinted)
-                            ),
-                            MetadataItem(
-                                label: "Revision Number",
-                                description: "Document revision count",
-                                binding: makeCustomBinding($settings.cleanRevisionNumber)
-                            ),
-                            MetadataItem(
-                                label: "Identifier",
-                                description: "Unique document identifier",
-                                binding: makeCustomBinding($settings.cleanIdentifier)
-                            ),
-                            MetadataItem(
-                                label: "Language",
-                                description: "Document language code",
-                                binding: makeCustomBinding($settings.cleanLanguage)
-                            ),
-                            MetadataItem(
-                                label: "Version",
-                                description: "Document version string",
-                                binding: makeCustomBinding($settings.cleanVersion)
-                            ),
-                        ],
+                        items: corePropertiesItems,
                         onSelectAll: { switchToCustomAndApply { selectAllInGroup(coreProperties: true) } },
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(coreProperties: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(coreProperties: true) } }
@@ -281,13 +139,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "Custom Properties & Custom XML",
-                                description: "User-defined properties and custom XML parts",
-                                binding: makeCustomBinding($settings.cleanCustomProperties)
-                            ),
-                        ],
+                        items: customPropertiesItems,
                         onSelectAll: { switchToCustomAndApply { settings.cleanCustomProperties = true } },
                         onClearAll: { switchToCustomAndApply { settings.cleanCustomProperties = false } },
                         onInvert: { switchToCustomAndApply { settings.cleanCustomProperties.toggle() } }
@@ -303,83 +155,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "Visible Review Comments",
-                                description: "Active comment annotations",
-                                binding: makeCustomBinding($settings.cleanReviewCommentsVisible)
-                            ),
-                            MetadataItem(
-                                label: "Hidden/Resolved Review Comments",
-                                description: "Resolved or hidden comment annotations",
-                                binding: makeCustomBinding($settings.cleanReviewCommentsHidden)
-                            ),
-                            MetadataItem(
-                                label: "Track Changes",
-                                description: "Insertions, deletions, formatting changes",
-                                binding: makeCustomBinding($settings.cleanTrackChanges)
-                            ),
-                            MetadataItem(
-                                label: "RSIDs",
-                                description: "Revision Save IDs (fingerprinting data)",
-                                binding: makeCustomBinding($settings.cleanRSIDs)
-                            ),
-                            MetadataItem(
-                                label: "Document GUID",
-                                description: "Unique document identifier in settings",
-                                binding: makeCustomBinding($settings.cleanDocumentGUID)
-                            ),
-                            MetadataItem(
-                                label: "Spell/Grammar State",
-                                description: "Proofing state markers",
-                                binding: makeCustomBinding($settings.cleanSpellGrammarState)
-                            ),
-                            MetadataItem(
-                                label: "Document Variables",
-                                description: "Programmatic variables",
-                                binding: makeCustomBinding($settings.cleanDocumentVariables)
-                            ),
-                            MetadataItem(
-                                label: "Mail Merge Data",
-                                description: "Data source bindings and merge fields",
-                                binding: makeCustomBinding($settings.cleanMailMerge)
-                            ),
-                            MetadataItem(
-                                label: "Data Bindings",
-                                description: "Content control XML bindings",
-                                binding: makeCustomBinding($settings.cleanDataBindings)
-                            ),
-                            MetadataItem(
-                                label: "Document Versions",
-                                description: "Legacy version history parts",
-                                binding: makeCustomBinding($settings.cleanDocumentVersions)
-                            ),
-                            MetadataItem(
-                                label: "Ink Annotations",
-                                description: "Pen/ink markup data",
-                                binding: makeCustomBinding($settings.cleanInkAnnotations)
-                            ),
-                            MetadataItem(
-                                label: "Hidden Text",
-                                description: "Runs marked as hidden text",
-                                binding: makeCustomBinding($settings.cleanHiddenText)
-                            ),
-                            MetadataItem(
-                                label: "Invisible Objects",
-                                description: "Shapes marked as hidden",
-                                binding: makeCustomBinding($settings.cleanInvisibleObjects)
-                            ),
-                            MetadataItem(
-                                label: "Headers & Footers",
-                                description: "Remove all header/footer parts",
-                                binding: makeCustomBinding($settings.cleanHeadersFooters)
-                            ),
-                            MetadataItem(
-                                label: "Watermarks",
-                                description: "Remove watermark shapes in headers",
-                                binding: makeCustomBinding($settings.cleanWatermarks)
-                            ),
-                        ],
+                        items: documentStructureItems,
                         onSelectAll: { switchToCustomAndApply { selectAllInGroup(documentStructure: true) } },
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(documentStructure: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(documentStructure: true) } }
@@ -395,58 +171,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "Thumbnail Image",
-                                description: "Document preview image",
-                                binding: makeCustomBinding($settings.cleanThumbnail)
-                            ),
-                            MetadataItem(
-                                label: "Hyperlink URLs",
-                                description: "External links (converted to plain text)",
-                                binding: makeCustomBinding($settings.cleanHyperlinkURLs)
-                            ),
-                            MetadataItem(
-                                label: "Alt Text on Images",
-                                description: "Descriptive text on embedded images",
-                                binding: makeCustomBinding($settings.cleanAltText)
-                            ),
-                            MetadataItem(
-                                label: "OLE Objects",
-                                description: "Embedded Excel, PDFs, etc.",
-                                binding: makeCustomBinding($settings.cleanOLEObjects)
-                            ),
-                            MetadataItem(
-                                label: "VBA Macros",
-                                description: "Embedded code (security risk)",
-                                binding: makeCustomBinding($settings.cleanVBAMacros)
-                            ),
-                            MetadataItem(
-                                label: "Digital Signatures",
-                                description: "Document signing data",
-                                binding: makeCustomBinding($settings.cleanDigitalSignatures)
-                            ),
-                            MetadataItem(
-                                label: "Printer Settings",
-                                description: "Print configuration data",
-                                binding: makeCustomBinding($settings.cleanPrinterSettings)
-                            ),
-                            MetadataItem(
-                                label: "Embedded Fonts",
-                                description: "Embedded font information",
-                                binding: makeCustomBinding($settings.cleanEmbeddedFonts)
-                            ),
-                            MetadataItem(
-                                label: "Glossary/AutoText",
-                                description: "Auto-complete entries",
-                                binding: makeCustomBinding($settings.cleanGlossary)
-                            ),
-                            MetadataItem(
-                                label: "Fast Save Data",
-                                description: "Incremental save fragments",
-                                binding: makeCustomBinding($settings.cleanFastSaveData)
-                            ),
-                        ],
+                        items: embeddedContentItems,
                         onSelectAll: { switchToCustomAndApply { selectAllInGroup(embeddedContent: true) } },
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(embeddedContent: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(embeddedContent: true) } }
@@ -462,99 +187,7 @@ struct MetadataCleaningSheet: View {
                         collapsedStates: $collapsedStates,
                         currentPreset: selectedPreset,
                         highlightedAnchorID: highlightedAnchorID,
-                        items: [
-                            MetadataItem(
-                                label: "External Link Paths",
-                                description: "File paths in external links",
-                                binding: makeCustomBinding($settings.cleanExternalLinks)
-                            ),
-                            MetadataItem(
-                                label: "Network (UNC) Paths",
-                                description: "\\\\server\\share style paths",
-                                binding: makeCustomBinding($settings.cleanUNCPaths)
-                            ),
-                            MetadataItem(
-                                label: "User Profile Paths",
-                                description: "Home directory paths (~/name or %USERPROFILE%)",
-                                binding: makeCustomBinding($settings.cleanUserPaths)
-                            ),
-                            MetadataItem(
-                                label: "Internal URLs",
-                                description: "Internal site URLs (intranet, etc.)",
-                                binding: makeCustomBinding($settings.cleanInternalURLs)
-                            ),
-                            MetadataItem(
-                                label: "OLE Source Paths",
-                                description: "Source paths embedded in OLE objects",
-                                binding: makeCustomBinding($settings.cleanOLESources)
-                            ),
-                            MetadataItem(
-                                label: "Image EXIF Data",
-                                description: "GPS, camera info, author in JPEG/PNG",
-                                binding: makeCustomBinding($settings.cleanImageEXIF)
-                            ),
-                            MetadataItem(
-                                label: "Custom Style Names",
-                                description: "Rename identifying style names",
-                                binding: makeCustomBinding($settings.cleanStyleNames)
-                            ),
-                            MetadataItem(
-                                label: "Chart Labels",
-                                description: "Clean identifying chart text",
-                                binding: makeCustomBinding($settings.cleanChartLabels)
-                            ),
-                            MetadataItem(
-                                label: "Form Field Defaults",
-                                description: "Clear pre-filled form values",
-                                binding: makeCustomBinding($settings.cleanFormDefaults)
-                            ),
-                            MetadataItem(
-                                label: "Language Settings",
-                                description: "Locale and language fingerprints",
-                                binding: makeCustomBinding($settings.cleanLanguageSettings)
-                            ),
-                            MetadataItem(
-                                label: "ActiveX Controls",
-                                description: "Remove embedded ActiveX",
-                                binding: makeCustomBinding($settings.cleanActiveX)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Custom XML Parts",
-                                description: "Remove all /customXml package parts",
-                                warning: "May break custom forms, bindings, or vendor integrations.",
-                                binding: makeCustomBinding($settings.cleanCustomXMLParts)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Non-Standard XML Namespaces",
-                                description: "Strip elements outside standard OOXML namespaces",
-                                warning: "May remove embedded functionality or third-party extensions.",
-                                binding: makeCustomBinding($settings.cleanNonstandardXML)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Microsoft Extension Namespaces",
-                                description: "Remove Microsoft-specific extension namespaces",
-                                warning: "Can remove Word-only features or compatibility metadata.",
-                                binding: makeCustomBinding($settings.cleanMicrosoftExtensionXML)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Unknown Relationships",
-                                description: "Drop relationships outside known schema prefixes",
-                                warning: "May orphan embedded content or custom parts.",
-                                binding: makeCustomBinding($settings.cleanUnknownRelationships)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Orphaned Package Parts",
-                                description: "Delete unreferenced ZIP parts",
-                                warning: "Removes hidden parts but can break documents relying on custom refs.",
-                                binding: makeCustomBinding($settings.cleanOrphanedParts)
-                            ),
-                            MetadataItem(
-                                label: "Nuclear Option: Alternate Content Blocks",
-                                description: "Remove mc:AlternateContent and keep fallback",
-                                warning: "May drop advanced features or compatibility layers.",
-                                binding: makeCustomBinding($settings.cleanAlternateContent)
-                            ),
-                        ],
+                        items: advancedHardeningItems,
                         onSelectAll: { switchToCustomAndApply { selectAllInGroup(advancedHardening: true) } },
                         onClearAll: { switchToCustomAndApply { clearAllInGroup(advancedHardening: true) } },
                         onInvert: { switchToCustomAndApply { invertGroup(advancedHardening: true) } }
@@ -696,8 +329,451 @@ struct MetadataCleaningSheet: View {
         action()
     }
 
+    /// One row of a hand-built (pre-v2) group, with its visible label read from
+    /// `MetadataCleaningSettings.fieldRegistry` instead of spelled again here (S6
+    /// review F2). The registry already owns the label for all 93 settings -- it is
+    /// what `anchorID`, and so the explorer's "jump to setting", is built from -- so a
+    /// label typed a second time at the row could silently make a jump land nowhere.
+    /// The 22 v2 rows have always come from the registry (`registryItems`); this gives
+    /// the 71 legacy rows the same single source.
+    func legacyItem(
+        _ codingKey: String,
+        description: String,
+        warning: String? = nil,
+        binding: Binding<Bool>
+    ) -> MetadataItem {
+        MetadataItem(
+            label: Self.legacyLabel(for: codingKey),
+            description: description,
+            warning: warning,
+            binding: binding
+        )
+    }
+
+    /// The registry label for a `CodingKeys` case. Every legacy row's key is covered
+    /// by the registry (`testLegacyGroupRowsMatchTheFieldRegistry` pins that), so the
+    /// fallback is unreachable in a correct build: it trips an assertion in debug and
+    /// degrades to the raw key rather than rendering a blank row in release.
+    static func legacyLabel(for codingKey: String) -> String {
+        guard let field = MetadataCleaningSettings.fieldRegistry.first(where: { $0.codingKey == codingKey })
+        else {
+            assertionFailure("No fieldRegistry entry for \(codingKey)")
+            return codingKey
+        }
+        return field.label
+    }
+
+    /// The rows of the hand-built (pre-v2) `appProperties` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var appPropertiesItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanCompany",
+                description: "Organization name (often auto-filled from system)",
+                binding: makeCustomBinding($settings.cleanCompany)
+            ),
+            legacyItem(
+                "cleanManager",
+                description: "Manager's name field",
+                binding: makeCustomBinding($settings.cleanManager)
+            ),
+            legacyItem(
+                "cleanTotalEditingTime",
+                description: "Cumulative minutes spent editing",
+                binding: makeCustomBinding($settings.cleanTotalEditingTime)
+            ),
+            legacyItem(
+                "cleanApplication",
+                description: "Application name (e.g., \"Microsoft Office Word\")",
+                binding: makeCustomBinding($settings.cleanApplication)
+            ),
+            legacyItem(
+                "cleanAppVersion",
+                description: "Specific Office version number",
+                binding: makeCustomBinding($settings.cleanAppVersion)
+            ),
+            legacyItem(
+                "cleanTemplate",
+                description: "Template name used (e.g., \"Normal.dotm\")",
+                binding: makeCustomBinding($settings.cleanTemplate)
+            ),
+            legacyItem(
+                "cleanHyperlinkBase",
+                description: "Base URL for resolving relative links",
+                binding: makeCustomBinding($settings.cleanHyperlinkBase)
+            ),
+            legacyItem(
+                "cleanStatistics",
+                description: "Character, word, line, paragraph, and page counts",
+                binding: makeCustomBinding($settings.cleanStatistics)
+            ),
+            legacyItem(
+                "cleanDocSecurity",
+                description: "Security settings value",
+                binding: makeCustomBinding($settings.cleanDocSecurity)
+            ),
+            legacyItem(
+                "cleanScaleCrop",
+                description: "Scale/crop display settings",
+                binding: makeCustomBinding($settings.cleanScaleCrop)
+            ),
+            legacyItem(
+                "cleanSharedDoc",
+                description: "Whether document was shared",
+                binding: makeCustomBinding($settings.cleanSharedDoc)
+            ),
+            legacyItem(
+                "cleanLinksUpToDate",
+                description: "Status of external link updates",
+                binding: makeCustomBinding($settings.cleanLinksUpToDate)
+            ),
+            legacyItem(
+                "cleanHyperlinksChanged",
+                description: "Status of hyperlink modifications",
+                binding: makeCustomBinding($settings.cleanHyperlinksChanged)
+            ),
+        ]
+    }
+
+    /// The rows of the hand-built (pre-v2) `coreProperties` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var corePropertiesItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanAuthor",
+                description: "Document creator's name",
+                binding: makeCustomBinding($settings.cleanAuthor)
+            ),
+            legacyItem(
+                "cleanLastModifiedBy",
+                description: "Last person who edited",
+                binding: makeCustomBinding($settings.cleanLastModifiedBy)
+            ),
+            legacyItem(
+                "cleanTitle",
+                description: "Document title",
+                binding: makeCustomBinding($settings.cleanTitle)
+            ),
+            legacyItem(
+                "cleanSubject",
+                description: "Document subject",
+                binding: makeCustomBinding($settings.cleanSubject)
+            ),
+            legacyItem(
+                "cleanKeywords",
+                description: "Search keywords/tags",
+                binding: makeCustomBinding($settings.cleanKeywords)
+            ),
+            legacyItem(
+                "cleanComments",
+                description: "Document description field",
+                binding: makeCustomBinding($settings.cleanComments)
+            ),
+            legacyItem(
+                "cleanCategory",
+                description: "Document category",
+                binding: makeCustomBinding($settings.cleanCategory)
+            ),
+            legacyItem(
+                "cleanContentStatus",
+                description: "Status (Draft, Final, etc.)",
+                binding: makeCustomBinding($settings.cleanContentStatus)
+            ),
+            legacyItem(
+                "cleanCreatedDate",
+                description: "Creation timestamp",
+                binding: makeCustomBinding($settings.cleanCreatedDate)
+            ),
+            legacyItem(
+                "cleanModifiedDate",
+                description: "Last modification timestamp",
+                binding: makeCustomBinding($settings.cleanModifiedDate)
+            ),
+            legacyItem(
+                "cleanLastPrinted",
+                description: "Last print timestamp",
+                binding: makeCustomBinding($settings.cleanLastPrinted)
+            ),
+            legacyItem(
+                "cleanRevisionNumber",
+                description: "Document revision count",
+                binding: makeCustomBinding($settings.cleanRevisionNumber)
+            ),
+            legacyItem(
+                "cleanIdentifier",
+                description: "Unique document identifier",
+                binding: makeCustomBinding($settings.cleanIdentifier)
+            ),
+            legacyItem(
+                "cleanLanguage",
+                description: "Document language code",
+                binding: makeCustomBinding($settings.cleanLanguage)
+            ),
+            legacyItem(
+                "cleanVersion",
+                description: "Document version string",
+                binding: makeCustomBinding($settings.cleanVersion)
+            ),
+        ]
+    }
+
+    /// The rows of the hand-built (pre-v2) `customProperties` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var customPropertiesItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanCustomProperties",
+                description: "User-defined properties and custom XML parts",
+                binding: makeCustomBinding($settings.cleanCustomProperties)
+            ),
+        ]
+    }
+
+    /// The rows of the hand-built (pre-v2) `documentStructure` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var documentStructureItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanReviewCommentsVisible",
+                description: "Active comment annotations",
+                binding: makeCustomBinding($settings.cleanReviewCommentsVisible)
+            ),
+            legacyItem(
+                "cleanReviewCommentsHidden",
+                description: "Resolved or hidden comment annotations",
+                binding: makeCustomBinding($settings.cleanReviewCommentsHidden)
+            ),
+            legacyItem(
+                "cleanTrackChanges",
+                description: "Insertions, deletions, formatting changes",
+                binding: makeCustomBinding($settings.cleanTrackChanges)
+            ),
+            legacyItem(
+                "cleanRSIDs",
+                description: "Revision Save IDs (fingerprinting data)",
+                binding: makeCustomBinding($settings.cleanRSIDs)
+            ),
+            legacyItem(
+                "cleanDocumentGUID",
+                description: "Unique document identifier in settings",
+                binding: makeCustomBinding($settings.cleanDocumentGUID)
+            ),
+            legacyItem(
+                "cleanSpellGrammarState",
+                description: "Proofing state markers",
+                binding: makeCustomBinding($settings.cleanSpellGrammarState)
+            ),
+            legacyItem(
+                "cleanDocumentVariables",
+                description: "Programmatic variables",
+                binding: makeCustomBinding($settings.cleanDocumentVariables)
+            ),
+            legacyItem(
+                "cleanMailMerge",
+                description: "Data source bindings and merge fields",
+                binding: makeCustomBinding($settings.cleanMailMerge)
+            ),
+            legacyItem(
+                "cleanDataBindings",
+                description: "Content control XML bindings",
+                binding: makeCustomBinding($settings.cleanDataBindings)
+            ),
+            legacyItem(
+                "cleanDocumentVersions",
+                description: "Legacy version history parts",
+                binding: makeCustomBinding($settings.cleanDocumentVersions)
+            ),
+            legacyItem(
+                "cleanInkAnnotations",
+                description: "Pen/ink markup data",
+                binding: makeCustomBinding($settings.cleanInkAnnotations)
+            ),
+            legacyItem(
+                "cleanHiddenText",
+                description: "Runs marked as hidden text",
+                binding: makeCustomBinding($settings.cleanHiddenText)
+            ),
+            legacyItem(
+                "cleanInvisibleObjects",
+                description: "Shapes marked as hidden",
+                binding: makeCustomBinding($settings.cleanInvisibleObjects)
+            ),
+            legacyItem(
+                "cleanHeadersFooters",
+                description: "Remove all header/footer parts",
+                binding: makeCustomBinding($settings.cleanHeadersFooters)
+            ),
+            legacyItem(
+                "cleanWatermarks",
+                description: "Remove watermark shapes in headers",
+                binding: makeCustomBinding($settings.cleanWatermarks)
+            ),
+        ]
+    }
+
+    /// The rows of the hand-built (pre-v2) `embeddedContent` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var embeddedContentItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanThumbnail",
+                description: "Document preview image",
+                binding: makeCustomBinding($settings.cleanThumbnail)
+            ),
+            legacyItem(
+                "cleanHyperlinkURLs",
+                description: "External links (converted to plain text)",
+                binding: makeCustomBinding($settings.cleanHyperlinkURLs)
+            ),
+            legacyItem(
+                "cleanAltText",
+                description: "Descriptive text on embedded images",
+                binding: makeCustomBinding($settings.cleanAltText)
+            ),
+            legacyItem(
+                "cleanOLEObjects",
+                description: "Embedded Excel, PDFs, etc.",
+                binding: makeCustomBinding($settings.cleanOLEObjects)
+            ),
+            legacyItem(
+                "cleanVBAMacros",
+                description: "Embedded code (security risk)",
+                binding: makeCustomBinding($settings.cleanVBAMacros)
+            ),
+            legacyItem(
+                "cleanDigitalSignatures",
+                description: "Document signing data",
+                binding: makeCustomBinding($settings.cleanDigitalSignatures)
+            ),
+            legacyItem(
+                "cleanPrinterSettings",
+                description: "Print configuration data",
+                binding: makeCustomBinding($settings.cleanPrinterSettings)
+            ),
+            legacyItem(
+                "cleanEmbeddedFonts",
+                description: "Embedded font information",
+                binding: makeCustomBinding($settings.cleanEmbeddedFonts)
+            ),
+            legacyItem(
+                "cleanGlossary",
+                description: "Auto-complete entries",
+                binding: makeCustomBinding($settings.cleanGlossary)
+            ),
+            legacyItem(
+                "cleanFastSaveData",
+                description: "Incremental save fragments",
+                binding: makeCustomBinding($settings.cleanFastSaveData)
+            ),
+        ]
+    }
+
+    /// The rows of the hand-built (pre-v2) `advancedHardening` group. A property rather than
+    /// an inline literal in `body`, so a test can read the rows the sheet actually
+    /// renders and hold them against the registry (S6 review F2).
+    var advancedHardeningItems: [MetadataItem] {
+        [
+            legacyItem(
+                "cleanExternalLinks",
+                description: "File paths in external links",
+                binding: makeCustomBinding($settings.cleanExternalLinks)
+            ),
+            legacyItem(
+                "cleanUNCPaths",
+                description: "\\\\server\\share style paths",
+                binding: makeCustomBinding($settings.cleanUNCPaths)
+            ),
+            legacyItem(
+                "cleanUserPaths",
+                description: "Home directory paths (~/name or %USERPROFILE%)",
+                binding: makeCustomBinding($settings.cleanUserPaths)
+            ),
+            legacyItem(
+                "cleanInternalURLs",
+                description: "Internal site URLs (intranet, etc.)",
+                binding: makeCustomBinding($settings.cleanInternalURLs)
+            ),
+            legacyItem(
+                "cleanOLESources",
+                description: "Source paths embedded in OLE objects",
+                binding: makeCustomBinding($settings.cleanOLESources)
+            ),
+            legacyItem(
+                "cleanImageEXIF",
+                description: "GPS, camera info, author in JPEG/PNG",
+                binding: makeCustomBinding($settings.cleanImageEXIF)
+            ),
+            legacyItem(
+                "cleanStyleNames",
+                description: "Rename identifying style names",
+                binding: makeCustomBinding($settings.cleanStyleNames)
+            ),
+            legacyItem(
+                "cleanChartLabels",
+                description: "Clean identifying chart text",
+                binding: makeCustomBinding($settings.cleanChartLabels)
+            ),
+            legacyItem(
+                "cleanFormDefaults",
+                description: "Clear pre-filled form values",
+                binding: makeCustomBinding($settings.cleanFormDefaults)
+            ),
+            legacyItem(
+                "cleanLanguageSettings",
+                description: "Locale and language fingerprints",
+                binding: makeCustomBinding($settings.cleanLanguageSettings)
+            ),
+            legacyItem(
+                "cleanActiveX",
+                description: "Remove embedded ActiveX",
+                binding: makeCustomBinding($settings.cleanActiveX)
+            ),
+            legacyItem(
+                "cleanCustomXMLParts",
+                description: "Remove all /customXml package parts",
+                warning: "May break custom forms, bindings, or vendor integrations.",
+                binding: makeCustomBinding($settings.cleanCustomXMLParts)
+            ),
+            legacyItem(
+                "cleanNonstandardXML",
+                description: "Strip elements outside standard OOXML namespaces",
+                warning: "May remove embedded functionality or third-party extensions.",
+                binding: makeCustomBinding($settings.cleanNonstandardXML)
+            ),
+            legacyItem(
+                "cleanMicrosoftExtensionXML",
+                description: "Remove Microsoft-specific extension namespaces",
+                warning: "Can remove Word-only features or compatibility metadata.",
+                binding: makeCustomBinding($settings.cleanMicrosoftExtensionXML)
+            ),
+            legacyItem(
+                "cleanUnknownRelationships",
+                description: "Drop relationships outside known schema prefixes",
+                warning: "May orphan embedded content or custom parts.",
+                binding: makeCustomBinding($settings.cleanUnknownRelationships)
+            ),
+            legacyItem(
+                "cleanOrphanedParts",
+                description: "Delete unreferenced ZIP parts",
+                warning: "Removes hidden parts but can break documents relying on custom refs.",
+                binding: makeCustomBinding($settings.cleanOrphanedParts)
+            ),
+            legacyItem(
+                "cleanAlternateContent",
+                description: "Remove mc:AlternateContent and keep fallback",
+                warning: "May drop advanced features or compatibility layers.",
+                binding: makeCustomBinding($settings.cleanAlternateContent)
+            ),
+        ]
+    }
+
     /// The rows for a group the `fieldRegistry` owns, in registry order.
-    private func registryItems(inGroup group: String) -> [MetadataItem] {
+    func registryItems(inGroup group: String) -> [MetadataItem] {
         MetadataCleaningSettings.fieldRegistry
             .filter { $0.group == group }
             .map { field in
