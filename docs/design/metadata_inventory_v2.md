@@ -1,8 +1,9 @@
 # Metadata inventory v2
 
 Status: **Phases P1, S1, P2, P3, P4, P5, P6 and P7 implemented; the P4 review
-(F1-F14, Q2), the P5 fix pass (A-G, Q1) and the P5 review closure
-(F1-F15) are closed**. P7 closes the last three empty sections of the
+(F1-F14, Q2), the P5 fix pass (A-G, Q1), the P5 review closure
+(F1-F15), the P6 review closure (F1-F11, D1, Q1) and the two P5
+follow-ups (NF1, NF2) are closed**. P7 closes the last three empty sections of the
 contract: `sessions` (`probes/sessions.py`, the rsid session map with its
 run-length-encoded paragraph strip and one excerpt per session),
 `correlation_ids` (a new `ProbeFinding.correlation_values` channel wired
@@ -1015,8 +1016,9 @@ were reachable under the shipped defaults. The probes live in
   Word resolves from its own table and opens without complaint, and
   `validate_package` reported it on the *input* before any scrub ran. The
   fix is in the validator -- `_style_ids` now also counts the latent
-  styles `w:lsdException` declares by name, and `_check_style_refs` skips
-  the ECMA-376 built-in ids (`BUILT_IN_STYLE_IDS`).
+  styles `w:lsdException` declares by name. (The `BUILT_IN_STYLE_IDS`
+  hand list this first shipped with is gone; see D1 in the review closure
+  below.)
 - *`word/people.xml` has two writers, deliberately.* The plan asked for
   one owner. `comments.PeopleIdentitiesProbe` owns the observation and the
   part-level decision (remove outright, or keep with the presence
@@ -1069,13 +1071,11 @@ were reachable under the shipped defaults. The probes live in
   plan-phase removal they need is the same shape as
   `webextensions.WebExtensionsProbe.plan`.
 
-**Open question.** `w:commentReference` is removed on the object graph,
-not in the stream pass, so a raw `rewrite_docx_zip()` that removes the
-comments parts leaves the references behind
-(`COMMENT_REF_DANGLING`). The shipped pipeline runs the object-graph pass
-first, so no released output is affected and the sample corpus produces no
-new issue of that code -- but it is the same gap
-`clean_headers_footers` had, and it should move for the same reason.
+**Open question, now closed (Q1).** `w:commentReference` was removed on
+the object graph, not in the stream pass, so a raw `rewrite_docx_zip()`
+that removes the comments parts left the references behind
+(`COMMENT_REF_DANGLING`). It has moved, for the same reason
+`clean_headers_footers`' did; see the review closure below.
 
 **Differential gate.** The ten new settings are pinned off in
 `POST_P1_SETTINGS`, like the P5 ones: the frozen pre-P1 copy predates them
@@ -1242,6 +1242,123 @@ own behavior test and its own commit; the numbering is the review's.
   `editor.write(root)`, which keeps the cache valid, while a raw
   `editor.data` assignment still drops it. Goldens and the differential
   gate are unchanged.
+
+## P6 review closure (F1-F11, D1, Q1)
+
+Twelve findings from the re-review of P6, each shipped with a behavior
+test. Two of them (F5 and the one renumbered here as D1) changed a
+decision rather than a line of scrub code.
+
+- **F1 fonts referenced only from the style table.** The plan-phase
+  reference scan skipped `word/styles.xml` entirely, so a font named only
+  by `w:docDefaults/w:rPr/w:rFonts` or by a style's own `w:rPr` counted as
+  unreferenced and `clean_font_fingerprint` pruned it out of the font
+  table. The scan now reads the style-definition parts for *fonts* while
+  still discarding their style-id contribution -- a style table defines
+  styles, and counting its own `w:pStyle` would make every style its own
+  referrer and prune nothing. `word/stylesWithEffects.xml` is treated the
+  same way, and is why the scrub was not a fixed point: it was scanned
+  for font references and then deleted, so a second pass lost the only
+  reference to `Courier` and pruned it. The `default` scrub of the v2
+  fixture is now byte-identical on a second run.
+- **F2 `w:numStyleLink`/`w:styleLink`.** An `w:abstractNum` in
+  `word/numbering.xml` points at the list style that owns its numbering,
+  and that is routinely the *only* reference the style has. Both tags now
+  count as style references, and `validate_package` checks them too --
+  including in `word/numbering.xml`, which is not a story part and so was
+  never reached by `_check_style_refs`.
+- **F3 chartEx category labels.** `is_label_text` knew `c:v` in a string
+  cache and `a:t`, but not `cx:pt`, the element a modern chartEx part
+  spells its category labels with -- so a chart axis reading a person's
+  name shipped through `clean_chart_labels`. A `cx:pt` under a
+  `cx:strDim` is label text; under a `cx:numDim` it stays a plotted
+  number. Golden delta: `kitchen_sink_v2_default` and `_maximum` now carry
+  empty `cx:pt` elements where they pinned `London` and `New York`; the
+  balanced golden is unchanged (`clean_chart_labels` is off there).
+- **F4 the two Word privacy flags are removed, not set.** `clean_editor_state`
+  set `w:removePersonalInformation` and `w:removeDateAndTime` to true.
+  Word honours them by rewriting every revision's author to "Author" and
+  dropping every `w:date` on the reviewer's next save -- which is exactly
+  Marcut's own audit trail, since the redaction is written as
+  `w:ins`/`w:del` track changes. Trading that for a flag Word would apply
+  on a save the reviewer may never make is not a trade Marcut gets to
+  make, so the flags go out with the rest of the editor state.
+  `METADATA_HARDENING.md` and the report glossary say so, and say what
+  removing `w:trackRevisions` means: the reviewer's own later edits are no
+  longer tracked automatically until they turn track changes back on.
+- **F6 `pid` renumbering.** The R4 retention deletes every custom property
+  that is not an MSIP label and kept the survivors' original `pid`
+  values, so a label that had been at `pid` 7 stayed there with nothing at
+  2..6 -- a gap Word repairs. The survivors are renumbered from 2.
+- **F7 the glossary's own headers and footers.** `clean_headers_footers`
+  was documented as covering `word/glossary/header*`, but every prefix
+  test matched `word/header*` only. The prefixes are one constant
+  (`probes/_util.HEADER_FOOTER_PART_PREFIXES`) that the probe, the
+  part-removal rule and the settings-attribution helper share, and the
+  glossary parts are in it -- which brings their `w:headerReference` into
+  the `w:sectPr` pruning as well, since the plan resolves the
+  relationship ids from the `.rels` parts.
+- **F8 custom theme colour names.** `clean_theme_identity` deleted `@name`
+  from `a:srgbClr`, which never carries one. A custom palette's colour
+  names live on `a:custClr` inside `a:custClrLst`, and those are what name
+  a firm's brand guide. The inspect side reports them too.
+- **F9/Q1 comment markers move to the stream pass.**
+  `comments.CommentMarkersProbe` resolves the surviving comment ids in the
+  plan phase and the stream pass prunes every
+  `w:commentReference`/`w:commentRangeStart`/`w:commentRangeEnd` naming
+  one that is gone, so a bare `rewrite_docx_zip()` no longer produces
+  `COMMENT_REF_DANGLING`. `MetadataHardener` keeps its object-graph pass
+  (it still runs first in the pipeline) and the two are idempotent
+  together. The `_OBJECT_GRAPH_OWNED_CODES` exclusion is gone from
+  `tests/test_package_part_probes.py`, and the differential gate carries
+  the deepening as a fourth composable P6 exception.
+- **F10 glossary styles.** `clean_style_fingerprint` matched
+  `word/styles.xml` exactly, so a glossary that survives `clean_glossary`
+  kept its own latent-style table, style rsids, personal-mail flags and
+  leftover template styles. `word/glossary/styles.xml` is scrubbed the
+  same way now.
+- **F11 one plan-phase pass.** The bookmark scan and the style/font
+  reference scan each made a full pass over the package's XML parts, so
+  `word/document.xml` -- routinely the largest XML part -- was read and
+  parsed twice before a single entry was streamed. `probes/plan_scan.py`
+  is that single pass, shared through a cache keyed on the *identity* of
+  the settings object it was computed for, because a probe's
+  `plan(zin, items, settings)` signature gives it nowhere else to put a
+  value another probe wants. Both old entry points stay as one-line
+  delegations, and the memory bound is unchanged. A parse counter pins it.
+- **D1 the built-in style list is gone.** `BUILT_IN_STYLE_IDS` was a
+  transcribed ~150 of the ~370 ECMA-376 built-ins and globally
+  permissive: it accepted `Heading1` in a document with no headings and
+  no latent-style table, which is the dangling reference the check exists
+  to find. A reference now resolves against the document's *own*
+  `w:style` definitions, its own `w:lsdException` names, and the linked
+  `<id>Char` half of each -- the `FootnoteTextChar` shape Word writes
+  without declaring. An issue the *input* already had is suppressed where
+  it belongs, in the baseline diff every caller computes
+  (`scrub_metadata_only`, `_baseline_issues`). On the sample corpus that
+  is the one `MSA Proposal 2MB.docx` `FootnoteReference` (the file
+  declares no `w:latentStyles` at all) and four `SPA_ov*` `w:styleLink`
+  ids their own `styles.xml` never defines.
+
+## P5 follow-ups (NF1, NF2)
+
+Two lower-severity findings from the same re-review, on the P5 field
+parser:
+
+- **NF1 a wrapper field's cache.** `{ IF { DOCPROPERTY Author } = "x" "a"
+  "b" }` computes its result *from* the field nested in its instruction.
+  `clean_identity_fields` replaced the nested `DOCPROPERTY` and left the
+  `IF`'s own cached result -- the same author's name, still the visible
+  document text. A wrapper (`IF`, `QUOTE`, `COMPARE`, `=`) holding a
+  nested identity field whose cache is a secret now has its cache emptied
+  and marked `w:dirty`, so Word recomputes it from the scrubbed
+  instruction on open. Containment is resolved *before* any replacement,
+  since replacing detaches the runs it reads.
+- **NF2 `w:moveFrom`.** `fields.replace_field_with_text` tested only for
+  `w:del` when deciding whether the replacement run carries `w:delText`
+  or `w:t`. The source half of a tracked move is a deletion as far as run
+  content goes, so scrubbing an identity field inside a `w:moveFrom`
+  emitted `w:t` there -- markup Word rejects.
 
 ## Deferred from the P2 review (do not implement without re-scoping)
 
