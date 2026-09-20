@@ -969,8 +969,10 @@ The Editing Sessions section, replacing the last placeholder.
 
 | File | Owns |
 |---|---|
-| `Analysis/SessionMapModel.swift` | The pure reducer: `paragraph_sessions_rle` -> runs, `paragraph_parts` -> tick boundaries, the 12-hue cycling palette, the largest-session share, the narrow-run merge, and `SessionMetric` (what the bar chart plots) |
-| `Components/SessionStripView.swift` | The `Canvas` strip: one column per paragraph, hover -> paragraph -> popover, click to pin, hatched grey for unattributed text, part ticks |
+| `Analysis/SessionMapModel.swift` | The pure reducer: `paragraph_sessions_rle` -> runs, `paragraph_parts` -> tick boundaries and placed part labels, the 12-hue cycling palette, the largest-session share, the narrow-run merge, the bar-chart label definition, and `SessionMetric` (what the bar chart plots) |
+| `Components/SessionStripRenderer.swift` | The strip's drawing routine as a pure value, painting through `SessionStripSurface` -- a protocol whose only clipping verb is a layer, so a test can record every rectangle the strip paints |
+| `Components/SessionStripFocus.swift` | What hover and pin mean together: the outlined paragraph, whether the popover is open, and the one-line hover caption |
+| `Components/SessionStripView.swift` | The `Canvas` strip: one column per paragraph, hover -> caption, click -> pinned popover anchored to that column, hatched grey for unattributed text, part ticks and their labels |
 | `Sections/SessionsSectionView.swift` | The summary (count, root rsid, largest share, sessions with tracked changes, ordering caveat, truncation/unlisted notices), the strip, the Swift Charts `BarMark` legend with its metric toggle, and the ten-column session `Table` |
 
 What the section is careful about, throughout: an rsid identifies **a save, not a
@@ -985,6 +987,40 @@ The session map describes the **input document**: rsids are written by the
 producing application and Marcut's scrub does not rewrite them, so the map is
 built once and shown in both snapshots, labelled "(input document)".
 
+Three rules the strip follows, each of which was a review finding:
+
+- **Clipping is a layer, never a second `clip` call.** `GraphicsContext.clip`
+  *accumulates* -- a second clip intersects with the first rather than replacing
+  it, so the hatch's "reset" clip confined every later run to the unattributed
+  run's rectangle. The renderer paints through `SessionStripSurface`, whose only
+  clipping verb is `clipped(to:)` (a `drawLayer`), so the broken form cannot be
+  written.
+- **Ties in the narrow-run merge go to the session.** A merged block takes the
+  session owning the most paragraphs in it; between two sessions the lower index
+  wins, and unattributed text wins a block only when it *outweighs* every session
+  in it. A tie going to "no session" would claim less than the data supports.
+- **An index `sessions[]` does not describe is not a session.** A report can
+  attribute a paragraph to session 7 and never describe session 7. Those runs are
+  hatched like unattributed text, the caption and popover say the index is not
+  described rather than printing "Session 7" over five blank fields, and the
+  section summary carries a notice row.
+
+Hover and pin are two registers, not one (F3): hovering writes a one-line caption
+under the strip -- cheap, no window, no focus change -- and a click *pins* a
+paragraph, which is what opens the popover, anchored to that paragraph's own
+column. A popover presented on hover takes key focus, which ends the hover that
+opened it, so the old form flickered. Clicking the pinned column again unpins it.
+Bars in the chart are selectable the way the caption says they are: a
+`chartOverlay` tap maps y back to the bar's label through the one
+`SessionMapModel.barLabel` definition and calls `toggleSession`.
+
+Two things are cached rather than recomputed per frame: the session map itself is
+keyed on the view model's generation alone (it describes the input document in
+both snapshots, and the search box filters only the table), and the width-merged
+runs the canvas paints are cached on (generation, width) -- `onContinuousHover`
+re-draws on every mouse move, and merging thousands of runs per frame is the kind
+of cost that only shows up on a real document.
+
 ## Deviations from the plan (S5)
 
 - **The contract has no `samples[]`.** `inventory_schema.SessionMap` carries
@@ -996,6 +1032,11 @@ built once and shown in both snapshots, labelled "(input document)".
   P7 emits it; until then it says "no sample" and explains why. **P7 should add
   `samples: List[SessionSample]` (`paragraph_index`, `session_index`, `excerpt`)
   to `SessionMap`**, budgeted like every other sample list.
+- **Part labels are placed at their ticks, and dropped when crowded.** The plan
+  shows a row of part names under the strip. Evenly spaced names sit under parts
+  they do not name, which is worse than no label, so each label sits at its own
+  tick (clamped inside the strip) and a label closer than 56 points to the last
+  one placed is dropped rather than overprinted.
 - **Hover state lives in `SessionStripView`, not on the view model.** The plan
   names `vm.hoveredParagraphIndex`. `onContinuousHover` fires on every mouse
   move, and hover state on the section would re-evaluate the bar chart and the
@@ -1023,6 +1064,54 @@ built once and shown in both snapshots, labelled "(input document)".
 - **Sessions do not follow the Before/After picker.** There is no After side to
   measure: the scrub does not rewrite rsids. The search box does filter the
   table (by rsid and author) the way it filters every other insight section.
+
+## S5 review closure (2026-09-19)
+
+Every finding from the S5 code review fixed, each in its own commit with its own
+test:
+
+- **F1 -- the strip rendered mostly blank after any unattributed text.**
+  `GraphicsContext.clip` accumulates, so the hatch's "reset" clip intersected
+  with the run's rectangle and confined every later fill to it. The drawing
+  routine moved to a pure `SessionStripRenderer` painting through
+  `SessionStripSurface`, whose only clipping verb is a layer; a recording surface
+  asserts that every run after an unattributed one still paints and that the
+  hatch is the only thing drawn clipped.
+- **F2 -- the strip re-merged its runs on every frame.** `onContinuousHover`
+  re-draws on every mouse move. The merge moved onto the view model, cached on
+  (generation, width), with a counter the test asserts against.
+- **F3 -- the popover was presented on hover.** A popover takes key focus, which
+  ends the hover that opened it. Hover now writes an inline caption under the
+  strip; the popover belongs to a pinned paragraph and is anchored to that
+  paragraph's column. `SessionStripFocus` holds the meaning of the two registers
+  together and is what the test drives.
+- **F4 -- an RLE index with no `sessions[]` entry painted a real colour** and
+  captioned itself "Session 7" over five blank fields. Those runs are hatched,
+  the caption and popover say the index is not described by the report, and the
+  summary carries a notice row.
+- **F5 -- the merge tie-break contradicted its own doc comment.** It seeded the
+  contest with the unattributed weight and compared with a strict `>`, so an
+  unattributed tie beat every session. Sessions now compete among themselves
+  (lower index wins) and unattributed wins only outright.
+- **F6 -- `ExplorerSection.isImplemented`/`plannedPhase` were dead** once S5
+  landed the last section, and the tests covering them asserted `true == true`.
+  Both deleted; the sidebar coverage test asserts the sessions badge against real
+  rows instead.
+- **F7 -- the bar chart was not selectable** though its caption said the bars
+  were the control and `toggleSession` had no caller at all. A `chartOverlay` tap
+  maps y back to the bar's label through `SessionMapModel.barLabel` and calls it.
+- **F8 -- `isBusyForPythonWork` mixed `@Published` terms with a plain property**
+  on `BatchCoordinator`, so a run starting or finishing changed the gate without
+  telling SwiftUI. The coordinator mirrors `processingTasks` into a `@Published`
+  property from that dictionary's own `didSet`.
+- **F9 -- the session map was keyed on (generation, criteria, snapshot)** though
+  it depends on the generation alone, so every keystroke in the search box
+  rebuilt the whole strip.
+- **F10 -- part labels were evenly spaced regardless of their ticks**, so a label
+  could sit under a part it did not name. Each label sits at its tick, clamped
+  inside the strip, and crowded labels are dropped rather than overprinted.
+
+Swift suite after the closure: 363 tests, 4 skipped, 0 failures.
 
 ## S3 review closure (2026-09-19)
 

@@ -252,14 +252,18 @@ file. This section draws the document as a horizontal strip, one column per
 paragraph in document order, coloured by the session that wrote it -- so a
 document assembled from several sittings, or from someone else's file, looks
 different at a glance from one written in one pass. Hovering a column names the
-paragraph, its package part, the session's rsid, its authors and any date the
-document associates with it; clicking pins that popover. Hatched grey is text
-carrying no rsid at all, and vertical ticks mark where one part's paragraphs end
-and the next part's begin.
+paragraph, its package part and the session that wrote it on one line under the
+strip; clicking a column pins it and opens a panel with the session's rsid, its
+authors and any date the document associates with it. Clicking the pinned column
+again unpins it. Hatched grey is text carrying no rsid at all -- or, occasionally,
+text attributed to a session the report does not describe, which the caption says
+in as many words. Vertical ticks mark where one part's paragraphs end and the
+next part's begin, each labelled underneath.
 
 Underneath, a bar per session shows how much it did -- characters written, text
-deleted, paragraphs touched or tracked changes, whichever you pick -- and
-selecting one dims the other sessions in the strip. The table lists every
+deleted, paragraphs touched or tracked changes, whichever you pick. Clicking a
+bar selects that session and dims the others in the strip; clicking it again
+clears the selection. The table lists every
 session with its rsid, whether it is the document's root session, whether
 `settings.xml` declares it, its character, paragraph, run and formatting-change
 counts, its authors and its date hint. **Reveal** shows the same rsid in
