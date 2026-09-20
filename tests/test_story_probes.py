@@ -312,6 +312,40 @@ class TestFieldParser:
         ))
         assert found[0].arguments == ["\\\\host\\a b\\x.docx"]
 
+    def test_a_flag_switch_does_not_swallow_the_next_token(self):
+        """``index += 2`` for every switch ate the token after a flag."""
+        from marcut.docx_pkg.fields import iter_fields
+
+        found = iter_fields(_fragment(
+            '<w:p><w:fldSimple w:instr=" FILENAME \\p \\* MERGEFORMAT">'
+            "<w:r><w:t/></w:r></w:fldSimple></w:p>"
+        ))
+        assert found[0].arguments == []
+
+    def test_a_path_after_a_flag_switch_is_still_an_argument(self):
+        from marcut.docx_pkg.fields import iter_fields
+
+        found = iter_fields(_fragment(
+            '<w:p><w:fldSimple w:instr=" INCLUDEPICTURE \\p '
+            '&quot;C:\\pics\\a.png&quot;">'
+            "<w:r><w:t/></w:r></w:fldSimple></w:p>"
+        ))
+        # \\p is a flag, so the path after it is the field's own argument --
+        # and the path is the whole point of reading this field.
+        assert found[0].arguments == ["C:\\pics\\a.png"]
+
+    def test_merge_format_is_never_reported_as_a_location(self, tmp_path):
+        from marcut.docx_pkg.probes.story import IdentityFieldsProbe
+
+        path = build_docx(
+            str(tmp_path / "switch_args.docx"),
+            '<w:p><w:fldSimple w:instr=" INCLUDEPICTURE '
+            '&quot;C:\\pics\\a.png&quot; \\p \\* MERGEFORMAT">'
+            "<w:r><w:t/></w:r></w:fldSimple></w:p>",
+        )
+        findings, _ctx = inspect_with(IdentityFieldsProbe(), path)
+        assert findings[0].location_values == ["C:\\pics\\a.png"]
+
 
 class TestIdentityFields:
     def test_inspect_lists_instruction_and_cache(self, fields_docx):

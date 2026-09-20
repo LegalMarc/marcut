@@ -32,10 +32,12 @@ from dataclasses import dataclass, field as dataclass_field
 from typing import Any, List, Optional
 
 __all__ = [
+    "SWITCHES_WITH_ARGUMENT",
     "FieldInstance",
     "clear_field_cache",
     "field_keyword",
     "is_switch",
+    "switch_takes_argument",
     "iter_fields",
     "replace_field_with_text",
     "set_instruction",
@@ -54,6 +56,21 @@ _DEL_TEXT = f"{{{_W}}}delText"
 _RPR = f"{{{_W}}}rPr"
 _DIRTY = f"{{{_W}}}dirty"
 _XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+#: Word field switches that take a following argument. The general
+#: formatting switches (``\\*`` a format, ``\\@`` a date-time picture,
+#: ``\\#`` a numeric picture) always do; the rest are the field-specific
+#: ones whose argument is a quoted string (``\\l "_Toc4"`` an anchor,
+#: ``\\o "tip"`` a tooltip, ``\\t "_blank"`` a target frame, ``\\b``/``\\d``/
+#: ``\\f``/``\\s`` in TOC and INDEX). Every other switch -- ``\\p``, ``\\c``,
+#: ``\\h``, ``\\n``, ``\\u``, ``\\z``, ``\\m``, ``\\!`` -- is a flag and takes
+#: none. A handful (``\\f`` in REF, ``\\c`` in INDEX) differ per keyword;
+#: the set is the common reading, and the parsers here only ever consume a
+#: *following non-switch* token, so a wrong guess costs one token, never a
+#: switch.
+SWITCHES_WITH_ARGUMENT = frozenset({
+    "\\*", "\\@", "\\#", "\\b", "\\d", "\\f", "\\l", "\\o", "\\s", "\\t",
+})
 
 #: Guards a pathological document: a field nested this deep is malformed,
 #: and the stack is not worth growing for it.
@@ -109,7 +126,10 @@ class FieldInstance:
         while index < len(tokens):
             token = tokens[index]
             if is_switch(token):
-                index += 2  # skip the switch and whatever it takes
+                index += 1
+                if switch_takes_argument(token) and index < len(tokens) \
+                        and not is_switch(tokens[index]):
+                    index += 1
                 continue
             arguments.append(token)
             index += 1
@@ -124,6 +144,17 @@ def is_switch(token: str) -> bool:
     switch drops the very path this module exists to find.
     """
     return len(token) == 2 and token.startswith("\\")
+
+
+def switch_takes_argument(token: str) -> bool:
+    """Does this switch consume the token after it?
+
+    ``FILENAME \\p \\* MERGEFORMAT`` has no arguments: ``\\p`` is a flag and
+    ``MERGEFORMAT`` belongs to ``\\*``. Skipping two tokens for *every*
+    switch swallowed the argument after a flag -- the filename after
+    ``\\p``, the anchor after ``\\h``.
+    """
+    return token.lower() in SWITCHES_WITH_ARGUMENT
 
 
 def field_keyword(instruction: str) -> str:
