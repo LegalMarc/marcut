@@ -482,3 +482,389 @@ def _inject_mail_merge(path: str) -> None:
 def _write_document_xml(path: str, root: ET.Element) -> None:
     updated_doc = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     _patch_zip(path, {"word/document.xml": updated_doc})
+
+
+# =========================================================================
+# Kitchen sink v2: the P5 story-part surfaces
+# =========================================================================
+#
+# `build_kitchen_sink_v2_docx` is the v1 fixture plus everything
+# `probes/story.py`'s P5 probes own -- bookmarks, field codes and caches,
+# editing permissions, paragraph ids, original image filenames, paste
+# provenance, imported content, SmartArt and proofing marks. It is a
+# separate builder, and has its own goldens, deliberately: the v1 fixture
+# and its two snapshots are the parity gate for the docx_io package split
+# and must not move.
+
+W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml"
+W15_NS = "http://schemas.microsoft.com/office/word/2012/wordml"
+WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+WP15_NS = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing"
+DGM_NS = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+
+#: The identity values the v2 fixture hides in the P5 surfaces. Each is a
+#: distinct, greppable literal so a test can assert on exactly one.
+V2_VALUES = {
+    "permission_editor": "jane.partner@example.com",
+    "filename_cache": "C:\\Users\\jane\\Matters\\Acme\\draft.docx",
+    "author_cache": "Jane Partner",
+    "include_path": "\\\\fileserver\\matters\\acme\\terms.docx",
+    "date_cache": "3 March 2024",
+    "picture_name": "Screenshot 2025-01-02 at 3.42 PM.png",
+    "vml_title": "acme-logo-final-v3.png",
+    "smart_tag_text": "Priya Raman",
+    "custom_xml_text": "MATTER-2024-0199",
+    "sdt_tag": "crm_client_4471",
+    "alt_chunk_email": "paralegal@example.com",
+    "web_video": "https://video.example/embed/9f2",
+    "smartart_name": "Dmitri Volkov",
+    "sub_doc_target": "file:///Volumes/matters/acme/sub.docx",
+    "referenced_toc": "_Toc900100",
+    "unreferenced_toc": "_Toc900200",
+    "user_bookmark": "Acme_Matter_2024",
+    "para_id": "1A2B3C4D",
+    "para_id_parent": "5E6F7A8B",
+}
+
+
+def build_kitchen_sink_v2_docx(path: str) -> None:
+    """The v1 fixture plus every P5 story-part surface. Deterministic."""
+    build_kitchen_sink_docx(path)
+    _inject_goback_and_hlk_bookmarks(path)
+    _inject_perm_start(path)
+    _inject_identity_fields(path)
+    _inject_filename_field_with_cached_path(path)
+    _inject_para_ids(path)
+    _inject_drawing_names(path)
+    _inject_smart_tag_and_custom_xml(path)
+    _inject_web_settings_divs(path)
+    _inject_alt_chunk(path)
+    _inject_web_video(path)
+    _inject_smartart(path)
+    _inject_sub_doc(path)
+    _inject_proof_err_and_last_rendered_page_break(path)
+
+
+def _body_of(path: str):
+    root = ET.fromstring(_read_zip_entry(path, "word/document.xml"))
+    return root, root.find(_qn(W_NS, "body"))
+
+
+def _complex_field(parent, instruction: str, cache: str = "") -> None:
+    """A begin/instrText/separate/result/end field, split across two
+    instruction runs so the fixture exercises the rejoining parser."""
+    begin = ET.SubElement(parent, _qn(W_NS, "r"))
+    ET.SubElement(begin, _qn(W_NS, "fldChar"), {_qn(W_NS, "fldCharType"): "begin"})
+    midpoint = max(1, len(instruction) // 2)
+    for chunk in (instruction[:midpoint], instruction[midpoint:]):
+        run = ET.SubElement(parent, _qn(W_NS, "r"))
+        instr = ET.SubElement(run, _qn(W_NS, "instrText"))
+        instr.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+        instr.text = chunk
+    separate = ET.SubElement(parent, _qn(W_NS, "r"))
+    ET.SubElement(separate, _qn(W_NS, "fldChar"), {_qn(W_NS, "fldCharType"): "separate"})
+    if cache:
+        run = ET.SubElement(parent, _qn(W_NS, "r"))
+        ET.SubElement(run, _qn(W_NS, "t")).text = cache
+    end = ET.SubElement(parent, _qn(W_NS, "r"))
+    ET.SubElement(end, _qn(W_NS, "fldChar"), {_qn(W_NS, "fldCharType"): "end"})
+
+
+def _inject_goback_and_hlk_bookmarks(path: str) -> None:
+    """Word's own bookmarks, one referenced _Toc and one orphan, plus a
+    user-named bookmark that must survive."""
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    for index, name in enumerate((
+        "_GoBack", "_Hlk118825511",
+        V2_VALUES["referenced_toc"], V2_VALUES["unreferenced_toc"],
+        V2_VALUES["user_bookmark"],
+    ), start=700):
+        ET.SubElement(para, _qn(W_NS, "bookmarkStart"), {
+            _qn(W_NS, "id"): str(index), _qn(W_NS, "name"): name,
+        })
+        ET.SubElement(para, _qn(W_NS, "bookmarkEnd"), {_qn(W_NS, "id"): str(index)})
+
+    # A table-of-contents entry pointing at the first _Toc bookmark, which
+    # is what makes it load-bearing and keeps it out of the removal.
+    toc_para = ET.SubElement(body, _qn(W_NS, "p"))
+    link = ET.SubElement(toc_para, _qn(W_NS, "hyperlink"), {
+        _qn(W_NS, "anchor"): V2_VALUES["referenced_toc"],
+    })
+    run = ET.SubElement(link, _qn(W_NS, "r"))
+    ET.SubElement(run, _qn(W_NS, "t")).text = "1. Background"
+    _write_document_xml(path, root)
+
+
+def _inject_perm_start(path: str) -> None:
+    root, body = _body_of(path)
+    ET.SubElement(body, _qn(W_NS, "permStart"), {
+        _qn(W_NS, "id"): "800", _qn(W_NS, "ed"): V2_VALUES["permission_editor"],
+    })
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    ET.SubElement(run, _qn(W_NS, "t")).text = "Editable by the named reviewer only."
+    ET.SubElement(body, _qn(W_NS, "permEnd"), {_qn(W_NS, "id"): "800"})
+    _write_document_xml(path, root)
+
+
+def _inject_identity_fields(path: str) -> None:
+    """AUTHOR and USERNAME with caches, an INCLUDETEXT naming a UNC path,
+    and a DATE field whose cache is a stale timestamp."""
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    _complex_field(para, " AUTHOR ", V2_VALUES["author_cache"])
+    _complex_field(para, " USERNAME ", V2_VALUES["author_cache"])
+    _complex_field(
+        para, f' INCLUDETEXT "{V2_VALUES["include_path"]}" \\* MERGEFORMAT ', ""
+    )
+
+    date_para = ET.SubElement(body, _qn(W_NS, "p"))
+    fld = ET.SubElement(date_para, _qn(W_NS, "fldSimple"), {
+        _qn(W_NS, "instr"): ' SAVEDATE \\@ "d MMMM yyyy" ',
+    })
+    run = ET.SubElement(fld, _qn(W_NS, "r"))
+    ET.SubElement(run, _qn(W_NS, "t")).text = V2_VALUES["date_cache"]
+    _write_document_xml(path, root)
+
+
+def _inject_filename_field_with_cached_path(path: str) -> None:
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    _complex_field(para, " FILENAME \\p ", V2_VALUES["filename_cache"])
+    _write_document_xml(path, root)
+
+
+def _inject_para_ids(path: str) -> None:
+    """Paragraph ids on two paragraphs, and a commentsExtended part whose
+    comment joins to them by those ids."""
+    root, body = _body_of(path)
+    for para_id, text in (
+        (V2_VALUES["para_id"], "Paragraph with a stable id."),
+        (V2_VALUES["para_id_parent"], "Parent paragraph with a stable id."),
+    ):
+        para = ET.SubElement(body, _qn(W_NS, "p"), {
+            _qn(W14_NS, "paraId"): para_id,
+            _qn(W14_NS, "textId"): "77777777",
+        })
+        run = ET.SubElement(para, _qn(W_NS, "r"))
+        ET.SubElement(run, _qn(W_NS, "t")).text = text
+    _write_document_xml(path, root)
+
+    comments_extended = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w15:commentsEx xmlns:w15="' + W15_NS.encode() + b'" xmlns:w="' + W_NS.encode() + b'">'
+        b'<w15:commentEx w15:paraId="' + V2_VALUES["para_id"].encode()
+        + b'" w15:paraIdParent="' + V2_VALUES["para_id_parent"].encode()
+        + b'" w15:done="0"/>'
+        b'</w15:commentsEx>'
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/commentsExtended.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdCommentsExtended",
+        "http://schemas.microsoft.com/office/2011/relationships/commentsExtended",
+        "commentsExtended.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {"word/commentsExtended.xml": comments_extended},
+    )
+
+
+def _inject_drawing_names(path: str) -> None:
+    """A drawing whose names are the source filenames, a VML image with an
+    o:title, and an externally linked blip (a real External relationship,
+    or the package would fail validation with a dangling r:link)."""
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdLinkedImage",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+        "file:///Volumes/matters/acme/logo.png", target_mode="External",
+    )
+    _patch_zip(path, {"word/_rels/document.xml.rels": doc_rels})
+
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    drawing = ET.SubElement(run, _qn(W_NS, "drawing"))
+    inline = ET.SubElement(drawing, _qn(WP_NS, "inline"))
+    ET.SubElement(inline, _qn(WP_NS, "docPr"), {
+        "id": "10", "name": V2_VALUES["picture_name"], "descr": "screenshot of the portal",
+    })
+    graphic = ET.SubElement(inline, _qn(A_NS, "graphic"))
+    graphic_data = ET.SubElement(graphic, _qn(A_NS, "graphicData"))
+    pic = ET.SubElement(graphic_data, _qn(PIC_NS, "pic"))
+    nv_pic_pr = ET.SubElement(pic, _qn(PIC_NS, "nvPicPr"))
+    ET.SubElement(nv_pic_pr, _qn(PIC_NS, "cNvPr"), {
+        "id": "11", "name": V2_VALUES["picture_name"],
+    })
+    blip_fill = ET.SubElement(pic, _qn(PIC_NS, "blipFill"))
+    ET.SubElement(blip_fill, _qn(A_NS, "blip"), {_qn(R_NS, "link"): "rIdLinkedImage"})
+
+    vml_para = ET.SubElement(body, _qn(W_NS, "p"))
+    vml_run = ET.SubElement(vml_para, _qn(W_NS, "r"))
+    pict = ET.SubElement(vml_run, _qn(W_NS, "pict"))
+    shape = ET.SubElement(pict, _qn(V_NS, "shape"))
+    ET.SubElement(shape, _qn(V_NS, "imagedata"), {_qn(O_NS, "title"): V2_VALUES["vml_title"]})
+    _write_document_xml(path, root)
+
+
+def _inject_smart_tag_and_custom_xml(path: str) -> None:
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    smart_tag = ET.SubElement(para, _qn(W_NS, "smartTag"), {
+        _qn(W_NS, "uri"): "urn:schemas-microsoft-com:office:smarttags",
+        _qn(W_NS, "element"): "PersonName",
+    })
+    run = ET.SubElement(smart_tag, _qn(W_NS, "r"))
+    ET.SubElement(run, _qn(W_NS, "t")).text = V2_VALUES["smart_tag_text"]
+
+    custom_para = ET.SubElement(body, _qn(W_NS, "p"))
+    custom = ET.SubElement(custom_para, _qn(W_NS, "customXml"), {
+        _qn(W_NS, "uri"): "urn:acme:matter", _qn(W_NS, "element"): "MatterNumber",
+    })
+    custom_run = ET.SubElement(custom, _qn(W_NS, "r"))
+    ET.SubElement(custom_run, _qn(W_NS, "t")).text = V2_VALUES["custom_xml_text"]
+
+    sdt = ET.SubElement(body, _qn(W_NS, "sdt"))
+    sdt_pr = ET.SubElement(sdt, _qn(W_NS, "sdtPr"))
+    ET.SubElement(sdt_pr, _qn(W_NS, "alias"), {_qn(W_NS, "val"): "Client name"})
+    ET.SubElement(sdt_pr, _qn(W_NS, "tag"), {_qn(W_NS, "val"): V2_VALUES["sdt_tag"]})
+    ET.SubElement(sdt_pr, _qn(W_NS, "id"), {_qn(W_NS, "val"): "441122"})
+    sdt_content = ET.SubElement(sdt, _qn(W_NS, "sdtContent"))
+    sdt_para = ET.SubElement(sdt_content, _qn(W_NS, "p"))
+    sdt_run = ET.SubElement(sdt_para, _qn(W_NS, "r"))
+    ET.SubElement(sdt_run, _qn(W_NS, "t")).text = "Acme Holdings"
+    _write_document_xml(path, root)
+
+
+def _inject_web_settings_divs(path: str) -> None:
+    """The HTML div tree Word writes into webSettings.xml after a web paste."""
+    web_settings = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<w:webSettings xmlns:w="' + W_NS.encode() + b'">'
+        b'<w:divs><w:div w:id="1959232004"><w:marLeft w:val="0"/>'
+        b'<w:divBdr><w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/></w:divBdr>'
+        b'</w:div></w:divs></w:webSettings>'
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/webSettings.xml",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdWebSettings",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/webSettings",
+        "webSettings.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {"word/webSettings.xml": web_settings},
+    )
+
+
+def _inject_alt_chunk(path: str) -> None:
+    """An MHT chunk carrying a mail header the redaction never scans."""
+    afchunk = (
+        b"MIME-Version: 1.0\r\n"
+        b"From: " + V2_VALUES["alt_chunk_email"].encode() + b"\r\n"
+        b"Subject: Acme terms, imported\r\n\r\n"
+        b"<html><body><p>Imported paragraph from the paralegal's email.</p>"
+        b"</body></html>"
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/afchunk.mht", "message/rfc822",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdAltChunk",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk",
+        "afchunk.mht",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {"word/afchunk.mht": afchunk},
+    )
+
+    root, body = _body_of(path)
+    ET.SubElement(body, _qn(W_NS, "altChunk"), {_qn(R_NS, "id"): "rIdAltChunk"})
+    _write_document_xml(path, root)
+
+
+def _inject_web_video(path: str) -> None:
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    drawing = ET.SubElement(run, _qn(W_NS, "drawing"))
+    inline = ET.SubElement(drawing, _qn(WP_NS, "inline"))
+    ET.SubElement(inline, _qn(WP15_NS, "webVideoPr"), {
+        "embeddedHtml": f'<iframe src="{V2_VALUES["web_video"]}"></iframe>',
+        "h": "225", "w": "400",
+    })
+    _write_document_xml(path, root)
+
+
+def _inject_smartart(path: str) -> None:
+    """A diagram data part whose text the redaction pipeline never scans."""
+    data = (
+        b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        b'<dgm:dataModel xmlns:dgm="' + DGM_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<dgm:ptLst><dgm:pt modelId="{0001}"><dgm:t><a:p><a:r><a:t>'
+        + V2_VALUES["smartart_name"].encode()
+        + b'</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+    )
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/diagrams/data1.xml",
+        "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml",
+    )
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdDiagramData",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData",
+        "diagrams/data1.xml",
+    )
+    _patch_zip(
+        path,
+        {"[Content_Types].xml": content_types, "word/_rels/document.xml.rels": doc_rels},
+        {"word/diagrams/data1.xml": data},
+    )
+
+
+def _inject_sub_doc(path: str) -> None:
+    doc_rels = _add_relationship(
+        _read_zip_entry(path, "word/_rels/document.xml.rels"),
+        "rIdSubDoc",
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument",
+        V2_VALUES["sub_doc_target"], target_mode="External",
+    )
+    _patch_zip(path, {"word/_rels/document.xml.rels": doc_rels})
+
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    ET.SubElement(para, _qn(W_NS, "subDoc"), {_qn(R_NS, "id"): "rIdSubDoc"})
+    _write_document_xml(path, root)
+
+
+def _inject_proof_err_and_last_rendered_page_break(path: str) -> None:
+    root, body = _body_of(path)
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    ET.SubElement(para, _qn(W_NS, "proofErr"), {_qn(W_NS, "type"): "spellStart"})
+    run = ET.SubElement(para, _qn(W_NS, "r"))
+    ET.SubElement(run, _qn(W_NS, "t")).text = "Kowalczyk"
+    ET.SubElement(para, _qn(W_NS, "proofErr"), {_qn(W_NS, "type"): "spellEnd"})
+    break_run = ET.SubElement(para, _qn(W_NS, "r"))
+    ET.SubElement(break_run, _qn(W_NS, "lastRenderedPageBreak"))
+    _write_document_xml(path, root)

@@ -35,6 +35,17 @@ _VARIANTS = [
 ]
 
 
+#: The v2 fixture (P5) and its own goldens: the v1 pair above is the
+#: parity gate for the docx_io package split and does not move, so the
+#: story-part surfaces P5 added get a separate builder and separate
+#: snapshots. ``maximum`` differs from the defaults only in the two date
+#: fields, which is exactly what the second snapshot pins.
+_V2_VARIANTS = [
+    ("kitchen_sink_v2_default", MetadataCleaningSettings()),
+    ("kitchen_sink_v2_maximum", MetadataCleaningSettings.from_preset("maximum")),
+]
+
+
 @pytest.fixture(scope="module")
 def kitchen_sink_path(tmp_path_factory):
     work_dir = tmp_path_factory.mktemp("docx_io_golden_kitchen_sink")
@@ -48,6 +59,59 @@ def test_kitchen_sink_matches_golden(kitchen_sink_path, golden_name, settings, t
     out_path = str(tmp_path / f"{golden_name}_output.docx")
     snapshot = harness.run_characterization(kitchen_sink_path, out_path, settings)
     harness.assert_matches_golden(golden_name, snapshot)
+
+
+@pytest.fixture(scope="module")
+def kitchen_sink_v2_path(tmp_path_factory):
+    work_dir = tmp_path_factory.mktemp("docx_io_golden_kitchen_sink_v2")
+    path = str(work_dir / "kitchen_sink_v2.docx")
+    fx.build_kitchen_sink_v2_docx(path)
+    return path
+
+
+@pytest.mark.parametrize(
+    "golden_name,settings", _V2_VARIANTS, ids=[v[0] for v in _V2_VARIANTS]
+)
+def test_kitchen_sink_v2_matches_golden(kitchen_sink_v2_path, golden_name, settings, tmp_path):
+    out_path = str(tmp_path / f"{golden_name}_output.docx")
+    snapshot = harness.run_characterization(kitchen_sink_v2_path, out_path, settings)
+    harness.assert_matches_golden(golden_name, snapshot)
+
+
+def test_v2_fixture_is_byte_deterministic(tmp_path):
+    path_a = str(tmp_path / "v2a.docx")
+    path_b = str(tmp_path / "v2b.docx")
+    fx.build_kitchen_sink_v2_docx(path_a)
+    fx.build_kitchen_sink_v2_docx(path_b)
+    with open(path_a, "rb") as fa, open(path_b, "rb") as fb:
+        assert fa.read() == fb.read()
+
+
+def test_v2_fixture_carries_every_p5_surface(kitchen_sink_v2_path):
+    """Guards the fixture itself: a golden that silently stopped covering a
+    surface would still pass its own snapshot comparison."""
+    import zipfile
+
+    with zipfile.ZipFile(kitchen_sink_v2_path) as zf:
+        names = set(zf.namelist())
+        document = zf.read("word/document.xml").decode("utf-8", "replace")
+    assert {
+        "word/afchunk.mht", "word/diagrams/data1.xml",
+        "word/webSettings.xml", "word/commentsExtended.xml",
+    } <= names
+    for marker in (
+        "_GoBack", "_Hlk118825511", fx.V2_VALUES["referenced_toc"],
+        fx.V2_VALUES["unreferenced_toc"], fx.V2_VALUES["user_bookmark"],
+        fx.V2_VALUES["permission_editor"], fx.V2_VALUES["author_cache"],
+        # The INCLUDETEXT instruction is deliberately split across two
+        # instrText runs, so only a fragment of the path is contiguous.
+        "fileserver", fx.V2_VALUES["date_cache"],
+        fx.V2_VALUES["picture_name"], fx.V2_VALUES["vml_title"],
+        fx.V2_VALUES["smart_tag_text"], fx.V2_VALUES["sdt_tag"],
+        fx.V2_VALUES["web_video"], fx.V2_VALUES["para_id"],
+        "proofErr", "lastRenderedPageBreak", "altChunk", "subDoc",
+    ):
+        assert marker in document, marker
 
 
 def test_fixture_is_byte_deterministic(tmp_path):

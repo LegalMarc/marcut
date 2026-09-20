@@ -38,6 +38,22 @@ from .zip_postprocess import PLACEHOLDER_OBJECT_TEXT
 from .settings import MetadataCleaningSettings
 
 
+#: The delimiters Word shows around a mail-merge field's cached value:
+#: guillemets in its own UI, angle brackets in documents produced by other
+#: tools. A cached result wrapped in them is a merge field whose
+#: instruction could not be read; anything else is a different field
+#: entirely and must not be converted into a merge placeholder.
+_MERGE_DISPLAY_DELIMITERS = (("\u00ab", "\u00bb"), ("<<", ">>"))
+
+
+def _looks_like_a_merge_display(display_text: str) -> bool:
+    text = (display_text or "").strip()
+    return any(
+        text.startswith(start) and text.endswith(end)
+        for start, end in _MERGE_DISPLAY_DELIMITERS
+    )
+
+
 class MetadataHardener:
     def __init__(
         self,
@@ -328,7 +344,18 @@ class MetadataHardener:
                         j += 1
 
                     name = self._parse_merge_field_name(instr_text)
-                    if name is None and display_text:
+                    if name is None and display_text and _looks_like_a_merge_display(display_text):
+                        # P5: the display-text fallback used to fire for
+                        # *any* complex field with a cached result, so an
+                        # AUTHOR or SAVEDATE field became a literal
+                        # ``<<Jane Partner>>`` / ``<<3 March 2024>>`` run --
+                        # it destroyed unrelated fields and wrote their
+                        # cached value out as plain text, which is the
+                        # opposite of scrubbing it. It now fires only when
+                        # the cache is itself wrapped in merge-field
+                        # delimiters, which is the case it was written for:
+                        # a merge field whose instruction this could not
+                        # read.
                         trimmed = display_text.strip()
                         trimmed = trimmed.replace("\u00ab", "").replace("\u00bb", "")
                         trimmed = trimmed.strip("<>").strip()

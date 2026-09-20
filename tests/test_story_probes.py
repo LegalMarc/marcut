@@ -882,3 +882,67 @@ class TestContentLeakageBudget:
         assert not [
             leak for leak in inventory.content_leakage if leak.kind == "alt_chunk"
         ]
+
+
+class TestMailMergeFallbackNarrowing:
+    """``hardening._convert_mail_merge_fields``' display-text fallback used
+    to fire for *any* complex field with a cached result, turning an AUTHOR
+    field into a literal ``<<Jane Partner>>`` run -- writing the cached
+    identity out as plain text, and doing it before ``clean_identity_fields``
+    could remove the field at all. It now fires only for a cache wrapped in
+    merge delimiters, which is the unreadable-instruction case it was for.
+    """
+
+    def test_a_non_merge_field_is_left_for_the_field_probes(self, tmp_path):
+        from marcut.docx_pkg.document import DocxMap
+
+        path = build_docx(
+            str(tmp_path / "merge.docx"),
+            "<w:p>" + _complex_field([" AUTHOR "], "Jane Partner") + "</w:p>",
+        )
+        dm = DocxMap.load(path)
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_mail_merge = True
+        dm.scrub_metadata(settings)
+        dm.harden_document(settings=settings)
+        out = str(tmp_path / "out.docx")
+        dm.save(out)
+        text = "".join(t.text or "" for t in document_root(out).iter(f"{{{W}}}t"))
+        assert "<<Jane Partner>>" not in text
+
+    def test_a_guillemet_cache_still_converts(self, tmp_path):
+        from marcut.docx_pkg.document import DocxMap
+
+        path = build_docx(
+            str(tmp_path / "merge2.docx"),
+            "<w:p>" + _complex_field([" UNREADABLE "], "«FirstName»") + "</w:p>",
+        )
+        dm = DocxMap.load(path)
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_mail_merge = True
+        dm.scrub_metadata(settings)
+        dm.harden_document(settings=settings)
+        out = str(tmp_path / "out2.docx")
+        dm.save(out)
+        text = "".join(t.text or "" for t in document_root(out).iter(f"{{{W}}}t"))
+        assert "<<FirstName>>" in text
+
+    def test_identity_field_survives_hardening_and_is_then_replaced(self, tmp_path):
+        from marcut.docx_pkg.document import DocxMap
+
+        path = build_docx(
+            str(tmp_path / "merge3.docx"),
+            "<w:p>" + _complex_field([" AUTHOR "], "Jane Partner") + "</w:p>",
+        )
+        dm = DocxMap.load(path)
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_mail_merge = True
+        settings.clean_identity_fields = True
+        dm.scrub_metadata(settings)
+        dm.harden_document(settings=settings)
+        out = str(tmp_path / "out3.docx")
+        dm.save(out)
+        root = document_root(out)
+        text = "".join(t.text or "" for t in root.iter(f"{{{W}}}t"))
+        instructions = "".join(t.text or "" for t in root.iter(f"{{{W}}}instrText"))
+        assert "Jane Partner" not in text and "AUTHOR" not in instructions
