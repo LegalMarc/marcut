@@ -151,12 +151,8 @@ struct MetadataExplorerView: View {
             ContentLeakageSectionView(viewModel: viewModel)
         case .package:
             PackageSectionView(viewModel: viewModel)
-
-        default:
-            PlaceholderSectionView(
-                section: viewModel.section,
-                count: viewModel.count(for: viewModel.section) ?? 0
-            )
+        case .sessions:
+            SessionsSectionView(viewModel: viewModel)
         }
     }
 

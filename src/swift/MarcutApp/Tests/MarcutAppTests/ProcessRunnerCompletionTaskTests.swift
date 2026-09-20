@@ -22,8 +22,7 @@ final class ProcessRunnerCompletionTaskTests: XCTestCase {
     func testProcessDocumentReturnsCompletionTaskThatOutlivesStopProcessing() async throws {
         let defaults = RedactionCharacterizationHarness.makeDefaults()
 
-        let tempDir
- = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 

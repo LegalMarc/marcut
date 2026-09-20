@@ -74,6 +74,45 @@ final class DocumentRedactionViewModel: ObservableObject {
     @Published var shouldShowFirstRunSetup: Bool = false
     @Published var isPythonInitializing: Bool = (AppDelegate.pythonRunner == nil)
     @Published var pythonInitializationError: String?
+
+    /// Seam for showing one inventory record in its explorer window.
+    ///
+    /// The real implementation opens (or re-fronts) the window through
+    /// `LifecycleUtils`, which needs an `NSApplication` and therefore does nothing
+    /// under `swift test`. Injecting it keeps the *decision* to show a window --
+    /// which is behavior (F2: a successful verification must land the reader on its
+    /// own Verification record, not leave them staring at the same report) --
+    /// testable without an application object.
+    var presentInventoryWindow: ((DocumentItem, MetadataInventoryStore.Kind) -> Bool)?
+
+    /// The observable mirror of `BatchCoordinator.processingTasks` being non-empty,
+    /// written by the coordinator itself whenever a run registers or finishes.
+    ///
+    /// F8: `isBusyForPythonWork` used to read the coordinator's plain property, so
+    /// the one term of that predicate that changes most often was the one term
+    /// SwiftUI was never told about. It is published here, next to the other three
+    /// terms, rather than by making the coordinator its own `ObservableObject` --
+    /// a nested observable would not reach the views that observe this view model.
+    @Published private(set) var hasInFlightProcessingTasks = false
+
+    /// True when another Python call is in flight or the runtime is not usable, so
+    /// starting one more would only queue behind it.
+    ///
+    /// F3: every Python call goes through one FIFO worker thread. The Metadata
+    /// Explorer's "Re-inspect Scrubbed Output" used to be gated only on *having* a
+    /// scrubbed output, so clicking it during a batch queued a call that sat there
+    /// until the 120 s bridge watchdog fired and reported a failure that was really
+    /// just a queue. This is the same predicate `ContentView`'s Extract Metadata
+    /// button is disabled by, defined once here and read by both, so the explorer
+    /// and the main window cannot drift apart on what "busy" means. `ContentView`
+    /// adds its own view-local `currentProcessingTask`/`isPreparing`/`isStopping` on
+    /// top -- state the explorer has no window onto.
+    var isBusyForPythonWork: Bool {
+        hasProcessingDocuments
+            || hasInFlightProcessingTasks
+            || isPythonInitializing
+            || pythonInitializationError != nil
+    }
     // XPC removed - CLI subprocess only
     // @Published var executionStrategy: OllamaExecutionStrategy = .direct
 
@@ -295,6 +334,9 @@ final class DocumentRedactionViewModel: ObservableObject {
         setBatchETA: { [weak self] eta in self?.batchETA = eta },
         didFinishMetadataReports: { [weak self] items in
             self?.autoOpenExplorerAfterMetadataReports(items)
+        },
+        publishHasInFlightProcessingTasks: { [weak self] inFlight in
+            self?.hasInFlightProcessingTasks = inFlight
         }
     )
 

@@ -118,7 +118,13 @@ struct PartPreviewView: View {
 
     @State private var loadedText: String?
     @State private var loadError: String?
-    @State private var imageData: Data?
+    /// The exported bytes, or the explicit "too large to decode" state (F4).
+    @State private var bytes: MetadataExplorerViewModel.BytesLoadResult = .unavailable
+
+    private var imageData: Data? {
+        if case let .bytes(data) = bytes { return data }
+        return nil
+    }
 
     private var part: InventoryPackagePart? {
         viewModel.selectedPart
@@ -153,7 +159,7 @@ struct PartPreviewView: View {
         .onChange(of: viewModel.selectedPartName) { _ in
             loadedText = nil
             loadError = nil
-            imageData = nil
+            bytes = .unavailable
             loadImageDataIfNeeded()
         }
         .onAppear { loadImageDataIfNeeded() }
@@ -222,14 +228,41 @@ struct PartPreviewView: View {
 
     @ViewBuilder
     private func preview(_ part: InventoryPackagePart) -> some View {
-        switch PartPreviewDecider.mode(for: part, data: imageData) {
-        case .text:
-            textPreview(part)
-        case let .image(format):
-            imagePreview(part, format: format)
-        case .hex:
-            hexPreview(part)
+        // F4: a part whose exported file is past the decode cap gets its own state.
+        // Falling through to the decoder produced "could not be decoded as an image"
+        // for a perfectly valid 40 MB PNG, which is both wrong and unactionable. A
+        // textual part still gets its text preview: `loadExportedText` reads its own,
+        // much smaller cap, so "too large for the image decoder" says nothing about it.
+        if case let .oversize(limit) = bytes, !PartPreviewDecider.isTextual(part) {
+            oversizePreview(limit: limit)
+        } else {
+            switch PartPreviewDecider.mode(for: part, data: imageData) {
+            case .text:
+                textPreview(part)
+            case let .image(format):
+                imagePreview(part, format: format)
+            case .hex:
+                hexPreview(part)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func oversizePreview(limit: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Too large to preview")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("This part's exported bytes exceed the "
+                + "\(MetadataExplorerViewModel.groupedDigits(limit))-byte preview limit, so Marcut does "
+                + "not decode them. A decompressed raster is many times its encoded size, and a forensic "
+                + "viewer must not be the thing that exhausts memory on a hostile document. The part's "
+                + "facts above still describe it, and Reveal in Finder shows the exported file itself.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("explorer.package.oversize")
     }
 
     @ViewBuilder
@@ -334,33 +367,74 @@ struct PartPreviewView: View {
     }
 
     /// The ImageIO property table for the exported bytes -- what the file itself
-    /// claims about its pixels, colour space and (when present) its EXIF.
+    /// claims about its pixels, colour space and (when present) its EXIF and GPS.
+    ///
+    /// F7: a nested dictionary (`{Exif}`, `{GPS}`, `{TIFF}` -- exactly the ones
+    /// worth reading in a forensic viewer) used to be flattened to its *key names*,
+    /// so the row read "DateTimeOriginal, Make, Model" and the camera, the date and
+    /// the coordinates never reached the screen. One level of values is flattened
+    /// instead, each sub-key as its own `Exif.DateTimeOriginal` row. Only one level:
+    /// a deeper dictionary is summarized rather than recursed, so a pathological
+    /// property tree cannot make this table unbounded.
     static func imageProperties(_ data: Data) -> [KeyValueRow] {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let raw = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else { return [] }
+        return propertyRows(raw)
+    }
+
+    /// The pure half of `imageProperties`, so the flattening is testable against a
+    /// synthetic property dictionary without an encoder in the loop.
+    static func propertyRows(_ raw: [String: Any]) -> [KeyValueRow] {
         var rows: [KeyValueRow] = []
-        for key in raw.keys.sorted() {
-            let value = raw[key]
-            let text: String
-            if let dictionary = value as? [String: Any] {
-                text = dictionary.keys.sorted().joined(separator: ", ")
+        // Sorted by the *displayed* label, not the raw key: `{Exif}` would otherwise
+        // sort after `PixelWidth` on its brace and the grid would read out of order.
+        for key in raw.keys.sorted(by: { Self.trimmedPropertyKey($0) < Self.trimmedPropertyKey($1) }) {
+            let label = Self.trimmedPropertyKey(key)
+            if let dictionary = raw[key] as? [String: Any] {
+                if dictionary.isEmpty {
+                    rows.append(KeyValueRow(label: label, value: "(empty)", isMonospaced: true))
+                    continue
+                }
+                for subKey in dictionary.keys.sorted() {
+                    rows.append(KeyValueRow(
+                        label: "\(label).\(Self.trimmedPropertyKey(subKey))",
+                        value: Self.propertyText(dictionary[subKey]),
+                        isMonospaced: true
+                    ))
+                }
             } else {
-                text = String(describing: value ?? "")
+                rows.append(KeyValueRow(label: label, value: Self.propertyText(raw[key]), isMonospaced: true))
             }
-            rows.append(KeyValueRow(
-                label: key.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: ""),
-                value: text,
-                isMonospaced: true
-            ))
         }
         return rows
+    }
+
+    private static func trimmedPropertyKey(_ key: String) -> String {
+        key.replacingOccurrences(of: "{", with: "").replacingOccurrences(of: "}", with: "")
+    }
+
+    /// One property value as text. An array is joined; a dictionary at this depth
+    /// (level two) is summarized by its keys rather than recursed into.
+    private static func propertyText(_ value: Any?) -> String {
+        switch value {
+        case let dictionary as [String: Any]:
+            return dictionary.keys.sorted().joined(separator: ", ")
+        case let array as [Any]:
+            return array.map { Self.propertyText($0) }.joined(separator: ", ")
+        case let string as String:
+            return string
+        case .none:
+            return ""
+        case let other?:
+            return String(describing: other)
+        }
     }
 
     /// Reads the exported bytes once per selection, capped, so the preview decision
     /// and the image both work from the same buffer.
     private func loadImageDataIfNeeded() {
-        guard let part, imageData == nil else { return }
-        imageData = viewModel.loadExportedBytes(forPart: part)
+        guard let part, case .unavailable = bytes else { return }
+        bytes = viewModel.loadExportedBytes(forPart: part)
     }
 }

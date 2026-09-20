@@ -51,8 +51,13 @@ struct ExplorerActions {
     /// `.postScrubInspect` ("Verification") record. `nil` when this explorer has no
     /// scrubbed output to verify.
     var reinspectScrubbedOutput: (() async -> Bool)?
+    /// Whether the app is already busy with Python work. F3: every Python call goes
+    /// through one FIFO worker thread, so a re-inspection queued behind a batch sits
+    /// there until the 120 s bridge watchdog fires and reports a failure that was
+    /// really just a queue. `DocumentRedactionViewModel.isBusyForPythonWork` -- the
+    /// same predicate `ContentView`'s Extract Metadata button is disabled by.
+    var isAppBusy: () -> Bool = { false }
 }
-
 
 /// One category tile on the Overview.
 struct ExplorerCategoryCard: Identifiable, Equatable {
@@ -173,13 +178,23 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// Folders the tree has expanded, so `reveal(part:)` can open exactly the ones
     /// that make the selected part visible.
     @Published var expandedPackageNodeIDs: Set<String> = []
+    /// The session highlighted in the Editing Sessions section: selecting a bar in
+    /// the legend, or a row in the table, dims every other session's paragraphs in
+    /// the strip. Selection, not hover -- hover lives in `SessionStripView` itself
+    /// (the S3 F8 lesson: hover state on a section re-evaluates the whole section's
+    /// body on every mouse move, table included).
+    @Published var selectedSessionIndex: Int?
+    /// The paragraph whose popover is pinned open by a click in the strip.
+    @Published var pinnedParagraphIndex: Int?
+    /// Which measure the Editing Sessions bar chart plots.
+    @Published var sessionMetric: SessionMetric = .charCount
+
     /// Set when a package action (reveal, re-inspect, load full text) could not be
     /// carried out; the view shows it as an alert and clears it.
     @Published var packageActionMessage: String?
     /// True while a verification re-inspection is running, so the action can be
     /// disabled rather than queued twice.
     @Published private(set) var isReinspecting = false
-
 
     /// Set when a jump names a setting this build does not have; the view shows it
     /// as an alert and clears it.
@@ -281,10 +296,11 @@ final class MetadataExplorerViewModel: ObservableObject {
         selectedTimelineEventID = nil
         selectedPartName = nil
         expandedPackageNodeIDs = []
+        selectedSessionIndex = nil
+        pinnedParagraphIndex = nil
     }
 
     func fail(_ message: String) {
-
         generation += 1
         derivedKey = nil
         state = .failed(message)
@@ -314,7 +330,8 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedCorrelationIDs: [InventoryCorrelationID] = []
     private var cachedContentLeaks: [InventoryContentLeak] = []
     private var cachedPackageTree = PackageTreeBuilder.Tree.empty
-
+    private var cachedSessionModel = SessionMapModel.Model.empty
+    private var cachedFilteredSessions: [InventorySession] = []
 
     /// Bumped once per actual recomputation (a cache miss), not per access.
     /// Internal (not private) so a test can assert that repeated access with an
@@ -343,6 +360,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedCorrelationIDs = []
             cachedContentLeaks = []
             cachedPackageTree = .empty
+            cachedFilteredSessions = []
             return
         }
 
@@ -413,6 +431,15 @@ final class MetadataExplorerViewModel: ObservableObject {
             snapshot: snapshot
         )
 
+        // S5: the session map describes the *input* document -- rsids are what the
+        // producing application wrote, and Marcut's scrub does not rewrite them --
+        // so it is built once and shown in both snapshots, labelled "(input
+        // document)" rather than silently implying the After package was measured.
+        // The search box does filter the table (by rsid and author), the way it
+        // filters every other insight section's list.
+        cachedFilteredSessions = InventoryFilter.sessions(
+            sessionModel(forGeneration: inventory).sessions, query: query
+        )
 
         // F7: section badges must equal what the section body actually shows --
         // computed after the snapshot/search-filtered collections above exist,
@@ -424,7 +451,8 @@ final class MetadataExplorerViewModel: ObservableObject {
             timelineCount: cachedFilteredTimelinePoints.count + cachedFilteredUnplacedTimelineEvents.count,
             locationCount: cachedLocations.count,
             correlationCount: cachedCorrelationIDs.count,
-            leakCount: cachedContentLeaks.count
+            leakCount: cachedContentLeaks.count,
+            sessionCount: cachedFilteredSessions.count
         )
     }
 
@@ -503,6 +531,116 @@ final class MetadataExplorerViewModel: ObservableObject {
         return cachedPackageTree
     }
 
+    // MARK: Editing sessions (S5)
+
+    private var cachedSessionModelGeneration: Int?
+    /// Bumped once per actual build of the session map, for the F9 test.
+    private(set) var sessionModelBuildCount = 0
+
+    /// The session strip's whole model, built once per loaded report.
+    ///
+    /// F9: it was keyed on the same (generation, criteria, snapshot) key as every
+    /// filtered collection, though it depends on the generation alone -- the map
+    /// describes the input document in both snapshots and the search box filters
+    /// only the table. Typing in the search box rebuilt the whole strip.
+    var sessionModel: SessionMapModel.Model {
+        recomputeIfNeeded()
+        return sessionModel(forGeneration: inventory)
+    }
+
+    private func sessionModel(forGeneration inventory: MetadataInventory?) -> SessionMapModel.Model {
+        if cachedSessionModelGeneration == generation { return cachedSessionModel }
+        cachedSessionModelGeneration = generation
+        sessionModelBuildCount += 1
+        cachedSessionModel = SessionMapModel.build(inventory?.sessions)
+        return cachedSessionModel
+    }
+
+    /// The sessions the table lists: the map's own, filtered by the search box on
+    /// rsid and author.
+    var filteredSessions: [InventorySession] {
+        recomputeIfNeeded()
+        return cachedFilteredSessions
+    }
+
+    /// True when this report carries no session map at all -- `sessions` is `null`
+    /// until the Python side's P7 lands, which is a different thing from a document
+    /// with no rsids and is said differently on screen.
+    var hasSessionMap: Bool {
+        inventory?.sessions != nil
+    }
+
+    private var cachedSortedSessions: [InventorySession] = []
+    private var cachedSessionSortOrder: [KeyPathComparator<InventorySession>] = []
+    private var cachedSessionSortDerivedKey: DerivedKey?
+    private(set) var sessionSortCount = 0
+
+    /// `filteredSessions`, sorted, cached on the same (derivedKey, sortOrder) cycle
+    /// every other explorer table uses (F3/F5) so the `Table` body does not re-sort
+    /// on every SwiftUI render.
+    func sortedSessions(order: [KeyPathComparator<InventorySession>]) -> [InventorySession] {
+        recomputeIfNeeded()
+        if cachedSessionSortDerivedKey == derivedKey, cachedSessionSortOrder == order {
+            return cachedSortedSessions
+        }
+        cachedSessionSortDerivedKey = derivedKey
+        cachedSessionSortOrder = order
+        sessionSortCount += 1
+        cachedSortedSessions = cachedFilteredSessions.sorted(using: order)
+        return cachedSortedSessions
+    }
+
+    private var cachedDrawableRuns: [SessionMapModel.Run] = []
+    private var cachedDrawableRunsWidth: CGFloat?
+    private var cachedDrawableRunsKey: DerivedKey?
+    /// Bumped once per actual merge, so a test can assert the strip is not merging
+    /// on every frame.
+    private(set) var sessionMergeCount = 0
+
+    /// The runs the strip actually paints at `width`, merged once and cached.
+    ///
+    /// F2: `onContinuousHover` fires on every mouse move and re-draws the canvas,
+    /// and merging is O(runs) over a document that can carry thousands of them.
+    /// Cached on (derived key, width): the merge depends on nothing else, so moving
+    /// the cursor across the strip re-paints without re-merging.
+    func drawableSessionRuns(width: CGFloat) -> [SessionMapModel.Run] {
+        recomputeIfNeeded()
+        if cachedDrawableRunsKey == derivedKey, cachedDrawableRunsWidth == width {
+            return cachedDrawableRuns
+        }
+        cachedDrawableRunsKey = derivedKey
+        cachedDrawableRunsWidth = width
+        sessionMergeCount += 1
+        cachedDrawableRuns = sessionModel.drawableRuns(width: width)
+        return cachedDrawableRuns
+    }
+
+    /// Selecting a session, or selecting nothing. Clicking the selected session
+    /// again clears it, so there is always a way back to "show me all of them"
+    /// without hunting for a Clear button.
+    func toggleSession(_ index: Int) {
+        selectedSessionIndex = selectedSessionIndex == index ? nil : index
+        pinnedParagraphIndex = nil
+    }
+
+    /// How a session's paragraphs are drawn given the current selection: full
+    /// strength when nothing is selected or this is the selected one, dimmed
+    /// otherwise. A dimmed run is still drawn -- the strip is a map of the whole
+    /// document, and blanking the rest would make the selected session look like
+    /// the only thing in it.
+    func sessionOpacity(forSession index: Int?) -> Double {
+        guard let selectedSessionIndex else { return 1 }
+        return index == selectedSessionIndex ? 1 : 0.3
+    }
+
+    /// Jumps to Correlation IDs scoped to one rsid -- every rsid the session table
+    /// lists also appears there, as the raw identifier it is.
+    func revealCorrelation(forRsid rsid: String) {
+        criteria.clear()
+        criteria.query = rsid
+        section = .correlation
+    }
+
     /// The part the inspector previews: the selected name resolved against the
     /// snapshot's own side of the package, so After previews the scrubbed bytes.
     var selectedPart: InventoryPackagePart? {
@@ -518,14 +656,61 @@ final class MetadataExplorerViewModel: ObservableObject {
         let after = inventory?.package?.post?.parts.first { $0.name == partName }?.size
         switch (before, after) {
         case let (before?, after?) where before != after:
-            return "\(before) B → \(after) B"
+            return "\(Self.groupedDigits(before)) B → \(Self.groupedDigits(after)) B"
         case let (before?, _):
-            return "\(before) B"
+            return "\(Self.groupedDigits(before)) B"
         case let (_, after?):
-            return "\(after) B"
+            return "\(Self.groupedDigits(after)) B"
         default:
             return ""
         }
+    }
+
+    /// `12040` -> `"12,040"`.
+    ///
+    /// F10: `sizeSummary(forPart:)` promised grouped digits and printed raw ones, so
+    /// a 12 MB part read as an unbroken eight-digit run. Grouped with a fixed comma
+    /// rather than a locale-aware `NumberFormatter`: every other forensic value the
+    /// inspector shows (part names, SHA-256, ZIP fields) is byte-exact and
+    /// locale-independent, and a separator that changes with the reader's region
+    /// would make two readers quote the same report differently.
+    static func groupedDigits(_ value: Int) -> String {
+        let digits = String(abs(value))
+        var grouped = ""
+        for (offset, digit) in digits.enumerated() {
+            if offset > 0, (digits.count - offset) % 3 == 0 {
+                grouped.append(",")
+            }
+            grouped.append(digit)
+        }
+        return value < 0 ? "-" + grouped : grouped
+    }
+
+    /// Whether the tree row with this node id is expanded.
+    func isPackageNodeExpanded(_ nodeID: String) -> Bool {
+        expandedPackageNodeIDs.contains(nodeID)
+    }
+
+    /// The two-way binding `PackageSectionView`'s `DisclosureGroup`s are driven by.
+    ///
+    /// F1: `expandedPackageNodeIDs` was write-only. The section rendered a bare
+    /// `OutlineGroup` with no expansion binding, so `reveal(part:)` filled this set
+    /// and the tree never opened -- a reveal from an observation or the Overview
+    /// selected a part nobody could see. Every disclosure row now reads and writes
+    /// this one set, which makes the view's expansion state and the view model's the
+    /// same state rather than two that happen to agree.
+    func packageExpansionBinding(forNodeID nodeID: String) -> Binding<Bool> {
+        Binding(
+            get: { [weak self] in self?.expandedPackageNodeIDs.contains(nodeID) ?? false },
+            set: { [weak self] expanded in
+                guard let self else { return }
+                if expanded {
+                    self.expandedPackageNodeIDs.insert(nodeID)
+                } else {
+                    self.expandedPackageNodeIDs.remove(nodeID)
+                }
+            }
+        )
     }
 
     /// Selects one part in the tree, expanding the folders above it, and shows the
@@ -552,7 +737,6 @@ final class MetadataExplorerViewModel: ObservableObject {
     }
 
     // MARK: Exported part bytes
-
 
     /// The on-disk file the report exported this part to, or `nil` when the report
     /// exported nothing for it or the path escapes the report directory.
@@ -585,13 +769,38 @@ final class MetadataExplorerViewModel: ObservableObject {
         actions.revealInFinder(url)
     }
 
-    /// The exported bytes, capped at the image limit so a hostile part cannot make
-    /// the inspector read an arbitrarily large file into memory.
-    func loadExportedBytes(forPart part: InventoryPackagePart) -> Data? {
-        guard let url = exportURL(forPart: part) else { return nil }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    /// What reading an exported part's bytes produced.
+    ///
+    /// F4: the old signature was `Data?`, read `upToCount: maximumImageBytes`, and
+    /// handed the result to `PartPreviewDecider.mode(for:data:)`, whose oversize
+    /// branch (`data.count <= maximumImageBytes`) was therefore unreachable -- a
+    /// 40 MB PNG came back as exactly 25 MB of truncated PNG, and the inspector
+    /// told the reader its bytes "could not be decoded as an image", which is both
+    /// false and the wrong thing to act on. "Too large to decode" is its own state.
+    enum BytesLoadResult: Equatable {
+        case bytes(Data)
+        /// The file is larger than `PartPreviewDecider.maximumImageBytes`. `size` is
+        /// the cap, not the file's real length: nothing past `cap + 1` is read.
+        case oversize(limit: Int)
+        case unavailable
+    }
+
+    /// The exported bytes, capped so a hostile part cannot make the inspector read
+    /// an arbitrarily large file into memory.
+    ///
+    /// Reads `cap + 1` bytes, not `cap`: at exactly `cap` a file of the cap's size
+    /// and a file ten times it are indistinguishable, which is what made the
+    /// oversize branch unreachable (F4).
+    func loadExportedBytes(forPart part: InventoryPackagePart) -> BytesLoadResult {
+        guard let url = exportURL(forPart: part) else { return .unavailable }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .unavailable }
         defer { try? handle.close() }
-        return try? handle.read(upToCount: PartPreviewDecider.maximumImageBytes)
+        let cap = PartPreviewDecider.maximumImageBytes
+        guard let data = try? handle.read(upToCount: cap + 1) else { return .unavailable }
+        if data.count > cap {
+            return .oversize(limit: cap)
+        }
+        return .bytes(data)
     }
 
     enum TextLoadResult {
@@ -610,12 +819,20 @@ final class MetadataExplorerViewModel: ObservableObject {
             return .failure("The exported part could not be opened.")
         }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: PartPreviewDecider.maximumTextBytes), !data.isEmpty else {
+        // F6: `cap + 1`, then truncate to `cap`. Reading exactly `cap` and testing
+        // `count == cap` labelled a file of precisely 2 MB as truncated when nothing
+        // had been left behind.
+        let cap = PartPreviewDecider.maximumTextBytes
+        guard var data = try? handle.read(upToCount: cap + 1), !data.isEmpty else {
             return .failure("The exported part is empty.")
         }
+        let isTruncated = data.count > cap
+        if isTruncated {
+            data = data.prefix(cap)
+        }
         var text = String(decoding: data, as: UTF8.self)
-        if data.count == PartPreviewDecider.maximumTextBytes {
-            text += "\n\n… truncated at \(PartPreviewDecider.maximumTextBytes) bytes."
+        if isTruncated {
+            text += "\n\n… truncated at \(cap) bytes."
         }
         return .success(text)
     }
@@ -628,6 +845,7 @@ final class MetadataExplorerViewModel: ObservableObject {
 
     var canReinspectScrubbedOutput: Bool {
         actions.reinspectScrubbedOutput != nil && canOpenScrubbedOutput && !isReinspecting
+            && !actions.isAppBusy()
     }
 
     /// Shows the scrubbed output in Finder. Named "open" in the plan; implemented as
@@ -646,6 +864,13 @@ final class MetadataExplorerViewModel: ObservableObject {
     /// Verification record.
     func reinspectScrubbedOutput() async {
         guard let reinspect = actions.reinspectScrubbedOutput, !isReinspecting else { return }
+        // Re-checked here, not only in the button's `disabled`: a batch can start
+        // between the menu opening and the click landing (F3).
+        guard !actions.isAppBusy() else {
+            packageActionMessage = "Marcut is busy with another document. Wait for the current run to "
+                + "finish, then re-inspect the scrubbed output."
+            return
+        }
         isReinspecting = true
         let ok = await reinspect()
         isReinspecting = false
@@ -917,7 +1142,6 @@ final class MetadataExplorerViewModel: ObservableObject {
         }
     }
 
-
     /// Jumps to Observations filtered to one category -- what an Overview category
     /// card does.
     func reveal(category: InventoryCategory) {
@@ -1078,7 +1302,8 @@ final class MetadataExplorerViewModel: ObservableObject {
         timelineCount: Int,
         locationCount: Int,
         correlationCount: Int,
-        leakCount: Int
+        leakCount: Int,
+        sessionCount: Int
     ) -> [ExplorerSection: Int] {
         [
             .observations: filtered.count,
@@ -1089,7 +1314,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             // something to a reader is how many of its facts were actually
             // determined, which is also what the section renders.
             .software: Self.softwareFactCount(inventory.softwareFingerprint),
-            .sessions: inventory.sessions?.sessions.count ?? 0,
+            .sessions: sessionCount,
             .contentLeakage: leakCount,
             .correlation: correlationCount,
             .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),

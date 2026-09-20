@@ -27,12 +27,11 @@ enum ExplorerSectionGroup: String, CaseIterable, Identifiable, Hashable {
 
 /// One selectable sidebar destination.
 ///
-/// Every section exists from S2 so the sidebar is complete and stable; the ones
-/// `isImplemented` is false for render a placeholder with their real counts and a
-/// "coming in a later phase" note. Identities, Timeline, Locations, Software,
-/// Content Leakage and Correlation landed in S3 and Package in S4; Editing
-/// Sessions lands in S5 (see the phasing table in
-/// `docs/plans/2026-09-10-metadata-inventory-v2.md`).
+/// Every section exists from S2 so the sidebar is complete and stable. Identities,
+/// Timeline, Locations, Software, Content Leakage and Correlation landed in S3,
+/// Package in S4 and Editing Sessions in S5, so every section now renders its real
+/// view and `PlaceholderSectionView` has no remaining caller (see the phasing table
+/// in `docs/plans/2026-09-10-metadata-inventory-v2.md`).
 
 enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
     case overview
@@ -95,28 +94,6 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         case .package, .warnings: .container
         }
     }
-
-    /// False for the sections whose real views land in S4/S5. The placeholder still
-    /// shows the section's count, so an empty section and an unimplemented one are
-    /// never confused.
-    var isImplemented: Bool {
-        switch self {
-        case .overview, .observations, .identities, .timeline, .locations, .software,
-             .contentLeakage, .correlation, .residualsIntegrity, .package, .warnings:
-            true
-        case .sessions:
-            false
-        }
-    }
-
-    /// The phase that implements this section, for the placeholder's note.
-    var plannedPhase: String? {
-        switch self {
-        case .sessions: "S5"
-        default: nil
-        }
-    }
-
 
     static func sections(in group: ExplorerSectionGroup) -> [ExplorerSection] {
         allCases.filter { $0.group == group }

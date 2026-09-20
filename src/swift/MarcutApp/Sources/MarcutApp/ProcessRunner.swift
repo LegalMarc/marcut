@@ -314,6 +314,21 @@ final class ProcessRunner {
                 htmlURL = await outputArtifactManager.generateScrubHTMLIfMissing(at: reportURL)
             }
 
+            // F8: a second Re-inspect in the same Verification window registers a
+            // fresh record over the old one. Without this the previous run's
+            // temporary report JSON and HTML were orphaned in the temp directory --
+            // files that can carry original document text, left with nothing
+            // pointing at them. Removed before the re-register, and only the files
+            // this run is actually replacing.
+            let superseded = metadataInventoryStore.record(for: item.id, kind: kind)
+            if superseded != nil {
+                ReportBurner.removeSupersededReport(
+                    jsonURL: superseded?.jsonURL,
+                    htmlURL: superseded?.htmlURL,
+                    keeping: Set([reportURL, htmlURL].compactMap { $0 })
+                )
+            }
+
             recordInventory(
                 result,
                 for: item,
@@ -338,7 +353,6 @@ final class ProcessRunner {
     }
 
     // MARK: - Metadata scrub
-
 
     /// Process a single document for metadata-only scrubbing
     func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
@@ -570,7 +584,6 @@ final class ProcessRunner {
     /// still resolving.
     @discardableResult
     func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
-
         // Show immediate progress indication on main thread
         await MainActor.run {
             item.status = .processing
@@ -633,7 +646,6 @@ final class ProcessRunner {
             return nil
         }
 
-
         if settings.mode.usesLLM {
             guard backend == "ollama" else {
                 DebugLogger.shared.log(
@@ -646,7 +658,6 @@ final class ProcessRunner {
                     updateState()
                 }
                 return nil
-
             }
         }
 
@@ -664,7 +675,6 @@ final class ProcessRunner {
                     updateState()
                 }
                 return nil
-
             }
         }
 
@@ -1054,7 +1064,6 @@ final class ProcessRunner {
         registerProcessingTask(item.id, completionTask)
         return completionTask
     }
-
 
     private func awaitPythonOutcome(
         _ resultTask: Task<PythonRunOutcome, Never>,

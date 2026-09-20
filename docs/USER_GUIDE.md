@@ -244,9 +244,47 @@ a fresh inspection over the file Marcut wrote and files the result as a separate
 **Verification** report. That is the honest way to check the scrub: read the
 output as if it were someone else's document.
 
-Editing Sessions (which rsid-tagged editing sessions the document went through)
-is listed in the sidebar with its real count, but its dedicated view arrives in a
-later release -- its data is already visible in the Observations table today.
+#### Editing Sessions
+
+Word stamps every run of text with the revision-save id (an *rsid*) of the
+editing session that wrote it, and keeps every one of them for the life of the
+file. This section draws the document as a horizontal strip, one column per
+paragraph in document order, coloured by the session that wrote it -- so a
+document assembled from several sittings, or from someone else's file, looks
+different at a glance from one written in one pass. Hovering a column names the
+paragraph, its package part and the session that wrote it on one line under the
+strip; clicking a column pins it and opens a panel with the session's rsid, its
+authors and any date the document associates with it. Clicking the pinned column
+again unpins it. Hatched grey is text carrying no rsid at all -- or, occasionally,
+text attributed to a session the report does not describe, which the caption says
+in as many words. Vertical ticks mark where one part's paragraphs end and the
+next part's begin, each labelled underneath.
+
+Underneath, a bar per session shows how much it did -- characters written, text
+deleted, paragraphs touched or tracked changes, whichever you pick. Clicking a
+bar selects that session and dims the others in the strip; clicking it again
+clears the selection. The table lists every
+session with its rsid, whether it is the document's root session, whether
+`settings.xml` declares it, its character, paragraph, run and formatting-change
+counts, its authors and its date hint. **Reveal** shows the same rsid in
+Correlation IDs.
+
+*Caveats, both of which matter:*
+
+- **An rsid identifies a save, not a person.** Two people editing the same copy
+  of a file share its sessions; one person's two sittings are two sessions. Text
+  pasted in from another document keeps *that* document's ids -- which is why an
+  rsid the document's own `settings.xml` never declares (flagged **unlisted** in
+  the table) is worth a look.
+- **The ordering is a heuristic, not a timeline.** Sessions are numbered in the
+  order `settings.xml` happens to list their ids, and Word does not promise that
+  order is chronological. Session 1 is not necessarily the first sitting, and
+  the section labels which ordering the report used.
+
+The session map describes the document Marcut read. A scrub does not rewrite
+rsids, so the same map is shown on both sides of a Before/After switch, marked
+*(input document)*.
+
 After a single-document Extract Metadata the explorer opens on its own; a batch
 never opens windows automatically.
 

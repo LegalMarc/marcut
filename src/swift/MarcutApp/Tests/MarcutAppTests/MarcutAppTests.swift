@@ -1,4 +1,5 @@
 @testable import MarcutApp
+import Combine
 import SwiftUI
 import XCTest
 
@@ -4535,8 +4536,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.filteredObservations.count, card.count)
     }
 
-    /// Every sidebar section is reachable, and the unimplemented ones name the phase
-    /// that lands them rather than looking broken.
+    /// Every sidebar section is reachable from exactly one group.
     func testExplorerSidebarCoversEverySection() {
         for group in ExplorerSectionGroup.allCases {
             XCTAssertFalse(ExplorerSection.sections(in: group).isEmpty, "\(group.title) has no sections")
@@ -4545,9 +4545,6 @@ final class MarcutAppTests: XCTestCase {
             Set(ExplorerSection.allCases.flatMap { [$0] }),
             Set(ExplorerSectionGroup.allCases.flatMap(ExplorerSection.sections(in:)))
         )
-        for section in ExplorerSection.allCases where !section.isImplemented {
-            XCTAssertNotNil(section.plannedPhase, "\(section.title) must name the phase that implements it")
-        }
     }
 
     // MARK: - Metadata Explorer: settings field registry
@@ -4901,7 +4898,8 @@ final class MarcutAppTests: XCTestCase {
         forensicFindings: [[String: Any]] = [],
         softwareFingerprint: [String: Any] = [:],
         package: [String: Any]? = nil,
-        diff: [String: Any]? = nil
+        diff: [String: Any]? = nil,
+        sessions: [String: Any]? = nil
     ) throws -> MetadataInventory {
         var body: [String: Any] = [
             "inventory_version": 2,
@@ -4920,6 +4918,9 @@ final class MarcutAppTests: XCTestCase {
         }
         if let diff {
             body["diff"] = diff
+        }
+        if let sessions {
+            body["sessions"] = sessions
         }
 
         let data = try JSONSerialization.data(withJSONObject: body)
@@ -5707,13 +5708,9 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.count(for: .contentLeakage), inventory.contentLeakage.count)
         XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
 
-        for section in ExplorerSection.allCases where section != .sessions {
-            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S4 or earlier")
-            XCTAssertNil(section.plannedPhase)
-        }
-        XCTAssertFalse(ExplorerSection.sessions.isImplemented)
-        XCTAssertEqual(ExplorerSection.sessions.plannedPhase, "S5")
-
+        // S5 landed Editing Sessions, the last placeholder section, so every
+        // sidebar destination now renders a real view and counts real rows.
+        XCTAssertEqual(viewModel.count(for: .sessions), viewModel.sessionModel.sessions.count)
     }
 
     /// `reveal(identityID:)` lands on Identities with that identity selected, and
@@ -5812,6 +5809,745 @@ final class MarcutAppTests: XCTestCase {
 
         viewModel.criteria.query = ""
         XCTAssertEqual(viewModel.filteredTimelinePoints.count, 2)
+    }
+
+    // MARK: - Metadata Explorer: S5 Editing Sessions
+
+    private func sessionJSON(
+        index: Int,
+        rsid: String,
+        isRoot: Bool = false,
+        listedInSettings: Bool = true,
+        charCount: Int = 0,
+        deletedCharCount: Int = 0,
+        paragraphCount: Int = 0,
+        runCount: Int = 0,
+        rprChangeCount: Int = 0,
+        changeRefs: [String] = [],
+        authors: [String] = [],
+        dateHint: String? = nil
+    ) -> [String: Any] {
+        var json: [String: Any] = [
+            "index": index, "rsid": rsid, "is_root": isRoot, "listed_in_settings": listedInSettings,
+            "char_count": charCount, "deleted_char_count": deletedCharCount,
+            "paragraph_count": paragraphCount, "run_count": runCount,
+            "rpr_change_count": rprChangeCount, "paragraph_refs": [],
+            "change_refs": changeRefs, "authors": authors,
+        ]
+        if let dateHint { json["date_hint"] = dateHint }
+        return json
+    }
+
+    private func decodeSessionMap(_ json: [String: Any]) throws -> InventorySessionMap {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventorySessionMap.self, from: data)
+    }
+
+    /// The RLE is positional: `[[session_or_-1, run_length], ...]` laid end to end
+    /// from paragraph 0. `-1` is its own state (no rsid on that paragraph), never
+    /// folded into a neighbouring session.
+    func testSessionRLEDecodesIncludingUnattributedAndEmpty() throws {
+        let map = try decodeSessionMap([
+            "ordering": "document_order",
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 3], [-1, 2], [1, 1]],
+        ])
+        let model = SessionMapModel.build(map)
+
+        XCTAssertEqual(model.paragraphCount, 6)
+        XCTAssertEqual(model.runs.map(\.firstParagraph), [0, 3, 5])
+        XCTAssertEqual(model.runs.map(\.length), [3, 2, 1])
+        XCTAssertEqual(model.runs.map(\.sessionIndex), [0, nil, 1])
+        XCTAssertEqual(model.sessionIndex(atParagraph: 0), 0)
+        XCTAssertEqual(model.sessionIndex(atParagraph: 2), 0)
+        XCTAssertNil(model.sessionIndex(atParagraph: 3), "-1 is unattributed, not session 0")
+        XCTAssertNil(model.sessionIndex(atParagraph: 4))
+        XCTAssertEqual(model.sessionIndex(atParagraph: 5), 1)
+        XCTAssertNil(model.run(atParagraph: 6), "past the end is not a paragraph")
+        XCTAssertNil(model.run(atParagraph: -1))
+        XCTAssertEqual(model.orderingLabel, "document order")
+
+        // An empty map, a nil map, and malformed entries.
+        XCTAssertTrue(SessionMapModel.build(nil).isEmpty)
+        let empty = try decodeSessionMap(["sessions": [], "paragraph_sessions_rle": []])
+        XCTAssertTrue(SessionMapModel.build(empty).isEmpty)
+        XCTAssertEqual(SessionMapModel.build(empty).orderingLabel, "settings order (heuristic)")
+
+        let malformed = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            // A short entry and a zero-length run are skipped rather than shifting
+            // every paragraph after them.
+            "paragraph_sessions_rle": [[0, 2], [1], [0, 0], [-1, 1]],
+        ])
+        let repaired = SessionMapModel.build(malformed)
+        XCTAssertEqual(repaired.paragraphCount, 3)
+        XCTAssertEqual(repaired.runs.map(\.sessionIndex), [0, nil])
+    }
+
+    /// Below a couple of points per run the strip is a grey smear of hairlines and
+    /// thousands of fills per frame. Narrow runs merge into blocks, each taking the
+    /// session that owns the most paragraphs in it.
+    func testSessionRunsMergeWhenNarrowerThanAPixel() throws {
+        let runs = (0 ..< 100).map { index in
+            SessionMapModel.Run(firstParagraph: index, length: 1, sessionIndex: index % 2)
+        }
+
+        // Wide enough to draw every run: nothing is merged.
+        let wide = SessionMapModel.merge(runs, paragraphCount: 100, width: 800, minimumRunWidth: 2)
+        XCTAssertEqual(wide.count, 100)
+
+        // 100 paragraphs in 100 points at a 4-point minimum: blocks of 4.
+        let narrow = SessionMapModel.merge(runs, paragraphCount: 100, width: 100, minimumRunWidth: 4)
+        XCTAssertEqual(narrow.count, 25)
+        XCTAssertEqual(narrow.map(\.length).reduce(0, +), 100, "every paragraph is still covered")
+        XCTAssertEqual(narrow.first?.firstParagraph, 0)
+        XCTAssertEqual(narrow.last?.lastParagraph, 99)
+        for (previous, next) in zip(narrow, narrow.dropFirst()) {
+            XCTAssertEqual(next.firstParagraph, previous.lastParagraph + 1, "no gaps, no overlaps")
+        }
+        XCTAssertEqual(
+            narrow.map(\.sessionIndex), Array(repeating: 0, count: 25),
+            "a tie between two sessions goes to the lower index, so the result never depends on hashing"
+        )
+
+        // The majority owner wins a block, and an unattributed majority wins too --
+        // hiding it would be the one merge that changes what the strip claims.
+        let mixed = [
+            SessionMapModel.Run(firstParagraph: 0, length: 1, sessionIndex: 3),
+            SessionMapModel.Run(firstParagraph: 1, length: 3, sessionIndex: nil),
+        ]
+        let mergedMixed = SessionMapModel.merge(mixed, paragraphCount: 4, width: 8, minimumRunWidth: 8)
+        XCTAssertEqual(mergedMixed.count, 1)
+        XCTAssertNil(mergedMixed.first?.sessionIndex)
+
+        // A tie between a session and unattributed goes to the session (F5): the
+        // rule is "ties go to the lower session index", and "no session" is not an
+        // index. Seeding the contest with the unattributed weight made every tie
+        // -- including a 1-vs-1 -- come out unattributed.
+        let tied = [
+            SessionMapModel.Run(firstParagraph: 0, length: 2, sessionIndex: 3),
+            SessionMapModel.Run(firstParagraph: 2, length: 2, sessionIndex: nil),
+        ]
+        let mergedTie = SessionMapModel.merge(tied, paragraphCount: 4, width: 8, minimumRunWidth: 8)
+        XCTAssertEqual(mergedTie.count, 1)
+        XCTAssertEqual(mergedTie.first?.sessionIndex, 3, "a tie goes to the session, not to nothing")
+
+        // Degenerate inputs never produce something undrawable.
+        XCTAssertTrue(SessionMapModel.merge(runs, paragraphCount: 100, width: 0, minimumRunWidth: 2).isEmpty)
+        XCTAssertTrue(SessionMapModel.merge([], paragraphCount: 0, width: 100, minimumRunWidth: 2).isEmpty)
+    }
+
+    /// `paragraph_parts` is `[part, first_index, count]` with mixed types, so it is
+    /// decoded defensively: an entry that is not that shape is dropped rather than
+    /// mislabelling a stretch of the strip.
+    func testSessionPartBoundaryMapping() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 10]],
+            "paragraph_parts": [
+                ["word/footnotes.xml", 8, 2],
+                ["word/document.xml", 0, 8],
+                ["", 0, 1],
+                ["word/broken.xml", "not-an-index", 2],
+                ["word/broken2.xml", 3],
+            ],
+        ])
+        let model = SessionMapModel.build(map)
+
+        XCTAssertEqual(
+            model.boundaries.map(\.part), ["word/document.xml", "word/footnotes.xml"],
+            "boundaries are sorted by first paragraph, and malformed entries are dropped"
+        )
+        XCTAssertEqual(model.boundaries.map(\.shortLabel), ["document.xml", "footnotes.xml"])
+        XCTAssertEqual(model.part(atParagraph: 0), "word/document.xml")
+        XCTAssertEqual(model.part(atParagraph: 7), "word/document.xml")
+        XCTAssertEqual(model.part(atParagraph: 8), "word/footnotes.xml")
+        XCTAssertEqual(model.part(atParagraph: 9), "word/footnotes.xml")
+        XCTAssertNil(model.part(atParagraph: 10), "nothing claims a paragraph past the last part")
+    }
+
+    /// The same session is the same colour in the strip, the bar chart and the
+    /// table, in every window, on every launch.
+    func testSessionPaletteIsDeterministicAndCycles() {
+        for index in 0 ..< 40 {
+            XCTAssertEqual(
+                SessionMapModel.style(forSession: index), SessionMapModel.style(forSession: index),
+                "the palette is a function of the index and nothing else"
+            )
+        }
+        XCTAssertNotEqual(
+            SessionMapModel.style(forSession: 0).hue, SessionMapModel.style(forSession: 1).hue
+        )
+        // Past twelve the hue repeats and the lightness changes, so session 0 and
+        // session 12 are distinguishable rather than identical.
+        XCTAssertEqual(
+            SessionMapModel.style(forSession: 0).hue,
+            SessionMapModel.style(forSession: SessionMapModel.paletteSize).hue
+        )
+        XCTAssertNotEqual(
+            SessionMapModel.style(forSession: 0).brightness,
+            SessionMapModel.style(forSession: SessionMapModel.paletteSize).brightness
+        )
+        // A negative index can only come from a mis-shaped report; it is grey, not a
+        // crash and not a colour that reads as a real session.
+        XCTAssertEqual(SessionMapModel.style(forSession: -1).saturation, 0)
+    }
+
+    /// The hover maps a point in the strip to a paragraph, including at both edges:
+    /// `x == width` is where the cursor sits leaving the strip to the right, and
+    /// reporting "no paragraph" there makes the popover flicker off the last column.
+    func testSessionStripHoverMapsXToParagraphAtTheEdges() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 4]],
+        ])
+        let model = SessionMapModel.build(map)
+        let width: CGFloat = 400
+
+        XCTAssertEqual(model.paragraphIndex(atX: 0, width: width), 0, "the left edge is the first paragraph")
+        XCTAssertEqual(model.paragraphIndex(atX: 99, width: width), 0)
+        XCTAssertEqual(model.paragraphIndex(atX: 100, width: width), 1)
+        XCTAssertEqual(model.paragraphIndex(atX: 399, width: width), 3)
+        XCTAssertEqual(model.paragraphIndex(atX: 400, width: width), 3, "the right edge is the last one")
+        XCTAssertNil(model.paragraphIndex(atX: -1, width: width))
+        XCTAssertNil(model.paragraphIndex(atX: 401, width: width))
+        XCTAssertNil(model.paragraphIndex(atX: 10, width: 0))
+        XCTAssertNil(SessionMapModel.Model.empty.paragraphIndex(atX: 10, width: width))
+
+        let range = try XCTUnwrap(model.xRange(forParagraph: 2, width: width))
+        XCTAssertEqual(range.lowerBound, 200)
+        XCTAssertEqual(range.upperBound, 300)
+        XCTAssertNil(model.xRange(forParagraph: 4, width: width))
+    }
+
+    /// Selecting a session dims the others rather than hiding them: the strip is a
+    /// map of the whole document, and blanking the rest would make one session look
+    /// like the only thing in it.
+    func testSessionSelectionDimsTheOthers() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", charCount: 10),
+                sessionJSON(index: 1, rsid: "00B2", charCount: 20),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertNil(viewModel.selectedSessionIndex)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 0), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: nil), 1)
+
+        viewModel.toggleSession(1)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 0), 0.3)
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: nil), 0.3)
+
+        viewModel.toggleSession(1)
+        XCTAssertNil(viewModel.selectedSessionIndex, "selecting the same session again clears it")
+
+        // A fresh body resets the selection with everything else.
+        viewModel.toggleSession(0)
+        viewModel.pinnedParagraphIndex = 1
+        viewModel.apply(inventory)
+        XCTAssertNil(viewModel.selectedSessionIndex)
+        XCTAssertNil(viewModel.pinnedParagraphIndex)
+    }
+
+    /// The headline numbers: which session wrote most of the document, and how many
+    /// sessions carry tracked changes.
+    func testSessionLargestShareAndTrackedChangeCounts() throws {
+        let map = try decodeSessionMap([
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", charCount: 900, paragraphCount: 2),
+                sessionJSON(index: 1, rsid: "00B2", charCount: 100, paragraphCount: 8,
+                            changeRefs: ["chg_1", "chg_2"]),
+                sessionJSON(index: 2, rsid: "00C3", charCount: 0, paragraphCount: 1,
+                            changeRefs: ["chg_3"]),
+            ],
+            "paragraph_sessions_rle": [[0, 2], [1, 8], [2, 1]],
+        ])
+        let model = SessionMapModel.build(map)
+
+        let largest = try XCTUnwrap(model.largestSession)
+        XCTAssertEqual(largest.session.index, 0)
+        XCTAssertEqual(largest.share, 0.9, accuracy: 0.0001)
+        XCTAssertEqual(
+            largest.basis, .characters,
+            "share is measured in characters: a session that touched one character in each of forty "
+                + "paragraphs did not write the document"
+        )
+        XCTAssertEqual(model.sessionsWithTrackedChanges.map(\.index), [1, 2])
+
+        // With no character counts at all (a map built from rsids alone), the share
+        // falls back to paragraph coverage rather than disappearing.
+        let noChars = try decodeSessionMap([
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1", paragraphCount: 1),
+                sessionJSON(index: 1, rsid: "00B2", paragraphCount: 3),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 3]],
+        ])
+        let fallback = try XCTUnwrap(SessionMapModel.build(noChars).largestSession)
+        XCTAssertEqual(fallback.session.index, 1)
+        XCTAssertEqual(fallback.share, 0.75, accuracy: 0.0001)
+        XCTAssertEqual(fallback.basis, .paragraphs)
+
+        XCTAssertNil(SessionMapModel.Model.empty.largestSession)
+    }
+
+    /// `sessions: null` (the Python side's P7 has not landed) is a different thing
+    /// from a document with no rsids, and the section says so differently.
+    func testSessionsSectionEmptyStateWhenTheMapIsAbsent() throws {
+        let withoutMap = try makeInventoryJSON()
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(withoutMap)
+        XCTAssertFalse(viewModel.hasSessionMap)
+        XCTAssertTrue(viewModel.sessionModel.isEmpty)
+        XCTAssertEqual(viewModel.count(for: .sessions), 0)
+
+        let withEmptyMap = try makeInventoryJSON(sessions: [
+            "sessions": [], "paragraph_sessions_rle": [],
+        ])
+        viewModel.apply(withEmptyMap)
+        XCTAssertTrue(viewModel.hasSessionMap, "a map that found nothing is still a map")
+        XCTAssertTrue(viewModel.sessionModel.isEmpty)
+
+        let withSessions = try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 1]],
+            "truncated": true,
+            "unlisted_rsids": ["00FF"],
+            "rsid_root": "00A1",
+        ])
+        viewModel.apply(withSessions)
+        XCTAssertTrue(viewModel.hasSessionMap)
+        XCTAssertFalse(viewModel.sessionModel.isEmpty)
+        XCTAssertTrue(viewModel.sessionModel.truncated)
+        XCTAssertEqual(viewModel.sessionModel.unlistedRsids, ["00FF"])
+        XCTAssertEqual(viewModel.sessionModel.rsidRoot, "00A1")
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+    }
+
+    /// The search box filters the session table by rsid and author, and the badge
+    /// follows what the table shows -- the F7 rule every other section obeys.
+    func testSessionSearchFiltersByRsidAndAuthor() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00A1B2", authors: ["Dana Reed"]),
+                sessionJSON(index: 1, rsid: "00C3D4", authors: ["Sam Okafor"]),
+                sessionJSON(index: 2, rsid: "00E5F6", authors: []),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1], [2, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.filteredSessions.count, 3)
+
+        viewModel.criteria.query = "00c3"
+        XCTAssertEqual(viewModel.filteredSessions.map(\.index), [1], "rsid match is case-insensitive")
+        XCTAssertEqual(viewModel.count(for: .sessions), 1, "the badge equals what the table shows")
+
+        viewModel.criteria.query = "okafor"
+        XCTAssertEqual(viewModel.filteredSessions.map(\.index), [1])
+
+        viewModel.criteria.query = "nobody"
+        XCTAssertTrue(viewModel.filteredSessions.isEmpty)
+        XCTAssertFalse(
+            viewModel.sessionModel.sessions.isEmpty,
+            "the strip and the chart still show every session; only the table is filtered"
+        )
+
+        viewModel.criteria.query = ""
+        XCTAssertEqual(viewModel.filteredSessions.count, 3)
+    }
+
+    /// The session map describes the input document -- rsids are written by the
+    /// producing application and the scrub does not rewrite them -- so it is shown
+    /// in both snapshots rather than emptying out in After.
+    func testSessionMapIsShownInBothSnapshots() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            sessions: [
+                "sessions": [sessionJSON(index: 0, rsid: "00A1", charCount: 5)],
+                "paragraph_sessions_rle": [[0, 2]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.supportsSnapshots)
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        XCTAssertEqual(viewModel.count(for: .sessions), 1)
+        XCTAssertEqual(viewModel.sessionModel.paragraphCount, 2)
+    }
+
+    /// The table's sort is cached on the same (generation, sortOrder) cycle every
+    /// other explorer table uses, so a SwiftUI render that changed neither does not
+    /// re-sort the list.
+    func testSessionTableSortIsMemoized() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [
+                sessionJSON(index: 0, rsid: "00B2", charCount: 10),
+                sessionJSON(index: 1, rsid: "00A1", charCount: 40),
+            ],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let byRsid = [KeyPathComparator(\InventorySession.rsid, order: .forward)]
+        XCTAssertEqual(viewModel.sortedSessions(order: byRsid).map(\.index), [1, 0])
+        let afterFirst = viewModel.sessionSortCount
+        _ = viewModel.sortedSessions(order: byRsid)
+        _ = viewModel.sortedSessions(order: byRsid)
+        XCTAssertEqual(viewModel.sessionSortCount, afterFirst, "repeated access is a cache hit")
+
+        let byChars = [KeyPathComparator(\InventorySession.charCount, order: .reverse)]
+        XCTAssertEqual(viewModel.sortedSessions(order: byChars).map(\.index), [1, 0])
+        XCTAssertGreaterThan(viewModel.sessionSortCount, afterFirst)
+    }
+
+    /// Every measure the bar chart can plot reads a real contract field, and a
+    /// session's "Reveal" lands on Correlation IDs scoped to its rsid.
+    func testSessionMetricsAndCorrelationReveal() throws {
+        let session = try XCTUnwrap(SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(
+                index: 0, rsid: "00A1", charCount: 120, deletedCharCount: 7,
+                paragraphCount: 4, runCount: 9, changeRefs: ["chg_1"]
+            )],
+            "paragraph_sessions_rle": [[0, 4]],
+        ])).sessions.first)
+
+        XCTAssertEqual(SessionMetric.charCount.value(session), 120)
+        XCTAssertEqual(SessionMetric.deletedCharCount.value(session), 7)
+        XCTAssertEqual(SessionMetric.paragraphCount.value(session), 4)
+        XCTAssertEqual(SessionMetric.changeCount.value(session), 1)
+        XCTAssertEqual(SessionMetric.allCases.count, 4)
+
+        let inventory = try makeInventoryJSON(
+            correlationIDs: [[
+                "id": "cid_1", "kind": "rsid", "value": "00A1", "sources": ["settings.xml"],
+            ]],
+            sessions: [
+                "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+                "paragraph_sessions_rle": [[0, 1]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.revealCorrelation(forRsid: "00A1")
+
+        XCTAssertEqual(viewModel.section, .correlation)
+        XCTAssertEqual(viewModel.criteria.query, "00A1")
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.value), ["00A1"])
+    }
+
+    /// The contract's `SessionMap` carries no `samples[]` today (S5 deviation), so
+    /// the popover says "no sample". The mirror decodes one if it ever appears.
+    func testSessionSamplesAreAbsentFromTheContractButDecodeWhenPresent() throws {
+        let withoutSamples = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 2]],
+        ])
+        let bare = SessionMapModel.build(withoutSamples)
+        XCTAssertTrue(bare.samples.isEmpty)
+        XCTAssertNil(bare.sample(atParagraph: 0))
+
+        let withSamples = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 2]],
+            "samples": [
+                ["paragraph_index": 1, "session_index": 0, "excerpt": "The parties agree that…"],
+                ["paragraph_index": 0, "session_index": -1, "excerpt": "Heading"],
+            ],
+        ])
+        let model = SessionMapModel.build(withSamples)
+        XCTAssertEqual(model.sample(atParagraph: 1)?.excerpt, "The parties agree that…")
+        XCTAssertEqual(model.sample(atParagraph: 1)?.sessionIndex, 0)
+        XCTAssertNil(model.sample(atParagraph: 1)?.excerpt.range(of: "<"), "an excerpt is plain text")
+        XCTAssertNil(
+            model.sample(atParagraph: 0)?.sessionIndex,
+            "a -1 session index in a sample means unattributed, exactly as in the RLE"
+        )
+    }
+
+    /// A surface that records what the strip would paint, so the drawing routine is
+    /// asserted on rather than assumed.
+    final class StripPaintLog {
+        var fills: [CGRect] = []
+        var strokes: [CGRect] = []
+        var clipLayers: [CGRect] = []
+        var strokesInsideClip = 0
+    }
+
+    struct RecordingStripSurface: SessionStripSurface {
+        let log: StripPaintLog
+        var clipDepth = 0
+
+        mutating func fill(_ path: Path, color _: Color) {
+            log.fills.append(path.boundingRect)
+        }
+
+        mutating func stroke(_ path: Path, color _: Color, lineWidth _: CGFloat) {
+            log.strokes.append(path.boundingRect)
+            if clipDepth > 0 { log.strokesInsideClip += 1 }
+        }
+
+        mutating func clipped(to rect: CGRect, _ body: (inout RecordingStripSurface) -> Void) {
+            log.clipLayers.append(rect)
+            var inner = RecordingStripSurface(log: log, clipDepth: clipDepth + 1)
+            body(&inner)
+        }
+    }
+
+    /// The hatch drawn over an unattributed stretch has to be clipped to that
+    /// stretch, and `GraphicsContext.clip` accumulates -- so clipping it inline left
+    /// every later run confined to the unattributed run's rectangle and the strip
+    /// rendered mostly blank. The hatch goes in its own layer, and everything after
+    /// it still paints.
+    func testSessionStripPaintsEveryRunAfterAnUnattributedOne() throws {
+        let map = try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 1], [-1, 1], [1, 1], [0, 1]],
+            "paragraph_parts": [["word/document.xml", 0, 2], ["word/footnotes.xml", 2, 2]],
+        ])
+        let model = SessionMapModel.build(map)
+        let size = CGSize(width: 400, height: 34)
+        let log = StripPaintLog()
+        var surface = RecordingStripSurface(log: log)
+        SessionStripRenderer(
+            model: model,
+            runs: model.drawableRuns(width: size.width),
+            opacity: { _ in 1 },
+            focusedParagraph: nil
+        )
+        .draw(into: &surface, size: size)
+
+        XCTAssertEqual(log.fills.count, 4, "one fill per run, the unattributed one included")
+        // The unattributed run is paragraph 1, which is 100...200 points in.
+        XCTAssertEqual(
+            log.fills.filter { $0.minX >= 199 }.count, 2,
+            "every run after the unattributed one still paints"
+        )
+        XCTAssertEqual(log.clipLayers.count, 1, "only the hatch is clipped")
+        XCTAssertEqual(log.clipLayers.first?.minX, 100)
+        XCTAssertEqual(log.clipLayers.first?.maxX, 200)
+        XCTAssertEqual(log.strokesInsideClip, 1, "the hatch, and nothing else, draws inside the layer")
+        XCTAssertEqual(
+            log.strokes.count, 2, "the hatch plus the one part boundary tick, drawn unclipped"
+        )
+    }
+
+    /// Hover re-draws the canvas on every mouse move, so merging the strip's runs
+    /// per frame would make hovering a long document quadratic in nothing useful.
+    /// The merge is cached on (generation, width).
+    func testSessionDrawableRunsAreMergedOncePerWidth() throws {
+        let inventory = try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": (0 ..< 200).map { [$0 % 2, 1] },
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let first = viewModel.drawableSessionRuns(width: 400)
+        XCTAssertEqual(viewModel.sessionMergeCount, 1)
+        XCTAssertEqual(viewModel.drawableSessionRuns(width: 400), first)
+        _ = viewModel.drawableSessionRuns(width: 400)
+        XCTAssertEqual(viewModel.sessionMergeCount, 1, "repeated hover frames re-use the merge")
+
+        _ = viewModel.drawableSessionRuns(width: 800)
+        XCTAssertEqual(viewModel.sessionMergeCount, 2, "a resize is a real change")
+
+        // A new report invalidates it: the same width over different runs must not
+        // paint the old document.
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00C3")],
+            "paragraph_sessions_rle": [[0, 4]],
+        ]))
+        XCTAssertEqual(viewModel.drawableSessionRuns(width: 400).map(\.length), [4])
+        XCTAssertEqual(viewModel.sessionMergeCount, 3)
+    }
+
+    /// A popover presented on hover steals key focus, which ends the hover that
+    /// opened it. Hover shows an inline caption; the popover is the pinned
+    /// paragraph's, and clicking the pinned one again unpins it.
+    func testSessionStripHoverCaptionsAndPinnedPopover() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
+            "paragraph_sessions_rle": [[0, 2], [-1, 1]],
+            "paragraph_parts": [["word/document.xml", 0, 3]],
+        ]))
+
+        var focus = SessionStripFocus(hovered: 1, pinned: nil)
+        XCTAssertEqual(focus.focused, 1)
+        XCTAssertFalse(focus.showsPopover, "hover never opens a popover")
+        XCTAssertEqual(focus.captionParagraph, 1)
+        let caption = try XCTUnwrap(model.caption(forParagraph: 1))
+        XCTAssertTrue(caption.contains("Paragraph 1"))
+        XCTAssertTrue(caption.contains("word/document.xml"))
+        XCTAssertTrue(caption.contains("Session 0"))
+        XCTAssertTrue(caption.contains("00A1"))
+        XCTAssertTrue(caption.contains("Dana Reed"))
+        XCTAssertTrue(
+            try XCTUnwrap(model.caption(forParagraph: 2)).contains("no revision-save id"),
+            "an unattributed paragraph says so rather than naming a session"
+        )
+        XCTAssertNil(model.caption(forParagraph: 3), "past the end is not a paragraph")
+
+        // A click pins: the popover opens and the caption steps out of the way.
+        focus.pinned = SessionStripFocus.pinning(1, currentlyPinned: focus.pinned)
+        XCTAssertEqual(focus.pinned, 1)
+        XCTAssertTrue(focus.showsPopover)
+        XCTAssertNil(focus.captionParagraph)
+
+        // The pin outranks a cursor that has moved on, and re-clicking it unpins.
+        focus.hovered = 2
+        XCTAssertEqual(focus.focused, 1)
+        focus.pinned = SessionStripFocus.pinning(1, currentlyPinned: focus.pinned)
+        XCTAssertNil(focus.pinned)
+        XCTAssertFalse(focus.showsPopover)
+        XCTAssertEqual(focus.captionParagraph, 2)
+    }
+
+    /// An RLE index that `sessions[]` never describes is not a session: it is
+    /// hatched like unattributed text, captioned with what little is known, and
+    /// called out in the section summary.
+    func testSessionIndexWithoutADescribedSessionIsHatchedAndNoticed() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 1], [7, 1]],
+        ]))
+
+        XCTAssertEqual(model.undescribedSessionIndices, [7])
+        XCTAssertFalse(model.isDescribed(session: 7))
+        XCTAssertEqual(model.sessionIndex(atParagraph: 1), 7, "the map still says what it says")
+        XCTAssertNil(model.describedSessionIndex(atParagraph: 1), "but it is not a session to select")
+        XCTAssertTrue(
+            try XCTUnwrap(model.caption(forParagraph: 1))
+                .contains("session 7 is not described by this report")
+        )
+
+        let size = CGSize(width: 200, height: 34)
+        let log = StripPaintLog()
+        var surface = RecordingStripSurface(log: log)
+        SessionStripRenderer(
+            model: model,
+            runs: model.drawableRuns(width: size.width),
+            opacity: { _ in 1 },
+            focusedParagraph: nil
+        )
+        .draw(into: &surface, size: size)
+        XCTAssertEqual(log.clipLayers.map(\.minX), [100], "the undescribed run is the hatched one")
+
+        // A described index is still painted flat.
+        let described = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 7, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 1], [7, 1]],
+        ]))
+        XCTAssertTrue(described.undescribedSessionIndices.isEmpty)
+        XCTAssertEqual(described.describedSessionIndex(atParagraph: 1), 7)
+    }
+
+    /// The chart caption says the bars are the control, so a tap on one has to map
+    /// back to its session and select it -- and `toggleSession`, which had no caller
+    /// at all, is what it calls.
+    func testSessionChartBarSelectionTogglesTheSelectedSession() throws {
+        XCTAssertEqual(SessionMapModel.barLabel(forSession: 4), "Session 4")
+        XCTAssertEqual(SessionMapModel.sessionIndex(fromBarLabel: "Session 4"), 4)
+        XCTAssertNil(SessionMapModel.sessionIndex(fromBarLabel: "Sessions"), "a gap is not a bar")
+        XCTAssertNil(SessionMapModel.sessionIndex(fromBarLabel: "Session x"))
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1"), sessionJSON(index: 1, rsid: "00B2")],
+            "paragraph_sessions_rle": [[0, 2], [1, 2]],
+        ]))
+        viewModel.pinnedParagraphIndex = 3
+
+        viewModel.toggleSession(1)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 1)
+        XCTAssertNil(viewModel.pinnedParagraphIndex, "selecting a session drops a stale pin")
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+        XCTAssertLessThan(viewModel.sessionOpacity(forSession: 0), 1, "the others dim")
+
+        viewModel.toggleSession(0)
+        XCTAssertEqual(viewModel.selectedSessionIndex, 0)
+
+        viewModel.toggleSession(0)
+        XCTAssertNil(viewModel.selectedSessionIndex, "clicking the selected bar clears the selection")
+        XCTAssertEqual(viewModel.sessionOpacity(forSession: 1), 1)
+    }
+
+    /// The session map describes the loaded document, not the search box or the
+    /// Before/After snapshot, so typing must not rebuild it.
+    func testSessionModelIsBuiltOncePerLoadedReport() throws {
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00A1", authors: ["Dana Reed"])],
+            "paragraph_sessions_rle": [[0, 2]],
+        ]))
+
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+        let builds = viewModel.sessionModelBuildCount
+        XCTAssertEqual(builds, 1)
+
+        viewModel.criteria.query = "Dana"
+        XCTAssertEqual(viewModel.filteredSessions.count, 1)
+        viewModel.criteria.query = "nobody"
+        XCTAssertTrue(viewModel.filteredSessions.isEmpty, "the search box still filters the table")
+        viewModel.snapshot = .after
+        _ = viewModel.sessionModel
+        XCTAssertEqual(
+            viewModel.sessionModelBuildCount, builds,
+            "searching and switching snapshot re-filter, they do not rebuild the map"
+        )
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 1)
+
+        viewModel.apply(try makeInventoryJSON(sessions: [
+            "sessions": [sessionJSON(index: 0, rsid: "00C3"), sessionJSON(index: 1, rsid: "00D4")],
+            "paragraph_sessions_rle": [[0, 1], [1, 1]],
+        ]))
+        XCTAssertEqual(viewModel.sessionModel.sessions.count, 2)
+        XCTAssertEqual(viewModel.sessionModelBuildCount, builds + 1, "a new report is a real rebuild")
+    }
+
+    /// A part label evenly spaced regardless of its tick sits under a part it does
+    /// not name. Each label sits at its own tick, and crowded ones are dropped
+    /// rather than overprinted.
+    func testSessionPartLabelsSitAtTheirTicks() throws {
+        let model = SessionMapModel.build(try decodeSessionMap([
+            "sessions": [sessionJSON(index: 0, rsid: "00A1")],
+            "paragraph_sessions_rle": [[0, 100]],
+            "paragraph_parts": [
+                ["word/document.xml", 0, 50],
+                ["word/footnotes.xml", 50, 25],
+                ["word/endnotes.xml", 75, 25],
+            ],
+        ]))
+
+        let labels = model.partLabels(width: 400)
+        XCTAssertEqual(labels.map(\.text), ["document.xml", "footnotes.xml", "endnotes.xml"])
+        XCTAssertEqual(labels.map(\.x), [0, 200, 300], "each label sits at its own tick")
+
+        // Too narrow for three: the crowded ones are dropped, never overprinted,
+        // and what survives is still at its own tick.
+        let crowded = model.partLabels(width: 120)
+        XCTAssertEqual(crowded.map(\.text), ["document.xml", "footnotes.xml"])
+        XCTAssertEqual(crowded.map(\.x), [0, 60])
+        for (previous, next) in zip(crowded, crowded.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(next.x - previous.x, 56)
+        }
+
+        // A single part needs no labels, and degenerate widths produce none.
+        XCTAssertTrue(model.partLabels(width: 0).isEmpty)
+        XCTAssertTrue(SessionMapModel.Model.empty.partLabels(width: 400).isEmpty)
     }
 
     // MARK: - Metadata Explorer: security invariants
@@ -6185,13 +6921,63 @@ final class MarcutAppTests: XCTestCase {
     }
 
     func testPackageTreeSplitsNestedNamesOnTheBangSeparator() {
-        let plain = PackageTreeBuilder.segments(of: "word/media/image1.png")
+        let plain = PackageTreeBuilder.segments(
+            of: "word/media/image1.png", partNames: [], nestedDepth: 0
+        )
         XCTAssertEqual(plain.segments, ["word", "media", "image1.png"])
         XCTAssertTrue(plain.nestedPackageIndices.isEmpty)
 
-        let nested = PackageTreeBuilder.segments(of: "word/embeddings/o.bin!word/document.xml")
+        let nested = PackageTreeBuilder.segments(
+            of: "word/embeddings/o.bin!word/document.xml",
+            partNames: ["word/embeddings/o.bin"],
+            nestedDepth: 1
+        )
         XCTAssertEqual(nested.segments, ["word", "embeddings", "o.bin", "word", "document.xml"])
         XCTAssertEqual(nested.nestedPackageIndices, [2], "the entry before the ! is the nested package")
+    }
+
+    /// F5: `!` is a legal character in a ZIP entry name. Splitting on every one of
+    /// them turned `word/media/image!1.png` into a folder `image` holding a part
+    /// `1.png` -- a directory the package does not have, and the real part's name
+    /// lost. A `!` is a boundary only when what precedes it is itself a part of the
+    /// package, or the part is already flagged nested.
+    func testPackageTreeTreatsALiteralBangAsPartOfTheName() throws {
+        let literal = PackageTreeBuilder.segments(
+            of: "word/media/image!1.png", partNames: ["word/media/image!1.png"], nestedDepth: 0
+        )
+        XCTAssertEqual(literal.segments, ["word", "media", "image!1.png"])
+        XCTAssertTrue(literal.nestedPackageIndices.isEmpty, "nothing named `word/media/image` contains it")
+
+        // `nested_depth > 0` is the producer saying the same thing the container
+        // lookup would have, for a package whose container is not itself listed.
+        let declared = PackageTreeBuilder.segments(
+            of: "o.bin!word/document.xml", partNames: [], nestedDepth: 1
+        )
+        XCTAssertEqual(declared.segments, ["o.bin", "word", "document.xml"])
+        XCTAssertEqual(declared.nestedPackageIndices, [0])
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/image!1.png", kind: "media"),
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+            ])]
+        )
+        let tree = PackageTreeBuilder.build(
+            package: inventory.package, diff: nil, observations: [], snapshot: .before
+        )
+        XCTAssertNotNil(
+            tree.node(forPart: "word/media/image!1.png"),
+            "the part is reachable under its real name"
+        )
+        XCTAssertEqual(
+            tree.roots.first { $0.name == "word" }?.children?.first { $0.name == "media" }?
+                .children?.map(\.name),
+            ["image!1.png"],
+            "no invented `image` folder"
+        )
+        XCTAssertEqual(
+            tree.ancestorIDs(ofPart: "word/media/image!1.png"), ["word", "word/media"]
+        )
     }
 
     /// Each part carries what the contract's `diff` says the scrub did to it.
@@ -6313,6 +7099,90 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// F10: `sizeSummary(forPart:)`'s doc comment promised grouped digits ("12,040
+    /// B → 8,112 B") and printed raw ones, so an eight-digit size was an unbroken
+    /// run. The grouping is a fixed comma rather than a locale-aware formatter, so
+    /// two readers quoting the same report quote the same string.
+    func testPartSizeSummaryGroupsDigits() throws {
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(0), "0")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(999), "999")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(1000), "1,000")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12040), "12,040")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(12345678), "12,345,678")
+        XCTAssertEqual(MetadataExplorerViewModel.groupedDigits(-8112), "-8,112")
+
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([packagePartJSON(name: "word/document.xml", size: 12040)]),
+                "post": packageSideJSON([packagePartJSON(name: "word/document.xml", size: 8112)]),
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.sizeSummary(forPart: "word/document.xml"), "12,040 B → 8,112 B")
+        XCTAssertEqual(viewModel.sizeSummary(forPart: "word/missing.xml"), "")
+    }
+
+    /// F1: `expandedPackageNodeIDs` was write-only -- the section rendered a bare
+    /// `OutlineGroup` that kept its expansion privately, so `reveal(part:)` filled
+    /// this set and the tree never opened. The rows read and write it through
+    /// `packageExpansionBinding(forNodeID:)`, which is the binding source this
+    /// asserts through, and every ancestor of a revealed leaf must be in it.
+    func testRevealExpandsEveryAncestorThroughTheBindingTheTreeReads() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+                packagePartJSON(name: "word/media/image1.png", kind: "media"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin", kind: "embedding"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin!word/document.xml", nestedDepth: 1),
+                packagePartJSON(name: "[Content_Types].xml", kind: "content_types"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        // Nothing is expanded until something asks for it.
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.isEmpty)
+        XCTAssertFalse(viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue)
+
+        viewModel.reveal(part: "word/media/image1.png")
+
+        let ancestors = viewModel.packageTree.ancestorIDs(ofPart: "word/media/image1.png")
+        XCTAssertEqual(ancestors, ["word", "word/media"])
+        for ancestor in ancestors {
+            XCTAssertTrue(
+                viewModel.packageExpansionBinding(forNodeID: ancestor).wrappedValue,
+                "the tree reads \(ancestor) through this binding; a revealed leaf must be visible"
+            )
+            XCTAssertTrue(viewModel.isPackageNodeExpanded(ancestor))
+        }
+        XCTAssertFalse(
+            viewModel.packageExpansionBinding(forNodeID: "word/embeddings").wrappedValue,
+            "a folder that is not on the path stays closed"
+        )
+
+        // A part inside a nested package expands the container part too, not only
+        // the folders above it.
+        viewModel.reveal(part: "word/embeddings/oleObject1.bin!word/document.xml")
+        for ancestor in ["word", "word/embeddings", "word/embeddings/oleObject1.bin"] {
+            XCTAssertTrue(
+                viewModel.packageExpansionBinding(forNodeID: ancestor).wrappedValue,
+                "\(ancestor) must open for a part inside a nested package"
+            )
+        }
+
+        // The binding writes back: collapsing a row in the tree removes it here.
+        viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue = false
+        XCTAssertFalse(viewModel.expandedPackageNodeIDs.contains("word"))
+        viewModel.packageExpansionBinding(forNodeID: "word").wrappedValue = true
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.contains("word"))
+
+        // A fresh body resets expansion along with every other selection.
+        viewModel.apply(inventory)
+        XCTAssertTrue(viewModel.expandedPackageNodeIDs.isEmpty)
+    }
+
     // MARK: Part preview decision
 
     /// PNG magic bytes with a name and a declared media format that both lie.
@@ -6380,6 +7250,49 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// F7: `imageProperties` flattened a nested dictionary to its key *names*, so
+    /// the `{Exif}` row read "DateTimeOriginal, Make, Model" and the camera, the
+    /// date and the GPS coordinates -- the whole reason a forensic viewer shows an
+    /// image's properties -- never reached the screen.
+    func testImagePropertiesFlattenOneLevelOfValues() {
+        let rows = PartPreviewView.propertyRows([
+            "PixelWidth": 1024,
+            "{Exif}": [
+                "DateTimeOriginal": "2026:01:02 03:04:05",
+                "Make": "ACME",
+            ],
+            "{GPS}": [
+                "Latitude": 41.0534,
+                "LatitudeRef": "N",
+            ],
+            "{IPTC}": [String: Any](),
+        ])
+        let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
+
+        XCTAssertEqual(byLabel["Exif.DateTimeOriginal"], "2026:01:02 03:04:05")
+        XCTAssertEqual(byLabel["Exif.Make"], "ACME")
+        XCTAssertEqual(byLabel["GPS.LatitudeRef"], "N")
+        XCTAssertEqual(byLabel["GPS.Latitude"], "41.0534")
+        XCTAssertEqual(byLabel["PixelWidth"], "1024")
+        XCTAssertEqual(byLabel["IPTC"], "(empty)", "an empty sub-dictionary is still a fact about the file")
+        XCTAssertFalse(
+            rows.contains { $0.value == "DateTimeOriginal, Make" },
+            "the sub-dictionary's values are shown, not a list of its key names"
+        )
+        XCTAssertEqual(rows.map(\.label), rows.map(\.label).sorted(), "rows are in a stable, sorted order")
+    }
+
+    /// Only one level: a dictionary nested two deep is summarized rather than
+    /// recursed, so a pathological property tree cannot make the table unbounded.
+    func testImagePropertiesDoNotRecursePastOneLevel() {
+        let rows = PartPreviewView.propertyRows([
+            "{Exif}": ["Nested": ["a": 1, "b": 2], "List": [1, 2, 3]],
+        ])
+        let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
+        XCTAssertEqual(byLabel["Exif.Nested"], "a, b")
+        XCTAssertEqual(byLabel["Exif.List"], "1, 2, 3")
+    }
+
     // MARK: export_path containment
 
     /// Every `export_path` is resolved through `ReportPathContainment` against the
@@ -6424,6 +7337,65 @@ final class MarcutAppTests: XCTestCase {
         }
     }
 
+    /// A report-supplied `export_path` need not contain `..` to escape: a symlink
+    /// *inside* the report directory, planted by whatever wrote the report, points
+    /// outside it while the path itself looks perfectly contained.
+    /// `ReportPathContainment` resolves symlinks before comparing, so the package
+    /// inspector refuses to read through one.
+    func testPackageExportPathRejectsASymlinkOutOfTheReportDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let reportDirectory = root.appendingPathComponent("report", isDirectory: true)
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secret = outside.appendingPathComponent("secret.xml")
+        try Data("<secret>do not read me</secret>".utf8).write(to: secret)
+
+        // A file symlink whose name is an innocent relative path inside the report
+        // directory...
+        try FileManager.default.createSymbolicLink(
+            at: reportDirectory.appendingPathComponent("leak.xml"), withDestinationURL: secret
+        )
+        // ...and a directory symlink, so the escape is one path component up from
+        // the named file rather than the file itself.
+        try FileManager.default.createSymbolicLink(
+            at: reportDirectory.appendingPathComponent("elsewhere"), withDestinationURL: outside
+        )
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/leak.xml", kind: "settings", exportPath: "leak.xml"),
+                packagePartJSON(
+                    name: "word/viaDir.xml", kind: "settings", exportPath: "elsewhere/secret.xml"
+                ),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        for name in ["word/leak.xml", "word/viaDir.xml"] {
+            let part = try XCTUnwrap(viewModel.packageTree.parts[name])
+            XCTAssertNil(
+                viewModel.exportURL(forPart: part),
+                "\(name) reaches outside the report directory through a symlink"
+            )
+            XCTAssertEqual(viewModel.loadExportedBytes(forPart: part), .unavailable)
+            guard case .failure = viewModel.loadExportedText(forPart: part) else {
+                return XCTFail("\(name) must not be readable")
+            }
+        }
+        XCTAssertNil(
+            ReportPathContainment.resolve(relativePath: "leak.xml", within: reportDirectory),
+            "the containment rule itself rejects it, not just the caller"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: secret.path),
+            "nothing outside the report directory was touched"
+        )
+    }
+
     /// With no report directory at all there is nothing to resolve against, so no
     /// export is readable -- the inspector falls back to the inventory's excerpt.
     func testPackageExportPathIsUnreadableWithoutAReportDirectory() throws {
@@ -6437,6 +7409,104 @@ final class MarcutAppTests: XCTestCase {
         let part = try XCTUnwrap(viewModel.packageTree.parts["word/ok.xml"])
         XCTAssertNil(viewModel.exportURL(forPart: part))
         XCTAssertFalse(viewModel.canRevealPartInFinder)
+    }
+
+    /// F4: `loadExportedBytes` read `upToCount: maximumImageBytes`, so a 40 MB PNG
+    /// came back as exactly 25 MB of truncated PNG and the decider's oversize guard
+    /// (`data.count <= maximumImageBytes`) could never fire -- the inspector told
+    /// the reader the bytes "could not be decoded as an image", which is false. The
+    /// loader reads `cap + 1` and reports oversize as its own state.
+    func testOversizeExportIsReportedAsOversizeNotAsADecodeFailure() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+
+        let cap = PartPreviewDecider.maximumImageBytes
+        let pngMagic = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        var huge = pngMagic
+        huge.append(Data(count: cap + 1 - pngMagic.count))
+        try huge.write(to: reportDirectory.appendingPathComponent("huge.png"))
+
+        var exact = pngMagic
+        exact.append(Data(count: cap - pngMagic.count))
+        try exact.write(to: reportDirectory.appendingPathComponent("exact.png"))
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/huge.png", kind: "media", exportPath: "huge.png"),
+                packagePartJSON(name: "word/media/exact.png", kind: "media", exportPath: "exact.png"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let hugePart = try XCTUnwrap(viewModel.packageTree.parts["word/media/huge.png"])
+        XCTAssertEqual(
+            viewModel.loadExportedBytes(forPart: hugePart), .oversize(limit: cap),
+            "a file past the cap is oversize, not undecodable"
+        )
+
+        let exactPart = try XCTUnwrap(viewModel.packageTree.parts["word/media/exact.png"])
+        guard case let .bytes(data) = viewModel.loadExportedBytes(forPart: exactPart) else {
+            return XCTFail("a file of exactly the cap is still readable")
+        }
+        XCTAssertEqual(data.count, cap)
+    }
+
+    func testUnreadableExportIsUnavailableRatherThanEmptyBytes() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/gone.png", kind: "media", exportPath: "gone.png"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(viewModel.packageTree.parts["word/media/gone.png"])
+        XCTAssertEqual(viewModel.loadExportedBytes(forPart: part), .unavailable)
+    }
+
+    /// F6: `loadExportedText` read exactly `maximumTextBytes` and called the result
+    /// truncated when `count == cap`, so a file of precisely 2 MB was labelled
+    /// truncated with nothing left behind.
+    func testExportedTextTruncationBoundary() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+
+        let cap = PartPreviewDecider.maximumTextBytes
+        try Data(repeating: UInt8(ascii: "a"), count: cap)
+            .write(to: reportDirectory.appendingPathComponent("exact.xml"))
+        try Data(repeating: UInt8(ascii: "a"), count: cap + 1)
+            .write(to: reportDirectory.appendingPathComponent("over.xml"))
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/exact.xml", kind: "settings", exportPath: "exact.xml"),
+                packagePartJSON(name: "word/over.xml", kind: "settings", exportPath: "over.xml"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let exact = try XCTUnwrap(viewModel.packageTree.parts["word/exact.xml"])
+        guard case let .success(exactText) = viewModel.loadExportedText(forPart: exact) else {
+            return XCTFail("a file of exactly the cap must load")
+        }
+        XCTAssertEqual(exactText.count, cap)
+        XCTAssertFalse(exactText.contains("truncated"), "nothing was left behind, so nothing is truncated")
+
+        let over = try XCTUnwrap(viewModel.packageTree.parts["word/over.xml"])
+        guard case let .success(overText) = viewModel.loadExportedText(forPart: over) else {
+            return XCTFail("an oversize text part still previews its first bytes")
+        }
+        XCTAssertTrue(overText.hasSuffix("… truncated at \(cap) bytes."))
+        XCTAssertEqual(
+            overText.prefix(cap).count, cap,
+            "the body is capped at the limit, not at the limit plus the probe byte"
+        )
     }
 
     // MARK: Scrubbed-output actions
@@ -6469,6 +7539,105 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertNil(withOutput.packageActionMessage)
     }
 
+    /// F3: `canReinspectScrubbedOutput` ignored the app's busy state, so clicking
+    /// it during a batch queued another call onto the one FIFO Python worker
+    /// thread, where it sat until the 120 s bridge watchdog fired and reported a
+    /// failure that was really just a queue. It is gated by the same predicate
+    /// `ContentView`'s Extract Metadata button uses, and re-checked at the click in
+    /// case a batch started between the menu opening and the click landing.
+    func testReinspectIsDisabledWhileTheAppIsBusy() async throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+        var busy = true
+        var ran = 0
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(
+            scrubbedOutputURL: { URL(fileURLWithPath: "/tmp/scrubbed.docx") },
+            reinspectScrubbedOutput: {
+                ran += 1
+                return true
+            },
+            isAppBusy: { busy }
+        ))
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.canOpenScrubbedOutput, "revealing the output in Finder is not Python work")
+        XCTAssertFalse(viewModel.canReinspectScrubbedOutput, "a queued re-inspection would only time out")
+
+        await viewModel.reinspectScrubbedOutput()
+        XCTAssertEqual(ran, 0, "a click that slipped past the disabled state must not queue the call")
+        XCTAssertNotNil(viewModel.packageActionMessage, "it says why, rather than doing nothing")
+
+        viewModel.packageActionMessage = nil
+        busy = false
+        XCTAssertTrue(viewModel.canReinspectScrubbedOutput)
+        await viewModel.reinspectScrubbedOutput()
+        XCTAssertEqual(ran, 1)
+        XCTAssertNil(viewModel.packageActionMessage)
+    }
+
+    /// The gate the explorer reads is the view model's own, which is what
+    /// `ContentView`'s Extract Metadata button is disabled by -- one definition,
+    /// not two that can drift.
+    func testIsBusyForPythonWorkCoversInitializationAndInFlightRuns() throws {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+
+        viewModel.isPythonInitializing = false
+        viewModel.pythonInitializationError = nil
+        viewModel.hasProcessingDocuments = false
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+
+        viewModel.hasProcessingDocuments = true
+        XCTAssertTrue(viewModel.isBusyForPythonWork)
+        viewModel.hasProcessingDocuments = false
+
+        viewModel.isPythonInitializing = true
+        XCTAssertTrue(viewModel.isBusyForPythonWork, "there is no runtime to queue onto yet")
+        viewModel.isPythonInitializing = false
+
+        viewModel.pythonInitializationError = "boom"
+        XCTAssertTrue(viewModel.isBusyForPythonWork, "a dead runtime is not a runtime to queue onto")
+        viewModel.pythonInitializationError = nil
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+    }
+
+    /// The in-flight term of that gate is the coordinator's, and it has to be
+    /// observable: a run registering or finishing changes what the Extract Metadata
+    /// and Re-inspect buttons should do, and a plain property change tells SwiftUI
+    /// nothing.
+    @MainActor
+    func testInFlightProcessingTasksArePublishedAsTheyRegisterAndFinish() throws {
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        viewModel.isPythonInitializing = false
+        viewModel.pythonInitializationError = nil
+        viewModel.hasProcessingDocuments = false
+        XCTAssertFalse(viewModel.hasInFlightProcessingTasks)
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+
+        var publishes = 0
+        let subscription = viewModel.objectWillChange.sink { _ in publishes += 1 }
+        defer { subscription.cancel() }
+
+        let item = createTestDocumentItem(status: .processing)
+        viewModel.batchCoordinator.registerProcessingTask(item.id, Task {})
+        XCTAssertTrue(viewModel.hasInFlightProcessingTasks, "registering a run publishes in the same turn")
+        XCTAssertTrue(viewModel.isBusyForPythonWork)
+        XCTAssertGreaterThan(publishes, 0, "the change reached SwiftUI")
+
+        let afterRegister = publishes
+        let second = createTestDocumentItem(status: .processing)
+        viewModel.batchCoordinator.registerProcessingTask(second.id, Task {})
+        XCTAssertEqual(publishes, afterRegister, "a second concurrent run is not a state change")
+
+        viewModel.finalizeProcessing(for: item)
+        XCTAssertTrue(viewModel.hasInFlightProcessingTasks, "the other run is still in flight")
+
+        viewModel.finalizeProcessing(for: second)
+        XCTAssertFalse(viewModel.hasInFlightProcessingTasks, "the last one finishing clears the gate")
+        XCTAssertFalse(viewModel.isBusyForPythonWork)
+        XCTAssertGreaterThan(publishes, afterRegister, "and that reached SwiftUI too")
+    }
+
     func testReinspectReportsFailureRatherThanSilentlyDoingNothing() async throws {
         let inventory = try makeInventoryJSON(mode: "scrub")
         let viewModel = makeExplorerViewModel(actions: ExplorerActions(
@@ -6481,6 +7650,169 @@ final class MarcutAppTests: XCTestCase {
 
         XCTAssertFalse(viewModel.isReinspecting)
         XCTAssertNotNil(viewModel.packageActionMessage)
+    }
+
+    /// F8: pressing Re-inspect again registered a fresh `.postScrubInspect` record
+    /// over the old one and orphaned the previous run's temporary report JSON and
+    /// HTML -- files that can carry original document text, left in the temp
+    /// directory with nothing pointing at them.
+    func testRepeatedReinspectRemovesTheSupersededTemporaryReport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+
+        let first = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed, item: item, kind: .postScrubInspect, runner: runner
+        )
+        XCTAssertTrue(first)
+        let firstRecord = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect)
+        )
+        let firstJSON = try XCTUnwrap(firstRecord.jsonURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstJSON.path))
+
+        // The report file name carries a timestamp to the minute, so two runs in
+        // the same minute would reuse the same path and there would be nothing to
+        // supersede. Rename the first run's file so the second writes a new one,
+        // which is what a re-inspection a minute later does.
+        let renamedJSON = firstJSON.deletingLastPathComponent()
+            .appendingPathComponent("earlier " + firstJSON.lastPathComponent)
+        try FileManager.default.moveItem(at: firstJSON, to: renamedJSON)
+        let renamedHTML = renamedJSON.deletingPathExtension().appendingPathExtension("html")
+        try Data("<html-ish>".utf8).write(to: renamedHTML)
+        _ = viewModel.metadataInventoryStore.register(
+            documentID: item.id,
+            kind: .postScrubInspect,
+            inventory: nil,
+            header: firstRecord.header,
+            jsonURL: renamedJSON,
+            htmlURL: renamedHTML,
+            scrubbedOutputURL: scrubbed
+        )
+
+        let second = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed, item: item, kind: .postScrubInspect, runner: runner
+        )
+        XCTAssertTrue(second)
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: renamedJSON.path),
+            "the superseded report JSON must not be left orphaned in the temp directory"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: renamedHTML.path),
+            "nor its HTML sibling"
+        )
+        let secondRecord = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect)
+        )
+        let secondJSON = try XCTUnwrap(secondRecord.jsonURL)
+        XCTAssertNotEqual(secondJSON, renamedJSON)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: secondJSON.path),
+            "the report the new record points at is still there"
+        )
+    }
+
+    /// The removal never touches a file the replacement itself is using, which is
+    /// what happens when two re-inspections land in the same clock minute and
+    /// therefore resolve to the same report path.
+    func testSupersededReportRemovalKeepsTheReplacementsOwnFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let json = dir.appendingPathComponent("report.json")
+        let html = dir.appendingPathComponent("report.html")
+        let survivor = dir.appendingPathComponent("kept.json")
+        for url in [json, html, survivor] {
+            try Data("x".utf8).write(to: url)
+        }
+
+        let removed = ReportBurner.removeSupersededReport(
+            jsonURL: json, htmlURL: html, keeping: [html]
+        )
+        XCTAssertEqual(removed, [json.standardizedFileURL])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: json.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: html.path), "a file the replacement reuses stays")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: survivor.path))
+
+        // Idempotent, and a directory handed to it by mistake is left alone.
+        XCTAssertEqual(ReportBurner.removeSupersededReport(jsonURL: json, htmlURL: nil, keeping: []), [])
+        XCTAssertEqual(ReportBurner.removeSupersededReport(jsonURL: dir, htmlURL: nil, keeping: []), [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.path))
+    }
+
+    /// F2: a re-inspection succeeded silently -- its Verification record was
+    /// reachable only by going back to the document row and pressing Explore again,
+    /// so the reader stayed on the report they had already read. The launcher
+    /// closure opens the explorer for `(item, .postScrubInspect)` on success, and
+    /// on failure opens nothing.
+    func testReinspectOpensTheVerificationRecordOnSuccess() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+        // The scrub record the explorer was opened over, carrying the output to verify.
+        _ = viewModel.metadataInventoryStore.register(
+            documentID: item.id,
+            kind: .scrub,
+            inventory: nil,
+            header: InventoryHeader(
+                mode: .scrub, reportType: "scrub", inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: tempDir.appendingPathComponent("scrub_report.json"),
+            htmlURL: nil,
+            scrubbedOutputURL: scrubbed
+        )
+
+        var opened: [MetadataInventoryStore.Kind] = []
+        viewModel.presentInventoryWindow = { presentedItem, kind in
+            XCTAssertEqual(presentedItem.id, item.id)
+            opened.append(kind)
+            return true
+        }
+
+        let actions = viewModel.makeExplorerActions(for: item, kind: .scrub)
+        let reinspect = try XCTUnwrap(actions.reinspectScrubbedOutput)
+
+        let firstRun = await reinspect()
+        XCTAssertTrue(firstRun)
+        XCTAssertEqual(
+            opened, [.postScrubInspect],
+            "a successful verification lands the reader on its own record"
+        )
+
+        // A failed verification has nothing to show, so it opens nothing.
+        opened.removeAll()
+        runner.reportScript = .init(success: false, error: "inspect failed", report: nil)
+        let secondRun = await reinspect()
+        XCTAssertFalse(secondRun)
+        XCTAssertTrue(opened.isEmpty)
     }
 
     /// The re-inspect path runs the inspect bridge call over an arbitrary file and

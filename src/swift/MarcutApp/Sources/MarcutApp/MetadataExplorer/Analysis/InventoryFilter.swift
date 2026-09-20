@@ -17,6 +17,25 @@ extension JSONValue {
             values.keys.sorted().map { "\($0): \(values[$0]?.displayText ?? "")" }.joined(separator: ", ")
         }
     }
+
+    /// The value when it really is a string, for the contract's heterogeneous
+    /// tuples (`SessionMap.paragraph_parts` is `[part, first_index, count]`). A
+    /// number is not silently rendered into a string here: `displayText` is for
+    /// showing a value, these two are for reading one.
+    var stringValue: String? {
+        if case let .string(value) = self { return value }
+        return nil
+    }
+
+    var intValue: Int? {
+        switch self {
+        case let .int(value): value
+        // A writer that emitted `3.0` for a paragraph index meant 3; a fractional
+        // one is not an index and is rejected.
+        case let .double(value): value == value.rounded() ? Int(value) : nil
+        default: nil
+        }
+    }
 }
 
 extension InventoryObservation {
@@ -264,6 +283,19 @@ enum InventoryFilter {
         return all.filter { event in
             contains([event.kind.rawValue, event.kind.title, event.actor ?? "", event.source, event.tsRaw], needle)
         }
+    }
+
+    /// Sessions matching the search box, by rsid or author.
+    ///
+    /// Not snapshot-scoped, and deliberately so: the session map describes the
+    /// *input* document (Word's rsids are what the producing application wrote, and
+    /// the scrub does not rewrite them), so there is no After side to filter
+    /// against. The section says "(input document)" rather than letting the Before/
+    /// After picker imply one.
+    static func sessions(_ all: [InventorySession], query: String) -> [InventorySession] {
+        let needle = normalize(query)
+        guard !needle.isEmpty else { return all }
+        return all.filter { contains([$0.rsid] + $0.authors, needle) }
     }
 
     static func correlationIDs(_ all: [InventoryCorrelationID], query: String) -> [InventoryCorrelationID] {

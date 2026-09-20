@@ -78,22 +78,33 @@ struct PackageSectionView: View {
         .accessibilityIdentifier("explorer.section.package")
     }
 
+    // F1: a bare `OutlineGroup` owned its own expansion state privately, so
+    // `viewModel.expandedPackageNodeIDs` was write-only -- `reveal(part:)` filled
+    // it, the tree never opened, and a reveal from an observation or the Overview
+    // selected a part the reader could not see. The rows are `DisclosureGroup`s
+    // bound to that same set, and the list sits in a `ScrollViewReader` so the
+    // revealed row is also scrolled to rather than merely made expandable.
     private var partList: some View {
-        List(selection: Binding(
-            get: { viewModel.selectedPartName },
-            set: { viewModel.selectedPartName = $0 }
-        )) {
-            header
-            OutlineGroup(tree.roots, children: \.children) { node in
-                // A folder is a display construct, not a ZIP entry: it carries a nil
-                // tag so selecting one cannot put a meaningless name in
-                // `selectedPartName` and leave the inspector with nothing to show.
-                row(node)
-                    .tag(node.partName as String?)
-
+        ScrollViewReader { proxy in
+            List(selection: Binding(
+                get: { viewModel.selectedPartName },
+                set: { viewModel.selectedPartName = $0 }
+            )) {
+                header
+                ForEach(tree.roots) { node in
+                    PackageNodeRow(node: node, viewModel: viewModel)
+                }
+            }
+            .accessibilityIdentifier("explorer.package.tree")
+            .onChange(of: viewModel.selectedPartName) { selected in
+                guard let selected else { return }
+                withAnimation { proxy.scrollTo(selected, anchor: .center) }
+            }
+            .onAppear {
+                guard let selected = viewModel.selectedPartName else { return }
+                proxy.scrollTo(selected, anchor: .center)
             }
         }
-        .accessibilityIdentifier("explorer.package.tree")
     }
 
     private var header: some View {
@@ -110,9 +121,40 @@ struct PackageSectionView: View {
         }
         .listRowSeparator(.hidden)
     }
+}
+
+/// One row of the package tree, recursively.
+///
+/// A named struct rather than a recursive `@ViewBuilder` method: an opaque `some
+/// View` return type cannot be inferred in terms of itself, and this is also what
+/// keeps a subtree's redraw local to that subtree.
+private struct PackageNodeRow: View {
+    let node: PackageTreeBuilder.Node
+    @ObservedObject var viewModel: MetadataExplorerViewModel
+
+    var body: some View {
+        if let children = node.children {
+            DisclosureGroup(isExpanded: viewModel.packageExpansionBinding(forNodeID: node.id)) {
+                ForEach(children) { child in
+                    PackageNodeRow(node: child, viewModel: viewModel)
+                }
+            } label: {
+                // A folder is a display construct, not a ZIP entry: it carries a nil
+                // tag so selecting one cannot put a meaningless name in
+                // `selectedPartName` and leave the inspector with nothing to show.
+                row
+                    .tag(node.partName as String?)
+            }
+            .id(node.partName ?? node.id)
+        } else {
+            row
+                .tag(node.partName as String?)
+                .id(node.partName ?? node.id)
+        }
+    }
 
     @ViewBuilder
-    private func row(_ node: PackageTreeBuilder.Node) -> some View {
+    private var row: some View {
         let isRemoved = node.diff == .removed
         HStack(spacing: 6) {
             Image(systemName: Self.systemImage(for: node))
@@ -124,7 +166,9 @@ struct PackageSectionView: View {
                 .strikethrough(isRemoved && viewModel.snapshot == .after)
                 .lineLimit(1)
             if let size = node.size {
-                Text("\(size) B")
+                // Grouped, like the inspector's own size row (F10): the same number
+                // must not read two ways in two places.
+                Text("\(MetadataExplorerViewModel.groupedDigits(size)) B")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }

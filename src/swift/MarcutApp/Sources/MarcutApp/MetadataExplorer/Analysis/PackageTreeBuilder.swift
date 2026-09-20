@@ -185,7 +185,14 @@ enum PackageTreeBuilder {
             } else {
                 diffState = .unchanged
             }
-            insert(part: part, name: name, diff: diffState, severity: severities[name], into: root)
+            insert(
+                part: part,
+                name: name,
+                diff: diffState,
+                severity: severities[name],
+                partNames: Set(orderedNames),
+                into: root
+            )
         }
 
         return Tree(roots: root.finish(), parts: parts)
@@ -217,10 +224,26 @@ enum PackageTreeBuilder {
     /// `["word", "embeddings", "o.bin", "word", "document.xml"]`, with the segment
     /// index of each `!` boundary returned so the caller knows which segment is the
     /// nested package itself.
-    static func segments(of partName: String) -> (segments: [String], nestedPackageIndices: Set<Int>) {
+    ///
+    /// F5: `!` is a legal character in a ZIP entry name, so it cannot be treated as
+    /// a nesting separator on sight -- `word/media/image!1.png` used to become a
+    /// folder `image` containing a part `1.png`, inventing a directory the package
+    /// does not have and losing the real part's name. A `!` is a boundary only when
+    /// the text to its left **is itself a part of this package** (so something
+    /// really does contain the rest), or when the part is already known to be nested
+    /// (`nested_depth > 0`), which is the producer stating the same thing. Anything
+    /// else is a literal `!` and stays inside its segment.
+    ///
+    /// `partNames`/`nestedDepth` are deliberately not defaulted: a caller that does
+    /// not supply them would silently get the old, wrong rule back.
+    static func segments(
+        of partName: String,
+        partNames: Set<String>,
+        nestedDepth: Int
+    ) -> (segments: [String], nestedPackageIndices: Set<Int>) {
+        let packages = containerComponents(of: partName, partNames: partNames, nestedDepth: nestedDepth)
         var segments: [String] = []
         var nested: Set<Int> = []
-        let packages = partName.components(separatedBy: "!")
         for (index, package) in packages.enumerated() {
             let pieces = package.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
             segments.append(contentsOf: pieces)
@@ -233,14 +256,41 @@ enum PackageTreeBuilder {
         return (segments, nested)
     }
 
+    /// The part name split at its real nesting boundaries, with a literal `!`
+    /// rejoined into the piece it belongs to.
+    static func containerComponents(
+        of partName: String,
+        partNames: Set<String>,
+        nestedDepth: Int
+    ) -> [String] {
+        let pieces = partName.components(separatedBy: "!")
+        guard pieces.count > 1 else { return pieces }
+        var packages: [String] = []
+        var current = pieces[0]
+        // The candidate container: everything to the left of the `!` under test.
+        var prefix = pieces[0]
+        for piece in pieces.dropFirst() {
+            if nestedDepth > 0 || partNames.contains(prefix) {
+                packages.append(current)
+                current = piece
+            } else {
+                current += "!" + piece
+            }
+            prefix += "!" + piece
+        }
+        packages.append(current)
+        return packages
+    }
+
     private static func insert(
         part: InventoryPackagePart,
         name: String,
         diff: Diff,
         severity: InventorySeverity?,
+        partNames: Set<String>,
         into root: MutableNode
     ) {
-        let split = segments(of: name)
+        let split = segments(of: name, partNames: partNames, nestedDepth: part.nestedDepth)
         guard !split.segments.isEmpty else { return }
         var cursor = root
         var idPrefix = ""
