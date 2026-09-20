@@ -599,13 +599,38 @@ final class MetadataExplorerViewModel: ObservableObject {
         actions.revealInFinder(url)
     }
 
-    /// The exported bytes, capped at the image limit so a hostile part cannot make
-    /// the inspector read an arbitrarily large file into memory.
-    func loadExportedBytes(forPart part: InventoryPackagePart) -> Data? {
-        guard let url = exportURL(forPart: part) else { return nil }
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    /// What reading an exported part's bytes produced.
+    ///
+    /// F4: the old signature was `Data?`, read `upToCount: maximumImageBytes`, and
+    /// handed the result to `PartPreviewDecider.mode(for:data:)`, whose oversize
+    /// branch (`data.count <= maximumImageBytes`) was therefore unreachable -- a
+    /// 40 MB PNG came back as exactly 25 MB of truncated PNG, and the inspector
+    /// told the reader its bytes "could not be decoded as an image", which is both
+    /// false and the wrong thing to act on. "Too large to decode" is its own state.
+    enum BytesLoadResult: Equatable {
+        case bytes(Data)
+        /// The file is larger than `PartPreviewDecider.maximumImageBytes`. `size` is
+        /// the cap, not the file's real length: nothing past `cap + 1` is read.
+        case oversize(limit: Int)
+        case unavailable
+    }
+
+    /// The exported bytes, capped so a hostile part cannot make the inspector read
+    /// an arbitrarily large file into memory.
+    ///
+    /// Reads `cap + 1` bytes, not `cap`: at exactly `cap` a file of the cap's size
+    /// and a file ten times it are indistinguishable, which is what made the
+    /// oversize branch unreachable (F4).
+    func loadExportedBytes(forPart part: InventoryPackagePart) -> BytesLoadResult {
+        guard let url = exportURL(forPart: part) else { return .unavailable }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return .unavailable }
         defer { try? handle.close() }
-        return try? handle.read(upToCount: PartPreviewDecider.maximumImageBytes)
+        let cap = PartPreviewDecider.maximumImageBytes
+        guard let data = try? handle.read(upToCount: cap + 1) else { return .unavailable }
+        if data.count > cap {
+            return .oversize(limit: cap)
+        }
+        return .bytes(data)
     }
 
     enum TextLoadResult {
@@ -624,12 +649,20 @@ final class MetadataExplorerViewModel: ObservableObject {
             return .failure("The exported part could not be opened.")
         }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: PartPreviewDecider.maximumTextBytes), !data.isEmpty else {
+        // F6: `cap + 1`, then truncate to `cap`. Reading exactly `cap` and testing
+        // `count == cap` labelled a file of precisely 2 MB as truncated when nothing
+        // had been left behind.
+        let cap = PartPreviewDecider.maximumTextBytes
+        guard var data = try? handle.read(upToCount: cap + 1), !data.isEmpty else {
             return .failure("The exported part is empty.")
         }
+        let isTruncated = data.count > cap
+        if isTruncated {
+            data = data.prefix(cap)
+        }
         var text = String(decoding: data, as: UTF8.self)
-        if data.count == PartPreviewDecider.maximumTextBytes {
-            text += "\n\n… truncated at \(PartPreviewDecider.maximumTextBytes) bytes."
+        if isTruncated {
+            text += "\n\n… truncated at \(cap) bytes."
         }
         return .success(text)
     }

@@ -118,7 +118,13 @@ struct PartPreviewView: View {
 
     @State private var loadedText: String?
     @State private var loadError: String?
-    @State private var imageData: Data?
+    /// The exported bytes, or the explicit "too large to decode" state (F4).
+    @State private var bytes: MetadataExplorerViewModel.BytesLoadResult = .unavailable
+
+    private var imageData: Data? {
+        if case let .bytes(data) = bytes { return data }
+        return nil
+    }
 
     private var part: InventoryPackagePart? {
         viewModel.selectedPart
@@ -153,7 +159,7 @@ struct PartPreviewView: View {
         .onChange(of: viewModel.selectedPartName) { _ in
             loadedText = nil
             loadError = nil
-            imageData = nil
+            bytes = .unavailable
             loadImageDataIfNeeded()
         }
         .onAppear { loadImageDataIfNeeded() }
@@ -222,14 +228,41 @@ struct PartPreviewView: View {
 
     @ViewBuilder
     private func preview(_ part: InventoryPackagePart) -> some View {
-        switch PartPreviewDecider.mode(for: part, data: imageData) {
-        case .text:
-            textPreview(part)
-        case let .image(format):
-            imagePreview(part, format: format)
-        case .hex:
-            hexPreview(part)
+        // F4: a part whose exported file is past the decode cap gets its own state.
+        // Falling through to the decoder produced "could not be decoded as an image"
+        // for a perfectly valid 40 MB PNG, which is both wrong and unactionable. A
+        // textual part still gets its text preview: `loadExportedText` reads its own,
+        // much smaller cap, so "too large for the image decoder" says nothing about it.
+        if case let .oversize(limit) = bytes, !PartPreviewDecider.isTextual(part) {
+            oversizePreview(limit: limit)
+        } else {
+            switch PartPreviewDecider.mode(for: part, data: imageData) {
+            case .text:
+                textPreview(part)
+            case let .image(format):
+                imagePreview(part, format: format)
+            case .hex:
+                hexPreview(part)
+            }
         }
+    }
+
+    @ViewBuilder
+    private func oversizePreview(limit: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Too large to preview")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("This part's exported bytes exceed the "
+                + "\(MetadataExplorerViewModel.groupedDigits(limit))-byte preview limit, so Marcut does "
+                + "not decode them. A decompressed raster is many times its encoded size, and a forensic "
+                + "viewer must not be the thing that exhausts memory on a hostile document. The part's "
+                + "facts above still describe it, and Reveal in Finder shows the exported file itself.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityIdentifier("explorer.package.oversize")
     }
 
     @ViewBuilder
@@ -360,7 +393,7 @@ struct PartPreviewView: View {
     /// Reads the exported bytes once per selection, capped, so the preview decision
     /// and the image both work from the same buffer.
     private func loadImageDataIfNeeded() {
-        guard let part, imageData == nil else { return }
-        imageData = viewModel.loadExportedBytes(forPart: part)
+        guard let part, case .unavailable = bytes else { return }
+        bytes = viewModel.loadExportedBytes(forPart: part)
     }
 }

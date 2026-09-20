@@ -6464,6 +6464,104 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertFalse(viewModel.canRevealPartInFinder)
     }
 
+    /// F4: `loadExportedBytes` read `upToCount: maximumImageBytes`, so a 40 MB PNG
+    /// came back as exactly 25 MB of truncated PNG and the decider's oversize guard
+    /// (`data.count <= maximumImageBytes`) could never fire -- the inspector told
+    /// the reader the bytes "could not be decoded as an image", which is false. The
+    /// loader reads `cap + 1` and reports oversize as its own state.
+    func testOversizeExportIsReportedAsOversizeNotAsADecodeFailure() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+
+        let cap = PartPreviewDecider.maximumImageBytes
+        let pngMagic = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+        var huge = pngMagic
+        huge.append(Data(count: cap + 1 - pngMagic.count))
+        try huge.write(to: reportDirectory.appendingPathComponent("huge.png"))
+
+        var exact = pngMagic
+        exact.append(Data(count: cap - pngMagic.count))
+        try exact.write(to: reportDirectory.appendingPathComponent("exact.png"))
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/huge.png", kind: "media", exportPath: "huge.png"),
+                packagePartJSON(name: "word/media/exact.png", kind: "media", exportPath: "exact.png"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let hugePart = try XCTUnwrap(viewModel.packageTree.parts["word/media/huge.png"])
+        XCTAssertEqual(
+            viewModel.loadExportedBytes(forPart: hugePart), .oversize(limit: cap),
+            "a file past the cap is oversize, not undecodable"
+        )
+
+        let exactPart = try XCTUnwrap(viewModel.packageTree.parts["word/media/exact.png"])
+        guard case let .bytes(data) = viewModel.loadExportedBytes(forPart: exactPart) else {
+            return XCTFail("a file of exactly the cap is still readable")
+        }
+        XCTAssertEqual(data.count, cap)
+    }
+
+    func testUnreadableExportIsUnavailableRatherThanEmptyBytes() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/media/gone.png", kind: "media", exportPath: "gone.png"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(viewModel.packageTree.parts["word/media/gone.png"])
+        XCTAssertEqual(viewModel.loadExportedBytes(forPart: part), .unavailable)
+    }
+
+    /// F6: `loadExportedText` read exactly `maximumTextBytes` and called the result
+    /// truncated when `count == cap`, so a file of precisely 2 MB was labelled
+    /// truncated with nothing left behind.
+    func testExportedTextTruncationBoundary() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+
+        let cap = PartPreviewDecider.maximumTextBytes
+        try Data(repeating: UInt8(ascii: "a"), count: cap)
+            .write(to: reportDirectory.appendingPathComponent("exact.xml"))
+        try Data(repeating: UInt8(ascii: "a"), count: cap + 1)
+            .write(to: reportDirectory.appendingPathComponent("over.xml"))
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/exact.xml", kind: "settings", exportPath: "exact.xml"),
+                packagePartJSON(name: "word/over.xml", kind: "settings", exportPath: "over.xml"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let exact = try XCTUnwrap(viewModel.packageTree.parts["word/exact.xml"])
+        guard case let .success(exactText) = viewModel.loadExportedText(forPart: exact) else {
+            return XCTFail("a file of exactly the cap must load")
+        }
+        XCTAssertEqual(exactText.count, cap)
+        XCTAssertFalse(exactText.contains("truncated"), "nothing was left behind, so nothing is truncated")
+
+        let over = try XCTUnwrap(viewModel.packageTree.parts["word/over.xml"])
+        guard case let .success(overText) = viewModel.loadExportedText(forPart: over) else {
+            return XCTFail("an oversize text part still previews its first bytes")
+        }
+        XCTAssertTrue(overText.hasSuffix("… truncated at \(cap) bytes."))
+        XCTAssertEqual(
+            overText.prefix(cap).count, cap,
+            "the body is capped at the limit, not at the limit plus the probe byte"
+        )
+    }
+
     // MARK: Scrubbed-output actions
 
     func testScrubbedOutputActionsAreGatedOnHavingOne() throws {
