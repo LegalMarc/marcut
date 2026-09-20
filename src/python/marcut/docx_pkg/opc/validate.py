@@ -325,6 +325,12 @@ def _check_story_references(pkg: OpcPackage, result: IntegrityResult) -> None:
         if num_ids is not None:
             _check_num_refs(root, part.name, num_ids, result)
 
+    if style_ids is not None:
+        # Not a story part, but the only place w:numStyleLink lives.
+        numbering = pkg.xml_of("word/numbering.xml")
+        if numbering is not None:
+            _check_style_refs(numbering, "word/numbering.xml", style_ids, result)
+
     document = pkg.xml_of("word/document.xml")
     if pkg.has_part("word/document.xml") and "word/document.xml" not in pkg.oversized_xml_parts:
         if document is None or document.find(f"{{{_W}}}body") is None:
@@ -451,9 +457,16 @@ def _style_ids(pkg: OpcPackage) -> Optional[Set[str]]:
     return defined
 
 
+#: Elements whose ``w:val`` names a style id. The last two are
+#: ``word/numbering.xml``'s link from an ``w:abstractNum`` to the list
+#: style that owns it; a dangling one is the same defect as a dangling
+#: ``w:pStyle`` and Word repairs the document over it.
+STYLE_REFERENCE_TAGS = ("pStyle", "rStyle", "tblStyle", "numStyleLink", "styleLink")
+
+
 def _check_style_refs(root, part_name, style_ids: Set[str], result: IntegrityResult) -> None:
     known = {value.lower() for value in style_ids if value}
-    for tag in ("pStyle", "rStyle", "tblStyle"):
+    for tag in STYLE_REFERENCE_TAGS:
         for element in root.iter(f"{{{_W}}}{tag}"):
             value = element.get(f"{{{_W}}}val")
             if not value:

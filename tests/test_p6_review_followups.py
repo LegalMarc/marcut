@@ -15,10 +15,11 @@ from typing import Dict
 import pytest
 from docx import Document
 
+from marcut.docx_pkg.opc.validate import validate_package
 from marcut.docx_pkg.settings import MetadataCleaningSettings
 from marcut.docx_pkg.zip_postprocess import rewrite_docx_zip
 from tests.docx_io_golden import fixtures as fx
-from tests.test_p6_package_defects import _patch_zip
+from tests.test_p6_package_defects import _add_override, _add_relationship, _patch_zip
 
 _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
@@ -112,3 +113,77 @@ class TestStyleTableFontReferences:
         shutil.copy(first, second)
         rewrite_docx_zip(str(second), MetadataCleaningSettings.from_preset("default"))
         assert _parts(second) == _parts(first)
+
+
+# -- F2: a list style reached only through numbering.xml --------------------
+
+_NUMBERING_XML = (
+    f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    f'<w:numbering xmlns:w="{_W}">'
+    f'<w:abstractNum w:abstractNumId="0">'
+    f'<w:numStyleLink w:val="AcmeMatterList"/>'
+    f"</w:abstractNum>"
+    f'<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    f"</w:numbering>"
+).encode()
+
+_NUMBERING_TYPE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
+)
+_NUMBERING_CONTENT_TYPE = (
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"
+)
+
+
+def _with_numbering(path: Path, numbering: bytes = _NUMBERING_XML) -> None:
+    with zipfile.ZipFile(path) as zin:
+        rels = zin.read("word/_rels/document.xml.rels")
+        content_types = zin.read("[Content_Types].xml")
+        has_numbering = "word/numbering.xml" in zin.namelist()
+    updates = {"word/numbering.xml": numbering} if has_numbering else {}
+    if not has_numbering:
+        rels = _add_relationship(rels, "rIdNum", _NUMBERING_TYPE, "numbering.xml")
+        content_types = _add_override(
+            content_types, "/word/numbering.xml", _NUMBERING_CONTENT_TYPE
+        )
+    _patch_zip(
+        path,
+        {**updates,
+         "word/_rels/document.xml.rels": rels,
+         "[Content_Types].xml": content_types},
+        {} if has_numbering else {"word/numbering.xml": numbering},
+    )
+
+
+@pytest.fixture()
+def list_style_docx(tmp_path: Path) -> Path:
+    """A custom list style nothing in the story names: its only reference
+    is ``w:numStyleLink`` inside ``word/numbering.xml``."""
+    path = _base_docx(tmp_path, "list-style.docx")
+    with zipfile.ZipFile(path) as zin:
+        styles = zin.read("word/styles.xml").decode()
+    styles = styles.replace(
+        "</w:styles>",
+        '<w:style w:type="numbering" w:customStyle="1" w:styleId="AcmeMatterList">'
+        '<w:name w:val="Acme Matter List"/>'
+        '<w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr>'
+        "</w:style></w:styles>",
+        1,
+    )
+    _patch_zip(path, {"word/styles.xml": styles.encode()})
+    _with_numbering(path)
+    return path
+
+
+class TestNumberingStyleLinks:
+    def test_a_style_reached_only_through_numStyleLink_survives(self, list_style_docx: Path):
+        parts = _scrub(list_style_docx, clean_style_fingerprint=True)
+        assert b"AcmeMatterList" in parts["word/styles.xml"]
+        assert validate_package(str(list_style_docx)).ok
+
+    def test_the_validator_flags_a_dangling_numStyleLink(self, tmp_path: Path):
+        path = _base_docx(tmp_path, "dangling-list.docx")
+        _with_numbering(path)
+        issues = validate_package(str(path)).issues
+        assert [i for i in issues if i.code == "STYLE_REF_DANGLING"
+                and i.part == "word/numbering.xml"]

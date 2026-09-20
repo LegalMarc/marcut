@@ -59,7 +59,12 @@ MAX_REFERENCE_SCAN_BYTES = 4 * 1024 * 1024
 #: ``Normal`` is missing.
 ALWAYS_KEPT_STYLE_IDS = frozenset({"normal", "defaultparagraphfont", "tablenormal", "nolist"})
 
-_STYLE_REFERENCE_TAGS = ("pStyle", "rStyle", "tblStyle")
+#: Every element whose ``w:val`` is a style id. ``w:numStyleLink`` and
+#: ``w:styleLink`` are ``word/numbering.xml``'s: an ``w:abstractNum`` points
+#: at the list style that owns its numbering, and that is routinely the
+#: *only* reference a list style has -- nothing in the story names it
+#: through ``w:pStyle``, so the prune deleted it and Word lost the list.
+_STYLE_REFERENCE_TAGS = ("pStyle", "rStyle", "tblStyle", "numStyleLink", "styleLink")
 _STYLE_LINK_TAGS = ("basedOn", "link", "next")
 _THEME_FONT_TAGS = ("latin", "ea", "cs", "font")
 
