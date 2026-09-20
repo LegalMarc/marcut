@@ -177,6 +177,64 @@ class TestPng:
         assert png.inspect(png.strip(fx.build_png()).data) == []
 
 
+class TestPrematureEoi:
+    """An ``FF D9`` inside the scan must not truncate the image."""
+
+    @staticmethod
+    def _seg(marker: int, payload: bytes) -> bytes:
+        return b"\xff" + bytes([marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+    def _jpeg_with_scan(self, scan: bytes, trailer: bytes = b"") -> bytes:
+        return (
+            b"\xff\xd8"
+            + self._seg(0xE1, b"Exif\x00\x00" + b"\x00" * 12)
+            + self._seg(0xDB, b"\x00" + b"\x10" * 64)
+            + self._seg(0xC0, b"\x08\x00\x08\x00\x08\x01\x01\x11\x00")
+            + self._seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
+            + scan
+            + b"\xff\xd9"
+            + trailer
+        )
+
+    def test_a_fake_eoi_in_the_scan_does_not_truncate(self):
+        """The bytes after the planted EOI are pixels, and must survive."""
+        scan = b"\x11\x22" + b"\xff\xd9" + b"\x33\x44\x55\x66"
+        original = self._jpeg_with_scan(scan)
+        result = jpeg.strip(original)
+
+        assert result.unsupported is None
+        assert scan in result.data, "the scan was cut at the planted EOI"
+        assert result.data.endswith(b"\xff\xd9")
+        assert not any("trailing bytes" in entry for entry in result.removed)
+
+    def test_a_real_trailer_after_a_fake_eoi_is_named_distinctly(self):
+        scan = b"\x11\x22" + b"\xff\xd9" + b"\x33\x44"
+        original = self._jpeg_with_scan(scan, trailer=b"jane@example.com")
+        result = jpeg.strip(original)
+
+        assert scan in result.data
+        assert b"jane@example.com" not in result.data
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1
+        assert "an earlier EOI sat inside the scan" in trailer[0]
+
+    def test_an_appended_second_image_is_still_a_trailer(self):
+        """A trailing JPEG carries its own metadata; it is not our scan."""
+        appended = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x02\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+        original = self._jpeg_with_scan(b"\x11\x22\x33", trailer=appended)
+        result = jpeg.strip(original)
+
+        assert appended not in result.data
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1
+        assert "earlier EOI" not in trailer[0]
+
+    def test_an_ordinary_trailer_keeps_the_plain_label(self):
+        result = jpeg.strip(fx.build_jpeg(with_trailer=True))
+        trailer = [entry for entry in result.removed if "trailing bytes" in entry]
+        assert len(trailer) == 1 and "earlier EOI" not in trailer[0]
+
+
 class TestIccpRecompression:
     """An already-clean profile must come back byte-for-byte."""
 
@@ -267,7 +325,7 @@ class TestChunkCaps:
 
     def test_a_jpeg_scan_is_not_a_metadata_segment(self):
         original = fx.build_jpeg()
-        segments, _end = jpeg._walk(original)
+        segments, _end, _recovered = jpeg._walk(original)
         assert any(segment.is_scan for segment in segments)
         assert jpeg.strip(original).unsupported is None
 
