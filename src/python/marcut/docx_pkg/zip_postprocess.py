@@ -26,6 +26,11 @@ from docx.oxml.ns import qn
 from lxml import etree
 
 from .opc.names import part_key, rels_source_dir, resolve_target
+from .opc.namespaces import (
+    MS_EXTENSION_PREFIXES,
+    OOXML_NAMESPACES,
+    should_remove_namespace,
+)
 from .opc.refs import rel_ids_targeting
 from .opc.reltypes import is_ink_relationship_type
 from .opc.targets import is_file_path, is_internal_url, is_unc_path, is_user_path
@@ -40,24 +45,13 @@ STANDARD_REL_PREFIXES = (
     "http://schemas.microsoft.com/office/",
 )
 
-KNOWN_NAMESPACES = {
-    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-    "http://schemas.openxmlformats.org/drawingml/2006/main",
-    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
-    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
-    "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
-    "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
-    "http://purl.org/dc/elements/1.1/",
-    "http://purl.org/dc/terms/",
-    "http://schemas.openxmlformats.org/markup-compatibility/2006",
-    "http://www.w3.org/XML/1998/namespace",
-    "http://www.w3.org/2001/XMLSchema-instance",
-}
-KNOWN_NAMESPACE_PREFIXES = (
-    "http://schemas.microsoft.com/office/word/",
-    "http://schemas.microsoft.com/office/",
-)
+# The namespace allow-list and the three-bucket policy now live in
+# ``opc/namespaces.py`` -- the single definition shared with
+# ``probes/story.py``, so what the inventory *reports* as removable and what
+# this module *removes* can no longer drift apart. Re-exported under their
+# historical names for any existing importer.
+KNOWN_NAMESPACES = OOXML_NAMESPACES
+KNOWN_NAMESPACE_PREFIXES = MS_EXTENSION_PREFIXES
 
 
 # Part-name normalization and relationship-target resolution live in
@@ -134,6 +128,16 @@ def _strip_alternate_content(root: etree._Element) -> bool:
 
 
 def _strip_nonstandard_elements(root: etree._Element, *, remove_unknown: bool, remove_ms: bool) -> bool:
+    """Drop elements/attributes whose namespace is a fingerprint.
+
+    ``remove_unknown`` is ``clean_nonstandard_xml``, ``remove_ms`` is
+    ``clean_microsoft_extension_xml``. Both are deny policies over
+    :func:`~marcut.docx_pkg.opc.namespaces.classify_namespace`: an
+    ECMA-376 (or foundation) namespace is never touched, a
+    ``schemas.microsoft.com/office`` extension goes with ``remove_ms``,
+    and everything left -- a genuinely third-party vocabulary -- goes with
+    ``remove_unknown``.
+    """
     if not remove_unknown and not remove_ms:
         return False
     changed = False
@@ -143,19 +147,13 @@ def _strip_nonstandard_elements(root: etree._Element, *, remove_unknown: bool, r
                 if "}" not in attr_name:
                     continue
                 ns = attr_name.split("}", 1)[0][1:]
-                if ns in KNOWN_NAMESPACES:
-                    continue
-                is_ms = any(ns.startswith(prefix) for prefix in KNOWN_NAMESPACE_PREFIXES)
-                if (is_ms and remove_ms) or ((not is_ms) and remove_unknown):
+                if should_remove_namespace(ns, remove_foreign=remove_unknown, remove_ms=remove_ms):
                     del el.attrib[attr_name]
                     changed = True
-        if "}" not in el.tag:
+        if not isinstance(el.tag, str) or "}" not in el.tag:
             continue
         ns = el.tag.split("}", 1)[0][1:]
-        if ns in KNOWN_NAMESPACES:
-            continue
-        is_ms = any(ns.startswith(prefix) for prefix in KNOWN_NAMESPACE_PREFIXES)
-        if (is_ms and remove_ms) or ((not is_ms) and remove_unknown):
+        if should_remove_namespace(ns, remove_foreign=remove_unknown, remove_ms=remove_ms):
             parent = el.getparent()
             if parent is not None:
                 parent.remove(el)

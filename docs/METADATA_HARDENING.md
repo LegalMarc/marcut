@@ -175,6 +175,32 @@ This document describes the comprehensive metadata redaction and hardening syste
 | 103 | Form defaults | Clears pre-filled values |
 | 104 | ActiveX | Removes control elements |
 
+### XML Namespace Policy
+
+`clean_nonstandard_xml` ("Nuclear Option: Non-Standard XML Namespaces") and
+`clean_microsoft_extension_xml` remove elements and attributes by the
+namespace they are in. The allow-list they judge against is
+`src/python/marcut/docx_pkg/opc/namespaces.py`, which is also what
+`probes/story.py` reports as removable -- one definition, so the report
+cannot promise a removal the scrub does not make, or stay silent about one
+it does.
+
+Three buckets, and every namespace falls in exactly one:
+
+| Bucket | What is in it | Removed by |
+|---|---|---|
+| ECMA-376 | Part 1 markup (WordprocessingML, DrawingML including `pic:`/`c:`/`cdr:`/`dgm:`/`lc:`/`xdr:`, OMML `m:`, the package and `officeDocument` vocabularies, `mc:`), Part 4 transitional VML and the `urn:schemas-microsoft-com:office:*` urns, plus the foundation vocabularies a package embeds (XML, XML Schema, XLink, SVG, Dublin Core, XML-DSig) | Neither. This is document content. |
+| Microsoft extension | Any `http://schemas.microsoft.com/office/...` namespace (`w14`, `w15`, `a14`, `wp14`, ...) | `clean_microsoft_extension_xml` |
+| Foreign | Everything else -- a third-party or bespoke vocabulary, which is the actual fingerprint | `clean_nonstandard_xml` |
+
+This is a deny policy: content is dropped only when its namespace is
+positively identified as a fingerprint, never merely because it was
+missing from a list. Before 2026-09-20 it was the reverse -- an allow-list
+of ten namespaces, with everything else removed -- which destroyed every
+picture, chart, SmartArt diagram, equation, VML textbox and watermark in a
+document scrubbed with `clean_nonstandard_xml` on (the dataclass default,
+and the `maximum` preset). See the CHANGELOG entry for 2026-09-20.
+
 ## Presets
 
 ### Maximum Privacy

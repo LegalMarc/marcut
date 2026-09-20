@@ -339,6 +339,88 @@ def _is_expected_f1_difference(
     return True
 
 
+def _namespaces_newly_allowed() -> frozenset:
+    """Namespaces the fixed allow-list keeps that the frozen copy dropped."""
+    return frozenset(NEW.KNOWN_NAMESPACES) - frozenset(OLD.KNOWN_NAMESPACES)
+
+
+def _canonical(root) -> bytes:
+    from lxml import etree as _etree
+
+    return _etree.tostring(root)
+
+
+def _is_expected_namespace_allowlist_difference(
+    kw: Dict[str, bool], old_path: Path, new_path: Path, differing: List[str]
+) -> bool:
+    """The third documented exception: the ECMA-376 allow-list fix.
+
+    ``KNOWN_NAMESPACES`` used to list ten namespaces, and
+    ``_strip_nonstandard_elements`` removed every element and attribute in
+    any other namespace. That set had no ``pic:`` (pictures), ``c:``
+    (charts), ``dgm:`` (SmartArt), ``m:`` (equations) or Part 4 VML/Office
+    urns, so with ``clean_nonstandard_xml`` on the old code deleted all of
+    them from the document. ``opc/namespaces.py`` now carries the complete
+    list, and this is the one place where the new code is deliberately
+    *not* byte-identical to the frozen copy.
+
+    Accepted only when the difference is exactly that: re-apply the frozen
+    copy's own narrow predicate to the new side and require the two sides
+    to then agree element for element, and require the new side to
+    actually carry content in a newly-allowed namespace -- so an
+    unrelated regression in the same part cannot ride along on a no-op.
+
+    Scope, deliberately: this proves everything *outside* the newly-allowed
+    namespaces is still byte-identical to the frozen copy. It cannot prove
+    anything about content *inside* them, because the normalization it
+    applies is exactly what erases that content on both sides -- the old
+    code removed it, so there is nothing on the old side to compare
+    against. That the newly-allowed constructs survive a scrub is pinned
+    by ``tests/test_namespace_allowlist.py``, which compares against the
+    input instead of against the frozen copy.
+    """
+    if not (kw.get("clean_nonstandard_xml") or kw.get("clean_microsoft_extension_xml")):
+        return False
+    newly_allowed = _namespaces_newly_allowed()
+    from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+    with zipfile.ZipFile(old_path) as zold, zipfile.ZipFile(new_path) as znew:
+        for name in differing:
+            if not name.endswith(".xml") or name.endswith(".rels"):
+                return False
+            try:
+                old_root = _safe_fromstring(zold.read(name))
+                new_root = _safe_fromstring(znew.read(name))
+            except Exception:
+                return False
+            kept = {
+                element.tag.split("}", 1)[0][1:]
+                for element in new_root.iter()
+                if isinstance(element.tag, str) and element.tag.startswith("{")
+            }
+            if not (kept & newly_allowed):
+                return False
+            OLD._strip_nonstandard_elements(
+                new_root,
+                remove_unknown=bool(kw.get("clean_nonstandard_xml")),
+                remove_ms=bool(kw.get("clean_microsoft_extension_xml")),
+            )
+            old_bytes, new_bytes = _canonical(old_root), _canonical(new_root)
+            if old_bytes == new_bytes:
+                continue
+            # The allow-list fix and F1 can land in the same part (a
+            # charted document with an OLE embedding), so compose the two
+            # normalizations rather than failing the one that ran second.
+            if not kw.get("clean_ole_objects") or not _has_embedded_object(old_bytes):
+                return False
+            try:
+                if _f1_normalized(old_bytes) != _f1_normalized(new_bytes):
+                    return False
+            except Exception:
+                return False
+    return True
+
+
 def _parse_content_types(data: bytes) -> Tuple[Dict[str, str], Dict[str, str]]:
     """``({PartName: ContentType}, {Extension: ContentType})`` for a
     ``[Content_Types].xml`` blob, namespace-agnostic like the production
@@ -711,6 +793,12 @@ def _assert_matches(label: str, name: str, kw: Dict[str, bool], src: Path, tmp_p
             kw, old_rows, new_rows, a, b, [b1_entry]
         ):
             rest = [n for n in rest if n != b1_entry]
+        if rest:
+            explained = [
+                n for n in rest
+                if _is_expected_namespace_allowlist_difference(kw, a, b, [n])
+            ]
+            rest = [n for n in rest if n not in explained]
         if _media_differences_explained(kw, media, a, b) and (
             not rest or _is_expected_f1_difference(kw, a, b, rest)
         ):
@@ -947,3 +1035,71 @@ class TestVectorMediaException:
         assert _media_difference_explained(original, stripped)
         without_drawing = stripped.replace(struct.pack("<IHhh", 5, 0x020C, 64, 64), b"")
         assert not _media_difference_explained(original, without_drawing)
+
+
+class TestNamespaceAllowlistException:
+    """The allow-list exception's own gate.
+
+    It exists to explain content the fixed code *keeps*; it must not
+    explain content the new code loses, nor an unrelated edit that happens
+    to land in the same part.
+    """
+
+    def _run(self, tmp_path: Path) -> Tuple[Dict[str, bool], Path, Path, List[str]]:
+        source = tmp_path / "ks.docx"
+        fx.build_kitchen_sink_docx(str(source))
+        kw = {f: False for f in FIELDS}
+        kw.update({name: False for name in POST_P1_SETTINGS})
+        kw["clean_nonstandard_xml"] = True
+        a, b, old_error, new_error = _run_both(source, tmp_path, kw)
+        assert old_error is None and new_error is None
+        old_by_name = {row[0]: row for row in _zip_identity(a)}
+        new_by_name = {row[0]: row for row in _zip_identity(b)}
+        differing = sorted(n for n in old_by_name if old_by_name[n] != new_by_name.get(n))
+        return kw, a, b, differing
+
+    def test_the_fix_really_changes_bytes_and_is_explained(self, tmp_path):
+        kw, a, b, differing = self._run(tmp_path)
+        assert differing, "the allow-list fix must actually change this fixture"
+        assert _is_expected_namespace_allowlist_difference(kw, a, b, differing)
+
+    def test_an_unrelated_loss_in_the_same_part_is_not_explained(self, tmp_path):
+        """Delete a ``w:`` element from the new side: that is outside the
+        newly-allowed namespaces, so the normalization cannot hide it and
+        the helper must stop explaining the part."""
+        from lxml import etree as _etree
+
+        from marcut.docx_pkg.xml_utils import _safe_fromstring
+
+        W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        kw, a, b, differing = self._run(tmp_path)
+        tampered_name = None
+        for name in differing:
+            with zipfile.ZipFile(b) as z:
+                root = _safe_fromstring(z.read(name))
+            victim = next(
+                (
+                    el for el in root.iter()
+                    if isinstance(el.tag, str) and el.tag.startswith(f"{{{W}}}")
+                    and el.getparent() is not None and len(el) == 0
+                ),
+                None,
+            )
+            if victim is None:
+                continue
+            victim.getparent().remove(victim)
+            tampered = tmp_path / "b_tampered.docx"
+            shutil.copy(b, tampered)
+            _replace_zip_entry(tampered, name, _etree.tostring(root))
+            tampered_name = name
+            break
+        assert tampered_name is not None, "the fixture must carry a w: element to remove"
+        assert not _is_expected_namespace_allowlist_difference(
+            kw, a, tampered, [tampered_name]
+        ), "an unrelated loss in the same part must not be waved through"
+
+    def test_it_never_applies_when_neither_setting_is_on(self, tmp_path):
+        kw, a, b, differing = self._run(tmp_path)
+        off = dict(kw)
+        off["clean_nonstandard_xml"] = False
+        assert not _is_expected_namespace_allowlist_difference(off, a, b, differing)

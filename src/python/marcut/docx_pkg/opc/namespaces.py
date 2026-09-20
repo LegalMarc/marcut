@@ -1,0 +1,184 @@
+"""The canonical XML-namespace allow-list for a DOCX package.
+
+One definition, shared by the two places that need to agree on "is this
+namespace part of the document format, or is it a foreign fingerprint?":
+
+* ``zip_postprocess._strip_nonstandard_elements`` -- which *removes*
+  elements and attributes when ``clean_nonstandard_xml`` or
+  ``clean_microsoft_extension_xml`` is on.
+* ``probes/story._namespace_inspect`` -- which *reports* what those two
+  settings would remove.
+
+They were two hand-maintained sets before, and the scrubbing one was badly
+incomplete: it listed ten namespaces and treated every other ECMA-376
+namespace as a foreign fingerprint. With ``clean_nonstandard_xml`` on
+(the dataclass default, and the ``maximum`` preset) that destroyed
+pictures (``pic:``), charts (``c:``), SmartArt (``dgm:``), equations
+(``m:``), VML shapes, textboxes and watermarks, locked canvases and every
+other Part 1 / Part 4 construct -- silently, in shipped releases.
+
+Policy
+------
+Every namespace is classified into exactly one of three buckets by
+:func:`classify_namespace`:
+
+``OOXML``
+    Defined by ECMA-376 (Part 1 markup, Part 4 transitional VML/Office
+    urns) or by the small set of foundation vocabularies an Office package
+    legitimately embeds (XML, XML Schema, XLink, SVG, Dublin Core,
+    XML-DSig). Never removed: these carry document content.
+
+``MS_EXTENSION``
+    A ``schemas.microsoft.com/office/...`` extension namespace (``w14``,
+    ``w15``, ``a14``, ``wp14``, ``mc``-guarded Choice content, ...).
+    Removed by ``clean_microsoft_extension_xml`` only. Semantics unchanged
+    from the original implementation.
+
+``FOREIGN``
+    Anything else -- a third-party or bespoke vocabulary, i.e. the actual
+    fingerprint ``clean_nonstandard_xml`` exists to remove.
+
+That is a deny policy for the scrubbing settings: an element is dropped
+only when its namespace is positively identified as a fingerprint, never
+merely because it was missing from a short list.
+"""
+
+from typing import FrozenSet
+
+#: ECMA-376 Part 1: the package layer (content types, relationships,
+#: digital signatures, core properties).
+PACKAGE_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://schemas.openxmlformats.org/package/2006/content-types",
+    "http://schemas.openxmlformats.org/package/2006/relationships",
+    "http://schemas.openxmlformats.org/package/2006/digital-signature",
+    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
+})
+
+#: ECMA-376 Part 1: the shared ``officeDocument`` vocabularies -- part
+#: relationships (``r:``), math/OMML (``m:``), bibliography (``b:``),
+#: custom XML and its data properties (``ds:``), shared simple types,
+#: and the document-properties parts (``ap:``/``op:``/``vt:``).
+OFFICE_DOCUMENT_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://schemas.openxmlformats.org/officeDocument/2006/math",
+    "http://schemas.openxmlformats.org/officeDocument/2006/bibliography",
+    "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
+    "http://schemas.openxmlformats.org/officeDocument/2006/customXmlDataProperties",
+    "http://schemas.openxmlformats.org/officeDocument/2006/sharedTypes",
+    "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+    "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties",
+    "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+    "http://schemas.openxmlformats.org/schemaLibrary/2006/main",
+})
+
+#: ECMA-376 Part 1: DrawingML. ``pic:`` is how *every* inline or floating
+#: picture is anchored; ``c:``/``cdr:`` are charts; ``dgm:`` is SmartArt;
+#: ``lc:`` is a locked canvas; ``xdr:`` is a spreadsheet drawing inside an
+#: embedded workbook part.
+DRAWINGML_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://schemas.openxmlformats.org/drawingml/2006/main",
+    "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+    "http://schemas.openxmlformats.org/drawingml/2006/picture",
+    "http://schemas.openxmlformats.org/drawingml/2006/chart",
+    "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+    "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+    "http://schemas.openxmlformats.org/drawingml/2006/compatibility",
+    "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+    "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
+})
+
+#: ECMA-376 Part 1: the three markup languages. WordprocessingML is the
+#: document itself; PresentationML and SpreadsheetML appear nested, inside
+#: an embedded or linked part a DOCX carries (a chart's cached workbook,
+#: an embedded deck).
+MARKUP_LANGUAGE_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    "http://schemas.openxmlformats.org/presentationml/2006/main",
+    "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
+})
+
+#: ECMA-376 Part 3: Markup Compatibility and Extensibility (``mc:``).
+MARKUP_COMPATIBILITY_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://schemas.openxmlformats.org/markup-compatibility/2006",
+})
+
+#: ECMA-376 Part 4 (transitional): VML and the Office urn vocabularies.
+#: Word still emits these for textboxes, watermarks, form-field shapes and
+#: legacy drawing fallbacks inside ``mc:Fallback``.
+VML_NAMESPACES: FrozenSet[str] = frozenset({
+    "urn:schemas-microsoft-com:vml",
+    "urn:schemas-microsoft-com:office:office",
+    "urn:schemas-microsoft-com:office:word",
+    "urn:schemas-microsoft-com:office:excel",
+    "urn:schemas-microsoft-com:office:powerpoint",
+})
+
+#: Foundation vocabularies an OOXML package embeds by reference: the XML
+#: namespace itself, XML Schema (+instance), XLink and SVG (a DrawingML
+#: ``svgBlip`` extension's payload), Dublin Core (core properties) and
+#: XML Digital Signature (a signed package).
+FOUNDATION_NAMESPACES: FrozenSet[str] = frozenset({
+    "http://www.w3.org/XML/1998/namespace",
+    "http://www.w3.org/2001/XMLSchema",
+    "http://www.w3.org/2001/XMLSchema-instance",
+    "http://www.w3.org/1999/xlink",
+    "http://www.w3.org/2000/svg",
+    "http://www.w3.org/2000/09/xmldsig#",
+    "http://purl.org/dc/elements/1.1/",
+    "http://purl.org/dc/terms/",
+    "http://purl.org/dc/dcmitype/",
+})
+
+#: The complete allow-list: a namespace here is document format, never a
+#: fingerprint, and is never removed by either scrubbing setting.
+OOXML_NAMESPACES: FrozenSet[str] = frozenset(
+    PACKAGE_NAMESPACES
+    | OFFICE_DOCUMENT_NAMESPACES
+    | DRAWINGML_NAMESPACES
+    | MARKUP_LANGUAGE_NAMESPACES
+    | MARKUP_COMPATIBILITY_NAMESPACES
+    | VML_NAMESPACES
+    | FOUNDATION_NAMESPACES
+)
+
+#: Microsoft's post-ECMA extension namespaces. Matched by prefix because
+#: they are versioned per Office release (``.../office/word/2010/wordml``,
+#: ``.../office/drawing/2014/chartex``, ...) and new ones keep appearing.
+MS_EXTENSION_PREFIXES = (
+    "http://schemas.microsoft.com/office/word/",
+    "http://schemas.microsoft.com/office/",
+)
+
+#: The three buckets :func:`classify_namespace` returns.
+OOXML = "ooxml"
+MS_EXTENSION = "ms_extension"
+FOREIGN = "foreign"
+
+
+def classify_namespace(namespace: str) -> str:
+    """Return :data:`OOXML`, :data:`MS_EXTENSION` or :data:`FOREIGN`.
+
+    The allow-list wins over the Microsoft prefixes, so a namespace that
+    is both standardized and served from a ``schemas.microsoft.com`` host
+    would still be kept.
+    """
+    if namespace in OOXML_NAMESPACES:
+        return OOXML
+    if namespace.startswith(MS_EXTENSION_PREFIXES):
+        return MS_EXTENSION
+    return FOREIGN
+
+
+def should_remove_namespace(namespace: str, *, remove_foreign: bool, remove_ms: bool) -> bool:
+    """Whether the scrubbing settings drop content in ``namespace``.
+
+    ``remove_foreign`` is ``clean_nonstandard_xml``, ``remove_ms`` is
+    ``clean_microsoft_extension_xml``. An :data:`OOXML` namespace is never
+    dropped by either.
+    """
+    bucket = classify_namespace(namespace)
+    if bucket == OOXML:
+        return False
+    if bucket == MS_EXTENSION:
+        return remove_ms
+    return remove_foreign

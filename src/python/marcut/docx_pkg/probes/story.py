@@ -17,6 +17,7 @@ from ..fields import (
     set_instruction,
     strip_hyperlink_target,
 )
+from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
 from ..xml_utils import _safe_fromstring
 from ._util import NS, local_name, story_roots, xml_parts
 from .base import (
@@ -43,20 +44,13 @@ REVISION_TAGS = (
     "numberingChange", "customXmlInsRangeStart", "customXmlDelRangeStart",
 )
 
-_KNOWN_NAMESPACES = {
-    NS["w"], NS["r"], NS["a"], NS["wp"], NS["mc"],
-    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties",
-    "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
-    "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
-    "http://purl.org/dc/elements/1.1/",
-    "http://purl.org/dc/terms/",
-    "http://www.w3.org/XML/1998/namespace",
-    "http://www.w3.org/2001/XMLSchema-instance",
-}
-_MS_NAMESPACE_PREFIXES = (
-    "http://schemas.microsoft.com/office/word/",
-    "http://schemas.microsoft.com/office/",
-)
+#: The same allow-list ``zip_postprocess`` scrubs against
+#: (``opc/namespaces.py``). These two must not drift: this probe reports
+#: what ``clean_nonstandard_xml`` / ``clean_microsoft_extension_xml``
+#: would remove, so a namespace listed here and not there (or the
+#: reverse) is a report that lies about the scrub.
+_KNOWN_NAMESPACES = OOXML_NAMESPACES
+_MS_NAMESPACE_PREFIXES = MS_EXTENSION_PREFIXES
 
 _HIDDEN_TAGS = ("vanish", "specVanish", "webHidden")
 
