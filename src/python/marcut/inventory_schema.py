@@ -418,6 +418,11 @@ class Residual(_Strict):
     severity: Severity = Severity.HIGH
     identity_ref: Optional[str] = None
     expected_preserved: bool = False
+    #: How many times this exact token was found at this part/encoding (P7).
+    #: The entry itself is de-duplicated by ``(token, part, encoding)`` so a
+    #: token repeated a thousand times in one part is one residual, not a
+    #: thousand.
+    count: int = 1
 
 
 class ForensicFinding(_Strict):

@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import types
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from ..inventory_schema import (
@@ -47,6 +48,7 @@ from ..inventory_schema import (
     PackageInventory,
     PackagePart,
     PackageSide,
+    Residual,
     Severity,
     SoftwareFingerprint,
     TimePrecision,
@@ -974,6 +976,8 @@ def build_inventory(
         after_findings: Dict[str, List[ProbeFinding]] = {}
         package_post = None
         diff = None
+        residuals: List[Residual] = []
+        residual_scan: Dict[str, Any] = {"performed": False, "reason": "no output package"}
         try:
             if inventory_mode is InventoryMode.SCRUB and output_path and os.path.exists(output_path):
                 post_pkg = OpcPackage.open(output_path)
@@ -998,6 +1002,23 @@ def build_inventory(
                 budgets=budgets,
                 warn=warn,
             )
+
+            # P7: the residual scan. Tokens come from what the *input*
+            # revealed (identities, locations, correlation ids and the
+            # identity-category observations, all now populated); the scan
+            # runs over the *output* package. Inspect mode has no output to
+            # scan, so it reports the scan as not performed.
+            if post_pkg is not None:
+                residuals, residual_scan = _run_residual_scan(
+                    post_pkg,
+                    settings=settings,
+                    identities=collector.identities,
+                    locations=collector.locations,
+                    correlation_ids=collector.correlation_ids,
+                    observations=observations,
+                    budgets=budgets,
+                    warn=warn,
+                )
         finally:
             if post_pkg is not None:
                 post_pkg.close()
@@ -1065,10 +1086,12 @@ def build_inventory(
         package=PackageInventory(pre=package_pre, post=package_post),
         diff=diff,
         integrity=integrity,
-        residuals=[],
-        residual_scan={"performed": False, "phase": "P7"},
+        residuals=residuals,
+        residual_scan=residual_scan,
         warnings=inventory_warnings,
-        forensic_findings=_forensic_findings_for_inventory(forensic_findings),
+        forensic_findings=_forensic_findings_for_inventory(
+            _with_residual_finding(forensic_findings, residuals)
+        ),
         budgets=budgets.as_dict(),
     )
     _apply_byte_budget(inventory, budgets)
@@ -1090,6 +1113,62 @@ def _collect_session_correlations(session_map, collector: "_Collector") -> None:
             session.rsid,
             "sessions.rsid_map",
         )
+
+
+def _run_residual_scan(
+    post_pkg: OpcPackage,
+    *,
+    settings: MetadataCleaningSettings,
+    identities: List[Identity],
+    locations: List[Location],
+    correlation_ids: List[CorrelationId],
+    observations: List[Observation],
+    budgets: Budgets,
+    warn,
+) -> Tuple[List[Residual], Dict[str, Any]]:
+    """Build the token set from the pre-scrub findings and scan the output.
+
+    Wrapped so a scan failure degrades to "not performed" with a warning
+    rather than failing a scrub that otherwise succeeded -- the scan is a
+    verification pass, never a gate on producing the document.
+    """
+    from .residuals import ResidualLimits, build_token_set, scan_residuals
+
+    sources = types.SimpleNamespace(
+        identities=identities,
+        locations=locations,
+        correlation_ids=correlation_ids,
+        observations=observations,
+    )
+    try:
+        tokens = build_token_set(sources, settings)
+        return scan_residuals(
+            post_pkg,
+            tokens,
+            limits=ResidualLimits.from_env(max_residuals=budgets.max_residuals),
+            warn=warn,
+        )
+    except Exception as exc:
+        warn(
+            "RESIDUAL_SCAN_FAILED",
+            "The residual identity-token scan could not be completed.",
+            str(exc),
+        )
+        return [], {"performed": False, "reason": "scan failed"}
+
+
+def _with_residual_finding(
+    forensic_findings: Optional[List[Dict[str, Any]]],
+    residuals: List[Residual],
+) -> List[Dict[str, Any]]:
+    """Append ``RESIDUAL_AFTER_SCRUB`` to the caller's findings, if earned."""
+    from .residuals import residual_forensic_finding
+
+    findings = list(forensic_findings or [])
+    finding = residual_forensic_finding(residuals)
+    if finding is not None:
+        findings.append(finding)
+    return findings
 
 
 def _default_explanation(

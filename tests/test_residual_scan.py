@@ -1,0 +1,433 @@
+"""The residual identity-token scan (P7, ``marcut.docx_pkg.residuals``).
+
+Token construction (what becomes a token and what the stoplist refuses),
+the scan itself (XML text, XML attributes, ASCII and UTF-16LE binary, the
+structural rsid check, nested packages), and the caps.
+"""
+from __future__ import annotations
+
+import io
+import types
+import zipfile
+
+import pytest
+from docx import Document
+
+from marcut.docx_pkg.opc.package import OpcPackage
+from marcut.docx_pkg.residuals import (
+    MIN_TOKEN_CHARS,
+    ResidualLimits,
+    Token,
+    build_token_set,
+    residual_forensic_finding,
+    scan_residuals,
+    stoplist,
+)
+from marcut.docx_pkg.settings import MetadataCleaningSettings
+from marcut.inventory_schema import (
+    Action,
+    Category,
+    CorrelationId,
+    Identity,
+    IdentityKind,
+    Location,
+    LocationKind,
+    Locator,
+    LocatorKind,
+    Observation,
+    Severity,
+)
+
+from tests.docx_io_golden import fixtures as fx
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _sources(*, identities=(), locations=(), correlation_ids=(), observations=()):
+    return types.SimpleNamespace(
+        identities=list(identities),
+        locations=list(locations),
+        correlation_ids=list(correlation_ids),
+        observations=list(observations),
+    )
+
+
+def _identity(kind, value, sources=("docprops.core.creator",), ident="idn_0001"):
+    return Identity(
+        id=ident, kind=kind, value=value, normalized=value.lower(), sources=list(sources)
+    )
+
+
+def _texts(token_set):
+    return {token.text for token in token_set.tokens}
+
+
+def _classes(token_set):
+    return {(token.text, token.token_class) for token in token_set.tokens}
+
+
+class TestTokenRules:
+    def test_person_names_split_into_words_over_the_minimum(self):
+        tokens = build_token_set(
+            _sources(identities=[_identity(IdentityKind.PERSON, "Quinn Delacroix")]),
+            MetadataCleaningSettings(),
+        )
+        assert _texts(tokens) == {"Quinn", "Delacroix"}
+        assert all(t.token_class == "person" for t in tokens.tokens)
+
+    def test_short_name_parts_are_dropped(self):
+        tokens = build_token_set(
+            _sources(identities=[_identity(IdentityKind.PERSON, "Bob Ng Delacroix")]),
+            MetadataCleaningSettings(),
+        )
+        assert "Bob" not in _texts(tokens)
+        assert "Ng" not in _texts(tokens)
+        assert "Delacroix" in _texts(tokens)
+        assert all(len(t.text) >= MIN_TOKEN_CHARS for t in tokens.tokens)
+
+    def test_stoplisted_words_are_dropped(self):
+        assert "microsoft" in stoplist()
+        assert "author" in stoplist()
+        tokens = build_token_set(
+            _sources(identities=[_identity(IdentityKind.PERSON, "Microsoft Office User")]),
+            MetadataCleaningSettings(),
+        )
+        assert _texts(tokens) == set()
+
+    def test_a_bare_number_is_never_a_name(self):
+        tokens = build_token_set(
+            _sources(identities=[_identity(IdentityKind.ORG, "Acmetech 2024")]),
+            MetadataCleaningSettings(),
+        )
+        assert _texts(tokens) == {"Acmetech"}
+
+    def test_email_yields_address_local_part_and_domain_label(self):
+        tokens = build_token_set(
+            _sources(identities=[
+                _identity(IdentityKind.EMAIL, "quinn.delacroix@examplecorp.test")
+            ]),
+            MetadataCleaningSettings(),
+        )
+        assert ("quinn.delacroix@examplecorp.test", "email") in _classes(tokens)
+        assert ("quinn.delacroix", "username") in _classes(tokens)
+        assert ("examplecorp", "org") in _classes(tokens)
+
+    def test_username_is_derived_from_a_user_path(self):
+        tokens = build_token_set(
+            _sources(locations=[Location(
+                id="loc_0001",
+                value=r"C:\Users\qdelacroix\Documents\brief.docx",
+                kind=LocationKind.WINDOWS_PATH,
+                sources=["docprops.app.template"],
+            )]),
+            MetadataCleaningSettings(),
+        )
+        assert ("qdelacroix", "username") in _classes(tokens)
+        assert any(t.token_class == "path" for t in tokens.tokens)
+
+    def test_unc_host_and_share_become_username_tokens(self):
+        tokens = build_token_set(
+            _sources(locations=[Location(
+                id="loc_0001",
+                value=r"\\LEAKHOST\clientshare\matter.docx",
+                kind=LocationKind.UNC_PATH,
+                sources=["settings.mail_merge"],
+            )]),
+            MetadataCleaningSettings(),
+        )
+        assert ("LEAKHOST", "username") in _classes(tokens)
+        assert ("clientshare", "username") in _classes(tokens)
+
+    def test_paths_shorter_than_the_path_minimum_are_dropped(self):
+        tokens = build_token_set(
+            _sources(locations=[Location(
+                id="loc_0001", value="a/b.doc", kind=LocationKind.POSIX_PATH,
+                sources=["docprops.app.template"],
+            )]),
+            MetadataCleaningSettings(),
+        )
+        assert not any(t.token_class == "path" for t in tokens.tokens)
+
+    def test_guids_come_from_correlation_ids(self):
+        guid = "9f1c2a44-0b7e-4d33-8a1e-5c6d7e8f9a0b"
+        tokens = build_token_set(
+            _sources(correlation_ids=[CorrelationId(
+                id="cid_0001", kind="document_guid", value=guid,
+                sources=["settings.doc_id"],
+            )]),
+            MetadataCleaningSettings(),
+        )
+        assert (guid, "guid") in _classes(tokens)
+
+    def test_a_token_whose_setting_is_off_is_expected_preserved(self):
+        settings = MetadataCleaningSettings()
+        settings.clean_company = False
+        tokens = build_token_set(
+            _sources(identities=[_identity(
+                IdentityKind.ORG, "Acmetech Holdings", sources=["docprops.app.company"]
+            )]),
+            settings,
+        )
+        assert tokens.tokens
+        assert all(token.expected_preserved for token in tokens.tokens)
+        assert all(token.severity is Severity.INFO for token in tokens.tokens)
+
+    def test_a_sensitivity_label_is_governed_by_its_own_opt_in_setting(self):
+        """R4: ``clean_custom_properties`` deliberately keeps MSIP labels."""
+        guid = "11111111-2222-3333-4444-555555555555"
+        observation = Observation(
+            id="obs_000001",
+            probe_id="docprops.custom.typed",
+            surface="custom property",
+            category=Category.IDENTITY,
+            severity=Severity.HIGH,
+            part="docProps/custom.xml",
+            locator=Locator(
+                kind=LocatorKind.XPATH,
+                value=f"op:property[@name='MSIP_Label_{guid}_SiteId']",
+            ),
+            before=f"MSIP_Label_{guid}_SiteId={guid}",
+            setting="clean_custom_properties",
+            setting_enabled=True,
+            action=Action.PRESERVED,
+        )
+        tokens = build_token_set(
+            _sources(observations=[observation]), MetadataCleaningSettings()
+        )
+        guid_tokens = [t for t in tokens.tokens if t.token_class == "guid"]
+        assert guid_tokens
+        assert all(t.setting == "clean_sensitivity_labels" for t in guid_tokens)
+        assert all(t.expected_preserved for t in guid_tokens)
+
+
+def _token_set(*tokens: Token, check_rsids: bool = False):
+    from marcut.docx_pkg.residuals import TokenSet
+
+    token_set = TokenSet(tokens=tuple(tokens), check_rsids=check_rsids)
+    token_set.compile()
+    return token_set
+
+
+class TestXmlScanning:
+    @pytest.fixture()
+    def document(self, tmp_path):
+        path = tmp_path / "scan.docx"
+        Document().save(str(path))
+        body = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:document xmlns:w="{W}"><w:body>'
+            f'<w:p w:rsidR="00ABCDEF"><w:bookmarkStart w:id="1" w:name="LEAKORG_ref"/>'
+            f'<w:r><w:t>visible LEAKORG text</w:t></w:r></w:p>'
+            f'</w:body></w:document>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"word/document.xml": body})
+        return str(path)
+
+    def test_attribute_hits_carry_an_xpath_locator(self, document):
+        tokens = _token_set(Token(text="LEAKORG_ref", token_class="org"))
+        with OpcPackage.open(document) as pkg:
+            residuals, stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part == "word/document.xml")
+        assert hit.encoding == "xml_attr"
+        assert hit.locator.kind is LocatorKind.ATTRIBUTE
+        assert "bookmarkStart" in hit.locator.value
+        assert stats["performed"] and stats["parts_scanned"]
+
+    def test_visible_story_text_is_not_a_metadata_residual(self, document):
+        """A metadata scrub never edits ``w:t``; a token there is content."""
+        tokens = _token_set(Token(text="LEAKORG", token_class="org"))
+        with OpcPackage.open(document) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        assert not [r for r in residuals if r.encoding == "xml_text"]
+
+    def test_xml_text_outside_a_story_part_is_scanned(self, tmp_path):
+        path = tmp_path / "props.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>Delacroix</dc:creator></cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        tokens = _token_set(Token(text="Delacroix", token_class="person"))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part == "docProps/core.xml")
+        assert hit.encoding == "xml_text"
+        assert hit.locator.kind is LocatorKind.XPATH
+
+    def test_a_surviving_rsid_attribute_is_a_structural_residual(self, document):
+        tokens = _token_set(check_rsids=True)
+        with OpcPackage.open(document) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.token == "00ABCDEF")
+        assert hit.token_class == "guid"
+        assert hit.encoding == "xml_attr"
+        assert hit.severity is Severity.HIGH
+
+    def test_rsids_are_not_checked_when_the_setting_is_off(self, document):
+        tokens = _token_set(check_rsids=False)
+        with OpcPackage.open(document) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        assert residuals == []
+
+    def test_repeated_hits_collapse_into_one_residual_with_a_count(self, tmp_path):
+        path = tmp_path / "repeat.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>Delacroix</dc:creator><dc:subject>Delacroix</dc:subject>'
+            '</cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        tokens = _token_set(Token(text="Delacroix", token_class="person"))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part == "docProps/core.xml")
+        assert hit.count == 2
+
+
+class TestBinaryScanning:
+    def _with_binary(self, tmp_path, name: str, payload: bytes, filename="bin.docx"):
+        path = tmp_path / filename
+        Document().save(str(path))
+        fx._patch_zip(str(path), {}, new_entries={name: payload})
+        return str(path)
+
+    def test_ascii_hit_in_a_binary_part(self, tmp_path):
+        path = self._with_binary(
+            tmp_path, "word/embeddings/oleObject1.bin",
+            b"\x00\x01payload LEAKUSER more\x00",
+        )
+        tokens = _token_set(Token(text="LEAKUSER", token_class="username"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        hit = next(r for r in residuals if r.part.endswith("oleObject1.bin"))
+        assert hit.encoding == "ascii"
+        assert hit.locator.kind is LocatorKind.BYTE_RANGE
+
+    def test_utf_16le_hit_in_a_binary_part(self, tmp_path):
+        payload = b"\x00\x00" + "LEAKUSER".encode("utf-16-le") + b"\x00\x00"
+        path = self._with_binary(
+            tmp_path, "word/embeddings/oleObject2.bin", payload, filename="utf16.docx"
+        )
+        tokens = _token_set(Token(text="LEAKUSER", token_class="username"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        encodings = {r.encoding for r in residuals if r.part.endswith("oleObject2.bin")}
+        assert "utf-16le" in encodings
+
+    def test_nested_package_is_scanned(self, tmp_path):
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as zf:
+            zf.writestr("docProps/core.xml", "<a>LEAKNESTED</a>")
+        path = self._with_binary(
+            tmp_path, "word/embeddings/inner.docx", inner.getvalue(),
+            filename="nested.docx",
+        )
+        tokens = _token_set(Token(text="LEAKNESTED", token_class="person"))
+        with OpcPackage.open(path) as pkg:
+            residuals, _stats = scan_residuals(pkg, tokens)
+        assert any(r.locator.nested_path for r in residuals)
+
+
+class TestCaps:
+    def test_an_oversized_part_is_skipped_with_a_warning(self, tmp_path):
+        path = tmp_path / "big.docx"
+        Document().save(str(path))
+        fx._patch_zip(str(path), {}, new_entries={
+            "word/embeddings/big.bin": b"LEAKUSER" + b"\x00" * 4096,
+        })
+        warnings = []
+        tokens = _token_set(Token(text="LEAKUSER", token_class="username"))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, stats = scan_residuals(
+                pkg, tokens,
+                limits=ResidualLimits(max_part_bytes=100, max_total_bytes=1 << 20,
+                                      max_residuals=500, max_nested_depth=1),
+                warn=lambda code, message, details="": warnings.append(code),
+            )
+        assert "RESIDUAL_SCAN_PART_SKIPPED" in warnings
+        assert any(name.endswith("big.bin") for name in stats["parts_skipped"])
+        assert not [r for r in residuals if r.part.endswith("big.bin")]
+
+    def test_the_residual_list_is_capped(self, tmp_path):
+        path = tmp_path / "many.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>Delacroix</dc:creator><dc:subject>Marchetti</dc:subject>'
+            '</cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        warnings = []
+        tokens = _token_set(
+            Token(text="Delacroix", token_class="person"),
+            Token(text="Marchetti", token_class="person"),
+        )
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, stats = scan_residuals(
+                pkg, tokens,
+                limits=ResidualLimits(max_part_bytes=1 << 20, max_total_bytes=1 << 20,
+                                      max_residuals=1, max_nested_depth=1),
+                warn=lambda code, message, details="": warnings.append(code),
+            )
+        assert len(residuals) == 1
+        assert stats["truncated"] is True
+        assert "INVENTORY_RESIDUALS_TRUNCATED" in warnings
+
+    def test_a_real_residual_warns_and_earns_a_forensic_finding(self, tmp_path):
+        path = tmp_path / "leak.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>Delacroix</dc:creator></cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        warnings = []
+        tokens = _token_set(Token(text="Delacroix", token_class="person"))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, _stats = scan_residuals(
+                pkg, tokens,
+                warn=lambda code, message, details="": warnings.append(code),
+            )
+        assert "RESIDUAL_IDENTITY_TOKENS_FOUND" in warnings
+        finding = residual_forensic_finding(residuals)
+        assert finding is not None and finding["code"] == "RESIDUAL_AFTER_SCRUB"
+
+    def test_expected_preserved_residuals_raise_nothing(self, tmp_path):
+        path = tmp_path / "kept.docx"
+        Document().save(str(path))
+        core = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<cp:coreProperties '
+            'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+            'xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:creator>Delacroix</dc:creator></cp:coreProperties>'
+        ).encode("utf-8")
+        fx._patch_zip(str(path), {"docProps/core.xml": core})
+        warnings = []
+        tokens = _token_set(Token(
+            text="Delacroix", token_class="person",
+            setting="clean_author", setting_enabled=False,
+        ))
+        with OpcPackage.open(str(path)) as pkg:
+            residuals, stats = scan_residuals(
+                pkg, tokens,
+                warn=lambda code, message, details="": warnings.append(code),
+            )
+        assert residuals and all(r.expected_preserved for r in residuals)
+        assert "RESIDUAL_IDENTITY_TOKENS_FOUND" not in warnings
+        assert residual_forensic_finding(residuals) is None
+        assert stats["expected_preserved"] == len(residuals)
