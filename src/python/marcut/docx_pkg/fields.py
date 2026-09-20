@@ -50,6 +50,8 @@ _FLD_CHAR = f"{{{_W}}}fldChar"
 _FLD_CHAR_TYPE = f"{{{_W}}}fldCharType"
 _FLD_SIMPLE = f"{{{_W}}}fldSimple"
 _INSTR_TEXT = f"{{{_W}}}instrText"
+_DEL_INSTR_TEXT = f"{{{_W}}}delInstrText"
+_DEL = f"{{{_W}}}del"
 _INSTR = f"{{{_W}}}instr"
 _T = f"{{{_W}}}t"
 _DEL_TEXT = f"{{{_W}}}delText"
@@ -213,7 +215,15 @@ def iter_fields(root) -> List[FieldInstance]:
             fields.append(current)
             continue
         elif char_type is None:
+            # A field inside a tracked deletion carries its instruction in
+            # w:delInstrText and its cache in w:delText. Reading only the
+            # undeleted spellings left such a field with an empty
+            # instruction, so it had no keyword and no probe matched it --
+            # and the cached identity shipped in the output of every preset
+            # that retains track changes.
             instr = run.find(_INSTR_TEXT)
+            if instr is None:
+                instr = run.find(_DEL_INSTR_TEXT)
             if instr is not None:
                 current.instruction += instr.text or ""
                 current.instr_nodes.append(instr)
@@ -287,7 +297,9 @@ def strip_hyperlink_target(instruction: str) -> str:
     return " " + " ".join(rebuilt) + " "
 
 
-def _new_run(text: str, template: Optional[Any]):
+def _new_run(text: str, template: Optional[Any], *, deleted: bool = False):
+    """One plain run. ``deleted`` emits ``w:delText``, which is the only
+    text element a run inside a ``w:del`` may carry."""
     from lxml import etree
 
     run = etree.Element(_R)
@@ -297,7 +309,7 @@ def _new_run(text: str, template: Optional[Any]):
             import copy
 
             run.append(copy.deepcopy(rpr))
-    node = etree.SubElement(run, _T)
+    node = etree.SubElement(run, _DEL_TEXT if deleted else _T)
     node.text = text
     if text != text.strip():
         node.set(_XML_SPACE, "preserve")
@@ -318,7 +330,10 @@ def replace_field_with_text(instance: FieldInstance, text: str) -> bool:
         parent = element.getparent() if element is not None else None
         if parent is None:
             return False
-        parent.insert(parent.index(element), _new_run(text, template))
+        parent.insert(
+            parent.index(element),
+            _new_run(text, template, deleted=parent.tag == _DEL),
+        )
         parent.remove(element)
         return True
 
@@ -327,7 +342,10 @@ def replace_field_with_text(instance: FieldInstance, text: str) -> bool:
         return False
     first = runs[0]
     parent = first.getparent()
-    parent.insert(parent.index(first), _new_run(text, template))
+    parent.insert(
+        parent.index(first),
+        _new_run(text, template, deleted=parent.tag == _DEL),
+    )
     for run in runs:
         run_parent = run.getparent()
         if run_parent is not None:

@@ -106,6 +106,16 @@ def scrub_verbose(path: str, **overrides):
     return actions, warnings
 
 
+def scrub_preset(path: str, preset: str, **overrides) -> list:
+    """Run the real stream phase under a shipped preset."""
+    settings = MetadataCleaningSettings.from_preset(preset)
+    for name, value in overrides.items():
+        setattr(settings, name, value)
+    actions: list = []
+    rewrite_docx_zip(path, settings, actions=actions)
+    return actions
+
+
 def entry(path: str, name: str) -> bytes:
     with zipfile.ZipFile(path) as zf:
         return zf.read(name)
@@ -379,6 +389,61 @@ class TestFieldParser:
         )
         findings, _ctx = inspect_with(IdentityFieldsProbe(), path)
         assert findings[0].location_values == ["C:\\pics\\a.png"]
+
+
+DELETED_FIELD_BODY = (
+    "<w:p><w:del w:id=\"90\" w:author=\"Jane Partner\" w:date=\"2024-03-03T00:00:00Z\">"
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    "<w:r><w:delInstrText xml:space=\"preserve\"> AUTHOR </w:delInstrText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    "<w:r><w:delText>Jane Partner</w:delText></w:r>"
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    "</w:del></w:p>"
+)
+
+
+@pytest.fixture()
+def deleted_field_docx(tmp_path) -> str:
+    return build_docx(str(tmp_path / "deleted_field.docx"), DELETED_FIELD_BODY)
+
+
+class TestFieldsInsideTrackedDeletions:
+    """A field inside a w:del carries its instruction in w:delInstrText.
+
+    Reading only w:instrText left it with an empty instruction and no
+    keyword, so no probe matched it and the cached identity shipped in
+    every preset that retains track changes."""
+
+    def test_the_parser_sees_the_keyword(self, deleted_field_docx):
+        from marcut.docx_pkg.fields import iter_fields
+
+        found = iter_fields(document_root(deleted_field_docx))
+        assert [(f.keyword, f.cached_text) for f in found] == [
+            ("AUTHOR", "Jane Partner")
+        ]
+
+    def test_balanced_removes_the_cached_identity(self, deleted_field_docx):
+        # balanced keeps track changes, so the deletion itself survives.
+        scrub_preset(deleted_field_docx, "balanced")
+        root = document_root(deleted_field_docx)
+        assert list(root.iter(f"{{{W}}}del"))
+        deleted_text = "".join(
+            t.text or "" for t in root.iter(f"{{{W}}}delText")
+        )
+        assert "Jane Partner" not in deleted_text
+        assert not list(root.iter(f"{{{W}}}delInstrText"))
+
+    def test_the_replacement_run_stays_inside_the_deletion(self, deleted_field_docx):
+        scrub_preset(deleted_field_docx, "balanced")
+        deletion = next(document_root(deleted_field_docx).iter(f"{{{W}}}del"))
+        # A run inside w:del may carry w:delText, never w:t.
+        assert not list(deletion.iter(f"{{{W}}}t"))
+        assert not validate_package(deleted_field_docx).errors
+
+    def test_setting_off_preserves_the_field(self, deleted_field_docx):
+        scrub_preset(deleted_field_docx, "balanced", clean_identity_fields=False)
+        root = document_root(deleted_field_docx)
+        assert list(root.iter(f"{{{W}}}delInstrText"))
 
 
 class TestIdentityFields:
