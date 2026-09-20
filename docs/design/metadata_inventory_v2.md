@@ -1477,7 +1477,10 @@ these three, deliberately deferred rather than folded into that pass:
   Python+Swift change, not a one-file fix.
 ## Swift explorer (S2)
 
-`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`.
+`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`. The condensed Swift
+design record -- file layout, data flow, the S1-S6 decisions and the open
+follow-ups -- is `docs/design/metadata_explorer_native.md`; this document stays
+the contract and the phase status for both sides.
 
 | File | Owns |
 |---|---|
