@@ -754,3 +754,84 @@ def test_opc_package_open_bounded_by_oversized_rels(tmp_path):
         f"validate_package RSS delta {delta_validate / (1024*1024):.1f} MB exceeded "
         f"{max_allowed / (1024*1024):.1f} MB for a package with a 200 MB-inflating .rels part"
     )
+
+
+def test_residual_scan_peak_memory_bounded(tmp_path):
+    """P7: the residual scan reads every part's bytes, which is exactly the
+    shape of work that blows a memory budget on a media-heavy document.
+
+    Its defence is two caps -- ``MARCUT_RESIDUAL_SCAN_MAX_PART_BYTES`` per
+    part and ``MARCUT_RESIDUAL_SCAN_MAX_BYTES`` in total -- plus a windowed
+    read rather than one decode of the whole part. On this fixture (20 x
+    5 MB images, ~100 MB inflated) the total cap is what stops it, and the
+    peak RSS delta must stay in the same range as the inspect path's, not
+    scale with the file size. Same subprocess-isolated ``ru_maxrss``
+    measurement as the tests above.
+    """
+    docx_path = tmp_path / "media_heavy_residuals.docx"
+    file_size = _build_media_heavy_docx(docx_path, n_images=20, image_size=5 * 1024 * 1024)
+
+    src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
+    child_script = textwrap.dedent(
+        f"""
+        import json, resource, sys
+        sys.path.insert(0, {src_python!r})
+        from marcut.docx_pkg.opc.package import OpcPackage
+        from marcut.docx_pkg.residuals import Token, TokenSet, scan_residuals
+
+        tokens = TokenSet(tokens=(
+            Token(text="Jane Example", token_class="person"),
+            Token(text="jane@example.com", token_class="email"),
+        ))
+        tokens.compile()
+
+        rss_before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        with OpcPackage.open({str(docx_path)!r}) as pkg:
+            residuals, stats = scan_residuals(pkg, tokens)
+        rss_after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        unit = 1 if sys.platform == "darwin" else 1024
+        print("RSS_BEFORE", rss_before * unit)
+        print("RSS_AFTER", rss_after * unit)
+        print("STATS", json.dumps(stats))
+        """
+    )
+
+    def _measure():
+        result = subprocess.run(
+            [sys.executable, "-c", child_script],
+            capture_output=True, text=True, timeout=180,
+        )
+        assert result.returncode == 0, f"child process failed: {result.stderr}"
+        values = {}
+        stats = {}
+        for line in result.stdout.splitlines():
+            if line.startswith("RSS_"):
+                key, val = line.split()
+                values[key] = int(val)
+            elif line.startswith("STATS "):
+                stats = json.loads(line[len("STATS "):])
+        assert "RSS_BEFORE" in values and "RSS_AFTER" in values, result.stdout
+        return values["RSS_AFTER"] - values["RSS_BEFORE"], stats
+
+    max_allowed = 48 * 1024 * 1024
+    attempts = []
+    stats: dict = {}
+    for _ in range(3):
+        delta, stats = _measure()
+        attempts.append(delta)
+        if delta < max_allowed:
+            break
+    delta = min(attempts)
+
+    assert delta < max_allowed, (
+        f"scan_residuals peak RSS delta {delta / (1024*1024):.1f} MB exceeded "
+        f"{max_allowed / (1024*1024):.1f} MB for a {file_size / (1024*1024):.1f} MB "
+        f"document over {len(attempts)} attempt(s) "
+        f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB)"
+    )
+
+    # The total byte cap, not the document, is what ends the scan here.
+    assert stats["performed"] is True
+    assert stats["bytes_scanned"] <= stats["limits"]["max_total_bytes"]
+    assert stats["budget_exhausted"] is True

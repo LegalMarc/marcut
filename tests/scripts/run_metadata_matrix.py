@@ -45,6 +45,24 @@ def validate_docx(path: Path) -> List[str]:
     ]
 
 
+def residual_summary(report: Dict) -> Tuple[int, int, List[str]]:
+    """``(real, expected_preserved, samples)`` from one run's inventory (P7).
+
+    The matrix's third column after success and package validity: a toggle
+    can produce a perfectly valid package that still leaves an identity
+    token in it, and only the residual scan says so. ``MARCUT_INVENTORY_V2``
+    must be set for the inventory (and therefore this column) to exist.
+    """
+    inventory = (report or {}).get("inventory") or {}
+    residuals = inventory.get("residuals") or []
+    real = [r for r in residuals if not r.get("expected_preserved")]
+    kept = [r for r in residuals if r.get("expected_preserved")]
+    samples = [
+        f"{r.get('token_class')}:{r.get('token')} in {r.get('part')}" for r in real[:5]
+    ]
+    return len(real), len(kept), samples
+
+
 def run_scrub(
     input_path: Path,
     output_path: Path,
@@ -64,17 +82,50 @@ def run_scrub(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run per-toggle metadata scrub matrix.")
-    parser.add_argument("--input", required=True, help="Path to input DOCX")
+    parser.add_argument(
+        "--input",
+        help="Path to input DOCX (omit with --leak-corpus to generate one)",
+    )
+    parser.add_argument(
+        "--leak-corpus", action="store_true",
+        help=(
+            "Run the matrix over a freshly built leak corpus (P7) instead of a "
+            "real document, so every toggle is exercised against a package that "
+            "carries a known token on every metadata surface."
+        ),
+    )
     parser.add_argument("--out", default="runs/metadata-matrix", help="Output directory")
     parser.add_argument("--baseline-args", default="", help="Baseline CLI args string")
     parser.add_argument("--log-path", default=os.path.expanduser("~/Library/Containers/com.marclaw.marcutapp/Data/Library/Application Support/MarcutApp/logs/marcut.log"))
     args = parser.parse_args()
 
-    input_path = Path(args.input)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    baseline_args = args.baseline_args.split() if args.baseline_args else read_baseline_args(Path(args.log_path))
+    if args.leak_corpus:
+        from tests.docx_io_golden import fixtures as leak_fixtures
+
+        input_path = out_dir / "leak_corpus.docx"
+        leak_fixtures.build_leak_corpus_docx(str(input_path))
+    elif args.input:
+        input_path = Path(args.input)
+    else:
+        parser.error("--input is required unless --leak-corpus is given")
+
+    # P7: the residual column only exists when the inventory is emitted.
+    os.environ.setdefault("MARCUT_INVENTORY_V2", "1")
+
+    if args.baseline_args:
+        baseline_args = args.baseline_args.split()
+    elif args.leak_corpus:
+        # The leak corpus is generated, not something the app ever
+        # scrubbed, so there is no run to take a baseline from -- and
+        # reading the default log path means touching
+        # ~/Library/Containers, which on macOS can block a non-interactive
+        # process on a TCC prompt that never gets answered.
+        baseline_args = []
+    else:
+        baseline_args = read_baseline_args(Path(args.log_path))
     baseline_settings = MetadataCleaningSettings.from_cli_args(baseline_args)
 
     results = []
@@ -83,12 +134,16 @@ def main() -> int:
     baseline_output = out_dir / "baseline.docx"
     success, error, report = run_scrub(input_path, baseline_output, baseline_settings)
     issues = validate_docx(baseline_output)
+    residuals, preserved, samples = residual_summary(report)
     results.append({
         "field": "baseline",
         "value": "baseline",
         "success": success,
         "error": error,
         "issues": issues,
+        "residuals": residuals,
+        "expected_preserved": preserved,
+        "residual_samples": samples,
     })
 
     # Per-toggle runs
@@ -102,6 +157,7 @@ def main() -> int:
         output_path = out_dir / output_name
         success, error, report = run_scrub(input_path, output_path, test_settings)
         issues = validate_docx(output_path)
+        residuals, preserved, samples = residual_summary(report)
 
         results.append({
             "field": field_name,
@@ -109,6 +165,9 @@ def main() -> int:
             "success": success,
             "error": error,
             "issues": issues,
+            "residuals": residuals,
+            "expected_preserved": preserved,
+            "residual_samples": samples,
         })
 
     # Write summary
@@ -118,7 +177,10 @@ def main() -> int:
 
     with summary_csv.open("w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["field", "value", "success", "error", "issue_count", "issues"])
+        writer.writerow([
+            "field", "value", "success", "error", "issue_count", "issues",
+            "residuals", "expected_preserved", "residual_samples",
+        ])
         for row in results:
             writer.writerow([
                 row["field"],
@@ -127,6 +189,9 @@ def main() -> int:
                 row["error"],
                 len(row["issues"]),
                 "; ".join(row["issues"]),
+                row["residuals"],
+                row["expected_preserved"],
+                "; ".join(row["residual_samples"]),
             ])
 
     print(f"Matrix complete. Summary: {summary_json}")
