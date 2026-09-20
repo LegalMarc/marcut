@@ -194,17 +194,30 @@ def iter_fields(root) -> List[FieldInstance]:
     """
     fields: List[FieldInstance] = []
     open_fields: List[FieldInstance] = []
+    #: Fields begun past MAX_FIELD_DEPTH. They are not tracked, but their
+    #: ``end`` still arrives: counting them is what stops that ``end`` from
+    #: closing an *outer* field, which used to end every enclosing field
+    #: early and leave the rest of the document attributed to nothing.
+    suppressed = 0
     for run in root.iter(_R):
         fld_char = run.find(_FLD_CHAR)
         char_type = fld_char.get(_FLD_CHAR_TYPE) if fld_char is not None else None
         if char_type == "begin":
-            if len(open_fields) < MAX_FIELD_DEPTH:
+            if not suppressed and len(open_fields) < MAX_FIELD_DEPTH:
                 open_fields.append(FieldInstance(
                     kind="complex", instruction="", begin_char=fld_char,
                     depth=len(open_fields),
                 ))
+            else:
+                suppressed += 1
         for pending in open_fields:
             pending.runs.append(run)
+        if suppressed:
+            # Inside a field too deep to track: the run belongs to the
+            # enclosing fields' extents (appended above) and to nothing else.
+            if char_type == "end":
+                suppressed -= 1
+            continue
         if not open_fields:
             continue
         current = open_fields[-1]

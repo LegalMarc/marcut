@@ -383,6 +383,34 @@ class TestFieldParser:
         )
         assert iter_fields(_fragment(body)) == []
 
+    def test_depth_limit_does_not_close_the_outer_fields(self):
+        """A 40-deep nest exceeds MAX_FIELD_DEPTH by 8. The ends of the
+        untracked inner fields used to pop the outer ones, so every
+        enclosing field's extent stopped early."""
+        from marcut.docx_pkg.fields import MAX_FIELD_DEPTH, iter_fields
+
+        depth = 40
+        assert depth > MAX_FIELD_DEPTH
+        body = "<w:p>"
+        for _ in range(depth):
+            body += '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            body += "<w:r><w:instrText> PAGE </w:instrText></w:r>"
+        for _ in range(depth):
+            body += '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        body += "</w:p>"
+        root = _fragment(body)
+        total_runs = len(list(root.iter(f"{{{W}}}r")))
+        found = iter_fields(root)
+
+        assert len(found) == MAX_FIELD_DEPTH
+        assert [f.depth for f in found] == list(range(MAX_FIELD_DEPTH - 1, -1, -1))
+        # The outermost field spans the whole paragraph, and each field
+        # encloses the next: extents are still nested, not truncated.
+        assert len(found[-1].runs) == total_runs
+        lengths = [len(f.runs) for f in found]
+        assert lengths == sorted(lengths)
+        assert all(f.keyword == "PAGE" for f in found)
+
     def test_quoted_arguments_survive_tokenizing(self):
         from marcut.docx_pkg.fields import iter_fields
 
