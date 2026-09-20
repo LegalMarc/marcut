@@ -6601,6 +6601,65 @@ final class MarcutAppTests: XCTestCase {
         }
     }
 
+    /// A report-supplied `export_path` need not contain `..` to escape: a symlink
+    /// *inside* the report directory, planted by whatever wrote the report, points
+    /// outside it while the path itself looks perfectly contained.
+    /// `ReportPathContainment` resolves symlinks before comparing, so the package
+    /// inspector refuses to read through one.
+    func testPackageExportPathRejectsASymlinkOutOfTheReportDirectory() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let reportDirectory = root.appendingPathComponent("report", isDirectory: true)
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secret = outside.appendingPathComponent("secret.xml")
+        try Data("<secret>do not read me</secret>".utf8).write(to: secret)
+
+        // A file symlink whose name is an innocent relative path inside the report
+        // directory...
+        try FileManager.default.createSymbolicLink(
+            at: reportDirectory.appendingPathComponent("leak.xml"), withDestinationURL: secret
+        )
+        // ...and a directory symlink, so the escape is one path component up from
+        // the named file rather than the file itself.
+        try FileManager.default.createSymbolicLink(
+            at: reportDirectory.appendingPathComponent("elsewhere"), withDestinationURL: outside
+        )
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/leak.xml", kind: "settings", exportPath: "leak.xml"),
+                packagePartJSON(
+                    name: "word/viaDir.xml", kind: "settings", exportPath: "elsewhere/secret.xml"
+                ),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        for name in ["word/leak.xml", "word/viaDir.xml"] {
+            let part = try XCTUnwrap(viewModel.packageTree.parts[name])
+            XCTAssertNil(
+                viewModel.exportURL(forPart: part),
+                "\(name) reaches outside the report directory through a symlink"
+            )
+            XCTAssertEqual(viewModel.loadExportedBytes(forPart: part), .unavailable)
+            guard case .failure = viewModel.loadExportedText(forPart: part) else {
+                return XCTFail("\(name) must not be readable")
+            }
+        }
+        XCTAssertNil(
+            ReportPathContainment.resolve(relativePath: "leak.xml", within: reportDirectory),
+            "the containment rule itself rejects it, not just the caller"
+        )
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: secret.path),
+            "nothing outside the report directory was touched"
+        )
+    }
+
     /// With no report directory at all there is nothing to resolve against, so no
     /// export is readable -- the inspector falls back to the inventory's excerpt.
     func testPackageExportPathIsUnreadableWithoutAReportDirectory() throws {
