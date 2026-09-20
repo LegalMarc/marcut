@@ -6455,6 +6455,49 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    /// F7: `imageProperties` flattened a nested dictionary to its key *names*, so
+    /// the `{Exif}` row read "DateTimeOriginal, Make, Model" and the camera, the
+    /// date and the GPS coordinates -- the whole reason a forensic viewer shows an
+    /// image's properties -- never reached the screen.
+    func testImagePropertiesFlattenOneLevelOfValues() {
+        let rows = PartPreviewView.propertyRows([
+            "PixelWidth": 1024,
+            "{Exif}": [
+                "DateTimeOriginal": "2026:01:02 03:04:05",
+                "Make": "ACME",
+            ],
+            "{GPS}": [
+                "Latitude": 41.0534,
+                "LatitudeRef": "N",
+            ],
+            "{IPTC}": [String: Any](),
+        ])
+        let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
+
+        XCTAssertEqual(byLabel["Exif.DateTimeOriginal"], "2026:01:02 03:04:05")
+        XCTAssertEqual(byLabel["Exif.Make"], "ACME")
+        XCTAssertEqual(byLabel["GPS.LatitudeRef"], "N")
+        XCTAssertEqual(byLabel["GPS.Latitude"], "41.0534")
+        XCTAssertEqual(byLabel["PixelWidth"], "1024")
+        XCTAssertEqual(byLabel["IPTC"], "(empty)", "an empty sub-dictionary is still a fact about the file")
+        XCTAssertFalse(
+            rows.contains { $0.value == "DateTimeOriginal, Make" },
+            "the sub-dictionary's values are shown, not a list of its key names"
+        )
+        XCTAssertEqual(rows.map(\.label), rows.map(\.label).sorted(), "rows are in a stable, sorted order")
+    }
+
+    /// Only one level: a dictionary nested two deep is summarized rather than
+    /// recursed, so a pathological property tree cannot make the table unbounded.
+    func testImagePropertiesDoNotRecursePastOneLevel() {
+        let rows = PartPreviewView.propertyRows([
+            "{Exif}": ["Nested": ["a": 1, "b": 2], "List": [1, 2, 3]],
+        ])
+        let byLabel = Dictionary(uniqueKeysWithValues: rows.map { ($0.label, $0.value) })
+        XCTAssertEqual(byLabel["Exif.Nested"], "a, b")
+        XCTAssertEqual(byLabel["Exif.List"], "1, 2, 3")
+    }
+
     // MARK: export_path containment
 
     /// Every `export_path` is resolved through `ReportPathContainment` against the
