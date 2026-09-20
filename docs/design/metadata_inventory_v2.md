@@ -61,7 +61,7 @@ Swift side found permanently empty (`PackagePart.export_path`,
 `nested_depth`). P1: the OPC package layer
 Status: **Phases P1, S1, P2, S2, S3, S4, S5, S6 and S7 implemented; the S2 review
 (F1-F9, O1, O2, O4), its re-review (N1-N6), the S3 review (F1-F10, N4 residual),
-the S4 and S5 reviews and the S6 review (F1-F4) are closed, as are the three S6 follow-ups (N1 the suite count, N2 the scrub gate's post-suspension re-check, N3 the snapshot/restore branch test)** -- every finding fixed with its own test, see the S2 and S3 sections
+the S4 and S5 reviews, the S6 review (F1-F4) and the S7 review (F1-F7: the residual-scan empty state, the explorer scrub's busy bail and settings persistence, the content-leakage empty state, and the doc corrections) are closed, as are the three S6 follow-ups (N1 the suite count, N2 the scrub gate's post-suspension re-check, N3 the snapshot/restore branch test)** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 75
@@ -2402,9 +2402,14 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-387 tests, 4 skipped, 0 failures as of the S6 review closure (382 at S6), up
-from 363 at the S5 review closure and 309 at the S3 review closure
-(2026-09-19).
+392 tests, 4 skipped, 0 failures as of the S7 review closure (389 after the S6
+follow-ups, 387 at the S6 review closure, 382 at S6), up from 363 at the S5
+review closure and 309 at the S3 review closure (2026-09-19).
+
+S7's review closure adds: the residual empty state across scan performed /
+not performed / failed and the truncated-scan qualification, and the explorer
+scrub action persisting only on a run that started plus the reported busy
+bail.
 
 S6 adds: the inventory-v2 preset values and the three legacy-profile upgrade
 cases (Maximum, Balanced, None) plus the custom one, the profile export/import
