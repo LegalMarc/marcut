@@ -8,6 +8,7 @@ fail-closed parser must refuse.
 
 from __future__ import annotations
 
+import struct
 import zipfile
 from xml.etree import ElementTree as ET
 
@@ -58,6 +59,11 @@ MEDIA_PARTS = {
     "word/media/image5.webp": bfx.build_webp,
     "word/embeddings/embedded.png": bfx.build_png,
     "word/charts/media/chart1.png": bfx.build_png,
+    # P4: the vector formats parse now, so they are scrubbed like any other
+    # picture (ADR 0003's "not yet handled" exclusion is retired).
+    "word/media/image6.svg": bfx.build_svg,
+    "word/media/image7.emf": bfx.build_emf,
+    "word/media/image8.wmf": bfx.build_wmf,
     BROKEN_PART: _broken_jpeg,
 }
 
@@ -93,6 +99,7 @@ def build_media_docx(path: str) -> None:
     for extension, media_type in (
         ("jpeg", "image/jpeg"), ("png", "image/png"), ("gif", "image/gif"),
         ("tiff", "image/tiff"), ("webp", "image/webp"),
+        ("svg", "image/svg+xml"), ("emf", "image/x-emf"), ("wmf", "image/x-wmf"),
     ):
         content_types = _add_default_content_type(content_types, extension, media_type)
     # An explicit Override for the part that gets quarantined, so the
@@ -110,7 +117,8 @@ def build_media_docx(path: str) -> None:
     for index, name in enumerate(
         ["word/media/image1.jpeg", "word/media/image2.png", "word/media/image3.gif",
          "word/media/image4.tiff", "word/media/image5.webp",
-         "word/embeddings/embedded.png", "word/charts/media/chart1.png"],
+         "word/embeddings/embedded.png", "word/charts/media/chart1.png",
+         "word/media/image6.svg", "word/media/image7.emf", "word/media/image8.wmf"],
         start=1,
     ):
         target = name[len("word/"):]
@@ -136,7 +144,7 @@ def build_media_docx(path: str) -> None:
 
     root = ET.fromstring(_read_zip_entry(path, "word/document.xml"))
     body = root.find(_qn(W_NS, "body"))
-    for index in range(1, 8):
+    for index in range(1, 11):
         body.insert(0, _drawing_paragraph(f"rIdImg{index}"))
     _write_document_xml(path, root)
 
@@ -445,3 +453,40 @@ def _run_with_warnings(path: str, settings, warnings: list) -> None:
                 continue
             editor = PartEditor(item.filename, zin.read(item.filename))
             probe.apply(editor, settings, plan, ctx)
+
+
+class TestVectorFormats:
+    """P4: SVG, EMF and WMF are pictures like any other now."""
+
+    def test_each_vector_part_is_inspected_and_scrubbed(self, media_docx):
+        findings, _ctx = _inspect(media_docx)
+        vector = {
+            "word/media/image6.svg", "word/media/image7.emf", "word/media/image8.wmf",
+        }
+        assert vector <= {f.part for f in findings}
+        rewrite_docx_zip(media_docx, _scrub_settings())
+        with zipfile.ZipFile(media_docx) as archive:
+            svg_bytes = archive.read("word/media/image6.svg")
+            emf_bytes = archive.read("word/media/image7.emf")
+            wmf_bytes = archive.read("word/media/image8.wmf")
+        assert b"jane.example" not in svg_bytes and b"<title" not in svg_bytes
+        assert bfx.EMF_PRIVATE_COMMENT not in emf_bytes
+        assert bfx.WMF_COMMENT not in wmf_bytes
+        # The drawing survives all three.
+        assert b'fill="#336699"' in svg_bytes
+        assert struct.pack("<ii", 64, 64) in emf_bytes
+        assert struct.pack("<IHhh", 5, 0x020C, 64, 64) in wmf_bytes
+
+    def test_an_unparseable_metafile_is_quarantined_when_asked(self, tmp_path):
+        """The ADR 0003 carve-out for EMF/WMF/SVG is retired with the parsers."""
+        path = str(tmp_path / "broken_emf.docx")
+        build_media_docx(path)
+        _patch_zip(path, {"word/media/image7.emf": bfx.build_emf()[:60]})
+        _findings, ctx = _inspect(path)
+        assert any(
+            f.part == "word/media/image7.emf" and f.locator_value.endswith("#format")
+            for f in _findings
+        )
+        assert any(w["code"] == "MEDIA_PARSE_FAILED" for w in ctx.warnings)
+        rewrite_docx_zip(path, _scrub_settings(replace_unparseable_media=True))
+        assert "word/media/image7.emf" not in _entry_names(path)
