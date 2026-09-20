@@ -219,6 +219,38 @@ class TestTiff:
         assert result.unsupported and "BigTIFF" in result.unsupported
         assert result.data == original
 
+    @pytest.mark.parametrize("mode", ["pixels", "shared"])
+    def test_removed_value_overlapping_retained_data_is_unsupported(self, mode):
+        """Zero-filling a removed tag must never reach bytes something keeps.
+
+        TIFF does not forbid two entries pointing at the same offset, so a
+        crafted file can aim ``Artist`` straight at the strip data (or at a
+        kept entry's value). Fail closed rather than silently destroy it.
+        """
+        original = fx.build_tiff_overlapping(mode=mode)
+        result = tiff.strip(original)
+        assert result.unsupported == "tiff: removed value overlaps retained data"
+        assert result.data == original and not result.changed
+
+    def test_overlap_fixture_pixels_survive_the_facade_too(self):
+        original = fx.build_tiff_overlapping(mode="pixels")
+        result = binary.strip_media(original)
+        assert result.data == original
+        assert fx.TIFF_OVERLAP_PIXELS in result.data
+
+    def test_post_strip_verification_rejects_moved_pixels(self, monkeypatch):
+        """A strip whose own re-parse cannot find the pixels returns untouched."""
+        original = fx.build_tiff(little=True)
+
+        def _corrupt(_buffer, _data, directory, little):
+            _buffer[len(_buffer) - len(fx.TIFF_PIXELS):] = b"\x00" * len(fx.TIFF_PIXELS)
+            return ["TIFF tag 315 (Artist)"]
+
+        monkeypatch.setattr(tiff, "_rewrite_directory", _corrupt)
+        result = tiff.strip(original)
+        assert result.unsupported and "post-strip verification failed" in result.unsupported
+        assert result.data == original
+
     def test_out_of_range_value_offset_is_unsupported(self):
         original = bytearray(fx.build_tiff())
         original[4:8] = (0xFFFFFF00).to_bytes(4, "little")  # first IFD offset

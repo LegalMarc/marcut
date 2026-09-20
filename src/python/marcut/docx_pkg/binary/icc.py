@@ -134,8 +134,26 @@ def scrub(data: bytes) -> StripResult:
         if buffer[payload_start:offset + size].strip(b"\x00"):
             buffer[payload_start:offset + size] = b"\x00" * (size - 4)
             removed.append(f"ICC '{signature.decode('ascii', 'replace')}' tag")
-    assert len(buffer) == len(data), "ICC scrub must not change the profile length"
-    return StripResult(data=bytes(buffer), changed=bool(removed), removed=removed)
+    scrubbed = bytes(buffer)
+    try:
+        _verify_scrub(data, scrubbed)
+    except BinaryParseError as exc:
+        return StripResult.untouched(data, f"icc: post-scrub verification failed: {exc}")
+    return StripResult(data=scrubbed, changed=bool(removed), removed=removed)
+
+
+def _verify_scrub(original: bytes, scrubbed: bytes) -> None:
+    """Re-parse what the scrub wrote, and prove it is the same shape.
+
+    Same length (the offset table still resolves), still an ICC profile, and
+    every tag still lands inside the file. A scrub that cannot pass its own
+    parser is a scrub the caller must not ship.
+    """
+    if len(scrubbed) != len(original):
+        raise BinaryParseError("scrub changed the profile length")
+    if not is_icc(scrubbed):
+        raise BinaryParseError("scrubbed bytes are no longer an ICC profile")
+    _read_tag_table(scrubbed)
 
 
 #: Uniform per-module entry point (``strip`` is ``scrub`` for ICC: nothing is

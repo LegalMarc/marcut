@@ -53,6 +53,10 @@ GPS_IFD_TAG = 34853
 INTEROP_IFD_TAG = 40965
 ICC_PROFILE_TAG = 34675
 
+#: ``(offsets tag, byte-counts tag)`` for every way TIFF points at pixels.
+#: Strips, tiles, and the old JPEGInterchangeFormat thumbnail/image pair.
+_PIXEL_TAG_PAIRS: Tuple[Tuple[int, int], ...] = ((273, 279), (324, 325), (513, 514))
+
 #: Sub-IFD pointers. Removing one orphans the whole directory it points at,
 #: so the walker zero-fills that directory (and its out-of-line values) too.
 SUB_IFD_TAGS: Tuple[int, ...] = (EXIF_IFD_TAG, GPS_IFD_TAG, INTEROP_IFD_TAG)
@@ -249,6 +253,129 @@ def inspect_exif_stream(data: bytes) -> List[BinaryObservation]:
 # -- strip ----------------------------------------------------------------
 
 
+def _entry_values(data: bytes, entry: _Entry, little: bool) -> List[int]:
+    """Integer values of a SHORT/LONG entry, inline or out-of-line.
+
+    Anything that is not a 2- or 4-byte integer type is not an offset or a
+    byte count, so it contributes nothing and returns ``[]``.
+    """
+    size = _TYPE_SIZES.get(entry.field_type, 0)
+    if size not in (2, 4) or entry.count == 0:
+        return []
+    order = "little" if little else "big"
+    if entry.is_inline:
+        raw = entry.raw_value.to_bytes(4, order)[: size * entry.count]
+    else:
+        raw = data[entry.raw_value:entry.raw_value + size * entry.count]
+    if len(raw) < size * entry.count:
+        return []
+    return [
+        int.from_bytes(raw[index * size:(index + 1) * size], order)
+        for index in range(entry.count)
+    ]
+
+
+def _structure_offsets(directories) -> List[int]:
+    """Every offset a directory or an out-of-line value starts at.
+
+    Used to bound a strip/tile extent whose byte-count tag is missing: the
+    pixels run from their offset until the next structure we know about, or
+    to the end of the file.
+    """
+    offsets: List[int] = []
+    for directory, _is_sub in directories:
+        offsets.append(directory.offset)
+        for entry in directory.entries:
+            if not entry.is_inline:
+                offsets.append(entry.raw_value)
+    return sorted(set(offsets))
+
+
+def _pixel_extents(data: bytes, directories, little: bool) -> List[Tuple[int, int]]:
+    """Byte ranges holding image data, from the offset/byte-count tag pairs.
+
+    A malformed or absent byte-count tag does not make the pixels fair game:
+    the extent then runs to the next known structure (or to the end of the
+    file), which is deliberately generous.
+    """
+    known = _structure_offsets(directories)
+    extents: List[Tuple[int, int]] = []
+    for directory, _is_sub in directories:
+        by_tag = {entry.tag: entry for entry in directory.entries}
+        for offsets_tag, counts_tag in _PIXEL_TAG_PAIRS:
+            entry = by_tag.get(offsets_tag)
+            if entry is None:
+                continue
+            starts = _entry_values(data, entry, little)
+            counts_entry = by_tag.get(counts_tag)
+            counts = _entry_values(data, counts_entry, little) if counts_entry is not None else []
+            for index, start in enumerate(starts):
+                if start <= 0 or start >= len(data):
+                    continue
+                if index < len(counts) and counts[index] > 0:
+                    length = counts[index]
+                else:
+                    length = min((o for o in known if o > start), default=len(data)) - start
+                if length > 0:
+                    extents.append((start, min(length, len(data) - start)))
+    return extents
+
+
+def _protected_ranges(
+    data: bytes, directories, orphaned: Set[int], little: bool
+) -> List[Tuple[int, int]]:
+    """Every byte range a strip must leave exactly as it found it.
+
+    Retained directories, the out-of-line values of the entries they keep,
+    and the pixel extents those directories point at.
+    """
+    ranges: List[Tuple[int, int]] = []
+    retained = [(d, s) for d, s in directories if d.offset not in orphaned]
+    for directory, _is_sub in retained:
+        ranges.append((directory.offset, directory.end - directory.offset))
+        for entry in directory.entries:
+            if entry.tag not in _TAG_INFO and not entry.is_inline:
+                ranges.append((entry.raw_value, entry.value_bytes))
+    ranges.extend(_pixel_extents(data, retained, little))
+    return [(start, length) for start, length in ranges if length > 0]
+
+
+def _removal_ranges(
+    data: bytes, directories, orphaned: Set[int], little: bool
+) -> List[Tuple[int, int]]:
+    """Every byte range a strip is about to zero outside the IFDs themselves."""
+    ranges: List[Tuple[int, int]] = []
+    for directory, _is_sub in directories:
+        for entry in directory.entries:
+            if entry.tag not in _TAG_INFO:
+                continue
+            if directory.offset not in orphaned and not entry.is_inline:
+                ranges.append((entry.raw_value, entry.value_bytes))
+            if entry.tag in SUB_IFD_TAGS and entry.is_inline:
+                ranges.extend(_orphan_extent(data, entry.raw_value, little, set()))
+    return [(start, length) for start, length in ranges if length > 0]
+
+
+def _intersects(candidate: Tuple[int, int], ranges: List[Tuple[int, int]]) -> bool:
+    start, length = candidate
+    end = start + length
+    return any(start < other + size and other < end for other, size in ranges)
+
+
+def _verify_pixels(original: bytes, stripped: bytes) -> None:
+    """Re-parse the stripped bytes and prove the pixels are byte-identical.
+
+    The strip walked the *original* directory table; this walks the one it
+    actually wrote. Anything it cannot re-parse, or any pixel byte that
+    moved, raises and the caller falls back to leaving the part alone.
+    """
+    little, _fmt = _byte_order(stripped)
+    directories = _walk(stripped, little)
+    for start, length in _pixel_extents(stripped, directories, little):
+        if stripped[start:start + length] != original[start:start + length]:
+            raise BinaryParseError(f"pixel data at {start}+{length} changed")
+
+
 def _zero(buffer: bytearray, start: int, length: int) -> None:
     if length <= 0 or start < 8 or start + length > len(buffer):
         return
@@ -340,8 +467,13 @@ def strip(data: bytes) -> StripResult:
         little, _fmt = _byte_order(data)
         directories = _walk(data, little)
         orphaned = _orphaned_offsets(data, directories, little)
+        protected = _protected_ranges(data, directories, orphaned, little)
+        removals = _removal_ranges(data, directories, orphaned, little)
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"tiff: {exc}")
+
+    if any(_intersects(candidate, protected) for candidate in removals):
+        return StripResult.untouched(data, "tiff: removed value overlaps retained data")
 
     buffer = bytearray(data)
     removed: List[str] = []
@@ -361,6 +493,10 @@ def strip(data: bytes) -> StripResult:
 
     if len(buffer) != len(data):  # pragma: no cover - defensive
         return StripResult.untouched(data, "tiff: in-place rewrite changed the length")
+    try:
+        _verify_pixels(data, bytes(buffer))
+    except (BinaryParseError, IndexError, ValueError, OverflowError) as exc:
+        return StripResult.untouched(data, f"tiff: post-strip verification failed: {exc}")
     return StripResult(data=bytes(buffer), changed=bool(removed), removed=removed)
 
 

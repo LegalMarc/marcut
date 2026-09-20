@@ -370,3 +370,60 @@ def build_webp(*, with_exif: bool = True, with_xmp: bool = True, with_icc: bool 
 
 
 _VP8X_ID = b"VP8X"
+
+
+TIFF_OVERLAP_PIXELS = b"PIXELDATAPIXELDATA"
+
+
+def build_tiff_overlapping(*, mode: str = "pixels") -> bytes:
+    """A TIFF whose removable tag's value overlaps bytes that must survive.
+
+    ``mode="pixels"``: ``Artist``'s out-of-line value points straight at the
+    strip data, so zero-filling it would destroy the image.
+    ``mode="shared"``: ``Artist`` and the kept ``BitsPerSample`` array share
+    one offset, so zero-filling one blanks the other.
+
+    Both are legal TIFF as far as the offset table goes -- nothing in the
+    format forbids two entries pointing at the same bytes -- which is
+    exactly why the stripper has to notice rather than trust the layout.
+    """
+    order = "little"
+
+    def _entry(tag: int, field_type: int, count: int, raw: bytes) -> bytes:
+        return (
+            tag.to_bytes(2, order) + field_type.to_bytes(2, order)
+            + count.to_bytes(4, order) + raw
+        )
+
+    pixels = TIFF_OVERLAP_PIXELS
+    if mode == "pixels":
+        ifd_size = 2 + 12 * 4 + 4
+        pixel_offset = 8 + ifd_size
+        body = (4).to_bytes(2, order)
+        body += _entry(256, _SHORT, 1, (8).to_bytes(2, order) + b"\x00\x00")
+        body += _entry(273, _LONG, 1, pixel_offset.to_bytes(4, order))
+        body += _entry(279, _LONG, 1, len(pixels).to_bytes(4, order))
+        # Artist's value offset *is* the strip offset.
+        body += _entry(315, _ASCII, len(pixels), pixel_offset.to_bytes(4, order))
+        body += (0).to_bytes(4, order)
+        return b"II\x2a\x00" + (8).to_bytes(4, order) + body + pixels
+
+    if mode == "shared":
+        ifd_size = 2 + 12 * 5 + 4
+        shared_offset = 8 + ifd_size
+        pixel_offset = shared_offset + 8
+        body = (5).to_bytes(2, order)
+        body += _entry(256, _SHORT, 1, (8).to_bytes(2, order) + b"\x00\x00")
+        # BitsPerSample is kept; its four SHORTs live out of line.
+        body += _entry(258, _SHORT, 4, shared_offset.to_bytes(4, order))
+        body += _entry(273, _LONG, 1, pixel_offset.to_bytes(4, order))
+        body += _entry(279, _LONG, 1, (8).to_bytes(4, order))
+        # Artist points at the very same eight bytes.
+        body += _entry(315, _ASCII, 8, shared_offset.to_bytes(4, order))
+        body += (0).to_bytes(4, order)
+        return (
+            b"II\x2a\x00" + (8).to_bytes(4, order) + body
+            + b"\x08\x00\x08\x00\x08\x00\x08\x00" + b"PIXELS!!"
+        )
+
+    raise ValueError(f"unknown overlap mode {mode!r}")

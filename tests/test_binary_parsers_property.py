@@ -61,6 +61,11 @@ tiff_files = st.builds(
 )
 webp_files = st.builds(fx.build_webp, with_exif=_flags, with_xmp=_flags, with_icc=_flags)
 icc_files = st.builds(fx.build_icc_profile, with_text_tags=_flags)
+#: TIFFs whose removable tag's value overlaps bytes that must survive. These
+#: must fail closed, so they are deliberately *not* part of ``valid_files``.
+tiff_overlap_files = st.builds(
+    fx.build_tiff_overlapping, mode=st.sampled_from(["pixels", "shared"])
+)
 
 valid_files = st.one_of(jpeg_files, png_files, gif_files, tiff_files, webp_files, icc_files)
 
@@ -121,6 +126,15 @@ def test_jpeg_scan_data_is_identical(data):
 def test_tiff_pixel_payload_is_identical(data):
     result = tiff.strip(data)
     assert result.data.endswith(fx.TIFF_PIXELS)
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(tiff_overlap_files)
+def test_tiff_overlapping_removals_fail_closed(data):
+    """Never trade a removable tag for the bytes something else still needs."""
+    result = tiff.strip(data)
+    assert result.unsupported is not None
+    assert result.data == data and not result.changed
 
 
 @settings(suppress_health_check=[HealthCheck.too_slow])
