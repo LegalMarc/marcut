@@ -37,6 +37,8 @@ WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+DGM = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+DS = "http://schemas.openxmlformats.org/officeDocument/2006/customXmlDataProperties"
 V = "urn:schemas-microsoft-com:vml"
 O = "urn:schemas-microsoft-com:office:office"  # noqa: E741 - the OOXML prefix
 W10 = "urn:schemas-microsoft-com:office:word"
@@ -89,7 +91,7 @@ _DOCUMENT = (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
     f'<w:document xmlns:w="{W}" xmlns:r="{R}" xmlns:a="{A}" xmlns:wp="{WP}" '
     f'xmlns:pic="{PIC}" xmlns:c="{C}" xmlns:m="{M}" xmlns:v="{V}" xmlns:o="{O}" '
-    f'xmlns:w10="{W10}" xmlns:tr="{FOREIGN}">'
+    f'xmlns:w10="{W10}" xmlns:dgm="{DGM}" xmlns:tr="{FOREIGN}">'
     "<w:body>"
     # 1. inline picture
     "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"914400\" cy=\"914400\"/>"
@@ -115,9 +117,15 @@ _DOCUMENT = (
     "<v:textbox><w:txbxContent><w:p><w:r><w:t>Boxed note</w:t></w:r></w:p></w:txbxContent>"
     '</v:textbox><w10:wrap type="square"/></v:shape>'
     "</w:pict></w:r></w:p>"
-    # 4. OMML equation
+    # 4. SmartArt anchor (the diagram's own data part is referenced from here)
+    "<w:p><w:r><w:drawing><wp:inline><wp:extent cx=\"914400\" cy=\"914400\"/>"
+    '<wp:docPr id="3" name="Diagram 1"/>'
+    "<a:graphic><a:graphicData "
+    'uri="http://schemas.openxmlformats.org/drawingml/2006/diagram">'
+    "<dgm:relIds/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+    # 5. OMML equation
     "<w:p><m:oMathPara><m:oMath><m:r><m:t>E=mc2</m:t></m:r></m:oMath></m:oMathPara></w:p>"
-    # 5. a genuinely foreign vocabulary: this one must go
+    # 6. a genuinely foreign vocabulary: this one must go
     '<w:p><w:r><w:t>text</w:t></w:r><tr:beacon tr:user="jane@example.com"/></w:p>'
     "</w:body></w:document>"
 )
@@ -134,6 +142,7 @@ SURVIVORS = (
     ("Office urn attribute", f"{{{O}}}spt"),
     ("Word urn wrap", f"{{{W10}}}wrap"),
     ("OMML equation", f"{{{M}}}oMath"),
+    ("SmartArt anchor", f"{{{DGM}}}relIds"),
 )
 
 
@@ -202,6 +211,10 @@ def _names_in(path: Path, part: str = "word/document.xml") -> set:
 class TestPolicy:
     def test_every_bucket_is_classified(self):
         assert ns_policy.classify_namespace(PIC) == ns_policy.OOXML
+        assert ns_policy.classify_namespace(DGM) == ns_policy.OOXML
+        assert ns_policy.classify_namespace(M) == ns_policy.OOXML
+        assert ns_policy.classify_namespace(DS) == ns_policy.OOXML
+        assert ns_policy.classify_namespace(W10) == ns_policy.OOXML
         assert ns_policy.classify_namespace(V) == ns_policy.OOXML
         assert ns_policy.classify_namespace(
             "http://schemas.microsoft.com/office/word/2010/wordml"
@@ -230,7 +243,7 @@ class TestPolicy:
 
 @pytest.mark.parametrize("preset", ["balanced", "maximum"])
 class TestScrubKeepsDocumentContent:
-    def test_all_four_constructs_survive(self, rich_docx, tmp_path, preset):
+    def test_every_construct_survives(self, rich_docx, tmp_path, preset):
         before = _names_in(rich_docx)
         for _label, fingerprint in SURVIVORS:
             assert fingerprint in before, _label
