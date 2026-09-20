@@ -33,9 +33,9 @@ container parsers (`binary/svg.py`, `binary/emf.py` + `binary/wmf.py`,
 its bounded nested-package recursion, and the two inventory fields the
 Swift side found permanently empty (`PackagePart.export_path`,
 `nested_depth`). P1: the OPC package layer
-Status: **Phases P1, S1, P2, S2, S3 and S4 implemented; the S2 review (F1-F9, O1,
-O2, O4), its re-review (N1-N6) and the S3 review (F1-F10, N4 residual) are
-closed** -- every finding fixed with its own test, see the S2 and S3 sections
+Status: **Phases P1, S1, P2, S2, S3, S4, S5 and S6 implemented; the S2 review
+(F1-F9, O1, O2, O4), its re-review (N1-N6), the S3 review (F1-F10, N4 residual),
+the S4 and S5 reviews and the S6 review (F1-F4) are closed** -- every finding fixed with its own test, see the S2 and S3 sections
 below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 75
@@ -1757,15 +1757,55 @@ asked for it.
 - **`MetadataSettingField.description` is spelled `fieldDescription`.**
   `description` on a type that also conforms to `Hashable` collides with
   `CustomStringConvertible`'s in a way that reads as a bug at the use site.
-- **The six legacy groups were not migrated.** The plan allowed for it
-  ("migrate opportunistically"); doing it would have rewritten ~470 lines of
-  sheet for no behaviour change, in the same PR as the mirror. The registry
-  already carries their labels and anchors, so the migration is mechanical
-  whenever it is wanted.
+- **The six legacy groups were not migrated** in S6 itself. The plan allowed for
+  it ("migrate opportunistically"); doing it would have rewritten ~470 lines of
+  sheet for no behaviour change, in the same PR as the mirror. The S6 review
+  (F2) took the half that mattered: their **labels** now come from the registry
+  through `legacyItem(_:description:warning:binding:)`, so nothing spells a label
+  twice, while their descriptions and bindings stay hand-written.
 - **"Setting not available in this version" is kept, not deleted.** It is now
   unreachable for any key this Python version emits (a test walks all 93), but an
   inventory written by a newer engine can still name one, and silently opening an
   unfocused sheet would be worse than saying so.
+
+## S6 review closure (2026-09-20)
+
+Every finding from the S6 code review fixed, each in its own commit with its own
+test:
+
+- **F1 -- a declined recommendation outlived its run.** `ProcessRunner`'s
+  `scrubDocumentMetadataOnly(_:destination:overridingSettings:)` applied the
+  override through `applyMetadataSettingsEnvironment`, which is `setenv`, and
+  never put the previous values back. The Python side builds its settings from
+  `MARCUT_METADATA_*` on the process environment (`_metadata_settings_from_env`)
+  and the inspect path applies nothing of its own, so the next inspect or
+  re-inspect was evaluated against settings the user had explicitly declined to
+  save, reporting `document.preset` as `custom`. The three keys are now
+  snapshotted before the override and restored in a `defer`; the
+  snapshot/restore pair moved from `DocumentShareService` onto `ProcessRunner`
+  beside the key list, so both one-shot-override call sites share one
+  implementation. The test drives an overridden scrub followed by an inspect and
+  asserts on the two recorded bridge calls: the scrub carries the override, the
+  inspect carries the saved settings and the saved preset again.
+- **F2 -- 71 labels spelled twice.** The legacy sheet rows wrote their labels
+  inline while the registry carried the same strings to build anchor ids from, so
+  a label edited at the row would have left "jump to setting" scrolling to an
+  identifier no row carries. Legacy rows go through `legacyItem(_:...)`, which
+  reads the label from the registry by coding key; the six legacy groups' item
+  arrays moved out of `body` into properties so a test can read what the sheet
+  renders. The test holds every rendered `(group, label)` pair across all eight
+  groups against the registry, in order, and asserts all 93 anchor ids are
+  unique.
+- **F3 -- an unknown severity was dropped silently.** A severity string this
+  build does not recognize decodes as `.unknown`, which sorts below `.info` and
+  so failed `RecommendedSettingsDeriver`'s `>= .medium` gate -- the one case
+  where the gate discards a finding because the app is older than the engine that
+  wrote the report. Those observations are now reported as `unmapped`, the same
+  as a setting with no Swift mirror, and the recommended-scrub sheet's line is
+  reworded to cover both. An unknown severity still never turns a setting on.
+- **F4 -- groups 7 and 8 had no dividers.** Groups 1-6 are separated by
+  `Divider()`; the two registry-built groups ran into group 6 and into each
+  other. The test counts the dividers in the sheet body's static view-tree type.
 
 ## Verification
 
@@ -1806,8 +1846,9 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
-382 tests, 4 skipped, 0 failures as of S6, up from 363 at the S5 review
-closure and 309 at the S3 review closure (2026-09-19).
+387 tests, 4 skipped, 0 failures as of the S6 review closure (382 at S6), up
+from 363 at the S5 review closure and 309 at the S3 review closure
+(2026-09-19).
 
 S6 adds: the inventory-v2 preset values and the three legacy-profile upgrade
 cases (Maximum, Balanced, None) plus the custom one, the profile export/import
