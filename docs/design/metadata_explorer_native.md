@@ -1,8 +1,10 @@
 # Metadata Explorer (Swift)
 
-Status: **shipped** -- phases S1-S6 and their review closures, plus the S6
-follow-ups (N1-N3). This is the Swift half of the metadata inventory v2 work; the
-contract it reads, the Python phases and the full phase status block live in
+Status: **shipped** -- phases S1-S7 and their review closures, plus the S6
+follow-ups (N1-N3) and the S7 review closure (F1-F7: the residual empty state,
+the explorer scrub's busy bail and settings persistence, and the doc fixes).
+This is the Swift half of the metadata inventory v2 work; the contract it reads,
+the Python phases and the full phase status block live in
 `docs/design/metadata_inventory_v2.md`, which stays the authority on both. This
 document is the condensed record of the Swift side: what the files are, how data
 moves, which decisions differ from the plan and why, and what is left open.
@@ -185,6 +187,10 @@ rediscovered.
   comparing them between documents is not implemented, and the section says so.
 - **A record picker.** One window shows one record kind (its subtitle names it).
   Switching kinds inside a window, rather than reopening, is unbuilt.
+- **A stale docstring in `src/python/marcut/docx_pkg/inventory.py:10`** still
+  calls sessions, residuals, content leakage and correlation ids "later phases".
+  P7 shipped all four. Python-side fix, recorded here because the S7 Swift pass
+  could not touch Python (F4, S7 review).
 - **The six legacy settings groups are still hand-built.** Their labels come from
   the registry (S6 review F2), but their rows and bindings do not; rendering them
   from the registry the way groups 7 and 8 are rendered is a mechanical change

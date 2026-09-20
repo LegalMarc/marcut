@@ -130,7 +130,7 @@ operation" no matter what another call just set.
 | Inspect | `inspectMetadataAsync` (from `generateMetadataReport`) | `MARCUT_INVENTORY_V2`, `MARCUT_ENABLE_DEEP_EXPLORER` -- always: the subcommand exists to produce the inventory |
 | Scrub metadata only | `scrubMetadataOnlyAsync(includeInventoryV2Flags: true)` | both of those plus `MARCUT_METADATA_ONLY` |
 | Share final redacted copy | `scrubMetadataOnlyAsync(includeInventoryV2Flags: false)` | none of the three |
-| Redact | `runEnhancedOllama` / `runRulesMock` | none of the three (no `extraEnv` at all) |
+| Redact | `runEnhancedOllama` / `runEnhancedOllamaWithProgress` / `runRulesMock` | none of the three (no `extraEnv` at all) |
 
 The redact and share paths must never carry `MARCUT_ENABLE_DEEP_EXPLORER`:
 `pipeline.py` answers it by exporting a byte-for-byte copy of every part of the

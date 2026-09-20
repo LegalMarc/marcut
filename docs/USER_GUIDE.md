@@ -166,8 +166,10 @@ window you read it in.
 
 Four ways, all equivalent:
 
-- the **Explore Metadata** button on the document's row in the main list;
-- the **Explore** button beside Extract Metadata / Scrub Metadata;
+- the **Explore Metadata** button on the document's row in the main list, once a
+  redaction has finished;
+- the same **Explore Metadata** button beside **View Metadata Report** on a row
+  whose only artifact so far is a metadata report;
 - **Metadata > Explore Metadata...** in the menu bar, or **⌘⇧E**;
 - automatically, after a single-document Extract Metadata run. A batch never
   opens windows on its own -- a dozen windows at the end of a run is not a
@@ -311,9 +313,10 @@ what the document claims it is.** Text and XML parts show their text (with *Load
 full text* when the report exported the part). Still images -- PNG, JPEG, GIF,
 TIFF, BMP -- are shown with the properties ImageIO reads out of them, the camera
 and capture date and coordinates included. Everything else is shown as a short
-hex dump and **deliberately never rendered**: SVG, EMF and WMF are instruction
-formats the document controls, and a forensic viewer must not execute what it is
-inspecting. A file named `.png` that is really an EMF is treated as an EMF; a file
+hex dump and **deliberately never rendered** -- including SVG, EMF and WMF, which
+are instruction formats the document controls, and which a forensic viewer must
+not execute. An SVG is XML, so its hex dump reads as text; an EMF or WMF is
+binary and reads as bytes. Neither is drawn. A file named `.png` that is really an EMF is treated as an EMF; a file
 named `.bin` that is really a PNG is shown as a PNG. Marcut can reveal an exported
 part in Finder, but never opens one.
 
