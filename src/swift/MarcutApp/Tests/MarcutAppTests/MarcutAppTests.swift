@@ -4424,19 +4424,41 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.criteria.severities, [.critical])
     }
 
-    func testExplorerRevealPartScopesObservationsToThatPart() throws {
+    /// S4: `reveal(part:)` selects the part in the Package tree. Before S4 it
+    /// filtered the Observations table instead, because there was no tree to select
+    /// in (S2 deviation 3); that behavior survives as
+    /// `revealObservations(forPart:)`, which the tree's own context menu calls.
+    func testExplorerRevealPartSelectsItInThePackageTree() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(inventory.package?.pre?.parts.first { $0.name.contains("/") }?.name)
+
+        viewModel.reveal(part: part)
+
+        XCTAssertEqual(viewModel.section, .package)
+        XCTAssertEqual(viewModel.selectedPartName, part)
+        XCTAssertNotNil(viewModel.selectedPart, "the selected name must resolve to a part of this snapshot")
+        XCTAssertFalse(
+            viewModel.expandedPackageNodeIDs.isEmpty,
+            "a part inside a folder must expand the folders above it, or the selection is invisible"
+        )
+    }
+
+    func testExplorerRevealObservationsForPartScopesTheTable() throws {
         let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
         let viewModel = makeExplorerViewModel()
         viewModel.apply(inventory)
         let part = try XCTUnwrap(inventory.observations.compactMap(\.part).first)
 
-        viewModel.reveal(part: part)
+        viewModel.revealObservations(forPart: part)
 
         XCTAssertEqual(viewModel.section, .observations)
         XCTAssertEqual(viewModel.criteria.parts, [part])
         XCTAssertFalse(viewModel.filteredObservations.isEmpty)
         XCTAssertTrue(viewModel.filteredObservations.allSatisfy { $0.part == part })
     }
+
 
     /// An inspect inventory has no "after": the picker is hidden and the snapshot
     /// cannot be moved off `.before`.
@@ -4877,9 +4899,11 @@ final class MarcutAppTests: XCTestCase {
         correlationIDs: [[String: Any]] = [],
         contentLeakage: [[String: Any]] = [],
         forensicFindings: [[String: Any]] = [],
-        softwareFingerprint: [String: Any] = [:]
+        softwareFingerprint: [String: Any] = [:],
+        package: [String: Any]? = nil,
+        diff: [String: Any]? = nil
     ) throws -> MetadataInventory {
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "inventory_version": 2,
             "mode": mode,
             "identities": identities,
@@ -4891,6 +4915,13 @@ final class MarcutAppTests: XCTestCase {
             "forensic_findings": forensicFindings,
             "software_fingerprint": softwareFingerprint,
         ]
+        if let package {
+            body["package"] = package
+        }
+        if let diff {
+            body["diff"] = diff
+        }
+
         let data = try JSONSerialization.data(withJSONObject: body)
         return try JSONDecoder().decode(MetadataInventory.self, from: data)
     }
@@ -5676,12 +5707,13 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.count(for: .contentLeakage), inventory.contentLeakage.count)
         XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
 
-        for section in ExplorerSection.allCases where section != .sessions && section != .package {
-            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S3 or earlier")
+        for section in ExplorerSection.allCases where section != .sessions {
+            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S4 or earlier")
             XCTAssertNil(section.plannedPhase)
         }
-        XCTAssertEqual(ExplorerSection.package.plannedPhase, "S4")
+        XCTAssertFalse(ExplorerSection.sessions.isImplemented)
         XCTAssertEqual(ExplorerSection.sessions.plannedPhase, "S5")
+
     }
 
     /// `reveal(identityID:)` lands on Identities with that identity selected, and
@@ -6032,6 +6064,472 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertTrue(
             sawActivateFileViewerSelecting,
             "expected the explorer's Share fallback to reveal a report file via activateFileViewerSelecting"
+        )
+    }
+
+    /// S4 extends the explorer's security invariants to the part inspector, which is
+    /// the first place the explorer reads bytes a document put on disk.
+    ///
+    /// The behavioural half of these rules lives in the `PartPreviewDecider` tests
+    /// above (SVG/EMF refused as images, PNG accepted by its bytes and not its
+    /// name). This half is structural, and catches the cases a future edit could
+    /// reintroduce without failing those: an `export_path` read without containment,
+    /// an image decoder called from somewhere other than the one guarded branch, or
+    /// a vector format added to the raster allow-list.
+    func testPartInspectorReadsBytesOnlyThroughContainmentAndTheRasterAllowList() throws {
+        let files = try explorerSourceFiles()
+
+        for file in files where file.text.contains("exportPath") {
+            XCTAssertTrue(
+                file.text.contains("ReportPathContainment"),
+                "\(file.name) reads a report-supplied export_path without resolving it through "
+                    + "ReportPathContainment"
+            )
+        }
+
+        let decoderFiles = files.filter { $0.text.contains("NSImage(data:") }
+        XCTAssertEqual(
+            decoderFiles.map(\.name), ["PartPreviewView.swift"],
+            "only the part inspector may hand bytes to an image decoder, and only in its "
+                + "magic-byte-verified branch"
+        )
+
+        let decider = try XCTUnwrap(files.first { $0.name == "PartPreviewView.swift" }?.text)
+        for refused in ["svg", "emf", "wmf", "pdf"] {
+            XCTAssertFalse(
+                decider.contains("case \(refused)\n"),
+                "\(refused) must not be a member of RasterPreviewFormat -- it is not a still-image "
+                    + "format the explorer renders"
+            )
+        }
+
+        XCTAssertEqual(
+            Set(RasterPreviewFormat.allCases.map(\.rawValue)), ["png", "jpeg", "gif", "tiff", "bmp"],
+            "the raster allow-list is deliberately short; widening it is a security decision"
+        )
+    }
+
+    private func decodePackagePart(_ json: [String: Any]) throws -> InventoryPackagePart {
+
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventoryPackagePart.self, from: data)
+    }
+
+    private func inventoryFixtureJSON(_ name: String) throws -> [String: Any] {
+        let data = try loadInventoryFixture(name)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    // MARK: - Metadata Explorer: S4 Package section
+
+    private func packagePartJSON(
+        name: String,
+        size: Int = 100,
+        kind: String = "other",
+        contentType: String? = nil,
+        textExcerpt: String? = nil,
+        exportPath: String? = nil,
+        mediaFormat: String? = nil,
+        nestedDepth: Int = 0
+    ) -> [String: Any] {
+        var json: [String: Any] = [
+            "name": name, "size": size, "kind": kind, "nested_depth": nestedDepth,
+            "sha256": "deadbeef", "zip": ["compress_type": 8],
+        ]
+        if let contentType { json["content_type"] = contentType }
+        if let textExcerpt { json["text_excerpt"] = textExcerpt }
+        if let exportPath { json["export_path"] = exportPath }
+        if let mediaFormat { json["media_format"] = mediaFormat }
+        return json
+    }
+
+    private func packageSideJSON(_ parts: [[String: Any]]) -> [String: Any] {
+        ["parts": parts, "part_count": parts.count, "total_bytes": 0, "nested_packages": []]
+    }
+
+    /// The tree is built by splitting each flat contract name on "/", and a nested
+    /// package's own parts (`outer!inner/path`) hang underneath the part that
+    /// contains them rather than appearing as siblings at the package root.
+    func testPackageTreeBuildsFoldersAndNestedPackages() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "[Content_Types].xml", kind: "content_types"),
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+                packagePartJSON(name: "word/media/image1.png", kind: "media"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin", kind: "embedding"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin!word/document.xml", nestedDepth: 1),
+            ])]
+        )
+        let tree = PackageTreeBuilder.build(
+            package: inventory.package, diff: nil, observations: [], snapshot: .before
+        )
+
+        // Folders sort before files, each alphabetically -- a file browser's order,
+        // not the order the inventory happened to list its entries in.
+        XCTAssertEqual(tree.roots.map(\.name), ["word", "[Content_Types].xml"])
+
+        let word = try XCTUnwrap(tree.roots.first { $0.name == "word" })
+        XCTAssertTrue(word.isFolder)
+        XCTAssertEqual(word.children?.map(\.name), ["embeddings", "media", "document.xml"])
+
+        let ole = try XCTUnwrap(tree.node(forPart: "word/embeddings/oleObject1.bin"))
+        XCTAssertTrue(ole.isNestedPackage, "a part with parts inside it is drawn as a subtree")
+        let nestedDocument = try XCTUnwrap(ole.children?.first { $0.name == "word" }?.children?.first)
+        XCTAssertEqual(nestedDocument.partName, "word/embeddings/oleObject1.bin!word/document.xml")
+        XCTAssertEqual(nestedDocument.nestedDepth, 1)
+
+        XCTAssertEqual(
+            tree.ancestorIDs(ofPart: "word/media/image1.png"), ["word", "word/media"],
+            "selecting a part must be able to expand exactly the folders above it"
+        )
+    }
+
+    func testPackageTreeSplitsNestedNamesOnTheBangSeparator() {
+        let plain = PackageTreeBuilder.segments(of: "word/media/image1.png")
+        XCTAssertEqual(plain.segments, ["word", "media", "image1.png"])
+        XCTAssertTrue(plain.nestedPackageIndices.isEmpty)
+
+        let nested = PackageTreeBuilder.segments(of: "word/embeddings/o.bin!word/document.xml")
+        XCTAssertEqual(nested.segments, ["word", "embeddings", "o.bin", "word", "document.xml"])
+        XCTAssertEqual(nested.nestedPackageIndices, [2], "the entry before the ! is the nested package")
+    }
+
+    /// Each part carries what the contract's `diff` says the scrub did to it.
+    func testPackageTreeDiffBadges() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml", size: 1000),
+                    packagePartJSON(name: "docProps/thumbnail.jpeg", size: 500),
+                    packagePartJSON(name: "word/settings.xml", size: 300),
+                ]),
+                "post": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml", size: 800),
+                    packagePartJSON(name: "word/settings.xml", size: 300),
+                    packagePartJSON(name: "word/people.xml", size: 90),
+                ]),
+            ],
+            diff: [
+                "added": ["word/people.xml"],
+                "removed": ["docProps/thumbnail.jpeg"],
+                "changed": [["name": "word/document.xml", "size_before": 1000, "size_after": 800, "xml": [:]]],
+            ]
+        )
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .after
+        )
+
+        XCTAssertEqual(after.node(forPart: "word/people.xml")?.diff, .added)
+        XCTAssertEqual(after.node(forPart: "docProps/thumbnail.jpeg")?.diff, .removed)
+        XCTAssertEqual(after.node(forPart: "word/document.xml")?.diff, .changed(delta: -200))
+        XCTAssertEqual(after.node(forPart: "word/settings.xml")?.diff, .unchanged)
+
+        XCTAssertEqual(PackageTreeBuilder.Diff.added.badge, "+ added")
+        XCTAssertEqual(PackageTreeBuilder.Diff.removed.badge, "− removed")
+        XCTAssertEqual(PackageTreeBuilder.Diff.changed(delta: -200).badge, "Δ −200 B")
+        XCTAssertEqual(PackageTreeBuilder.Diff.changed(delta: 12).badge, "Δ +12 B")
+        XCTAssertNil(PackageTreeBuilder.Diff.unchanged.badge, "an unchanged part carries no badge")
+    }
+
+    /// Before is the input package: what the scrub removed is present and ordinary,
+    /// what it added does not exist yet. After is the output plus the removed parts,
+    /// which the view strikes through rather than the builder dropping.
+    func testPackageTreeBeforeAfterVisibility() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml"),
+                    packagePartJSON(name: "docProps/thumbnail.jpeg"),
+                ]),
+                "post": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml"),
+                    packagePartJSON(name: "word/people.xml"),
+                ]),
+            ],
+            diff: ["added": ["word/people.xml"], "removed": ["docProps/thumbnail.jpeg"], "changed": []]
+        )
+
+        let before = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .before
+        )
+        XCTAssertEqual(
+            Set(before.parts.keys), ["word/document.xml", "docProps/thumbnail.jpeg"],
+            "Before shows the removed part and hides the added one"
+        )
+        XCTAssertEqual(before.node(forPart: "docProps/thumbnail.jpeg")?.diff, .removed)
+
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .after
+        )
+        XCTAssertEqual(
+            Set(after.parts.keys),
+            ["word/document.xml", "word/people.xml", "docProps/thumbnail.jpeg"],
+            "After shows the added part and keeps the removed one visible, struck through"
+        )
+    }
+
+    /// A row's severity dot is the most severe observation on that part in the
+    /// current snapshot, and a folder carries the worst of its descendants.
+    func testPackageTreeSeverityJoinFollowsTheSnapshot() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            observations: [
+                [
+                    "id": "obs_medium", "probe_id": "p", "surface": "s", "category": "identity",
+                    "severity": "medium", "part": "word/document.xml", "action": "preserved",
+                    "identity_refs": [], "timeline_refs": [], "location_refs": [],
+                ],
+                [
+                    "id": "obs_critical", "probe_id": "p", "surface": "s", "category": "identity",
+                    "severity": "critical", "part": "word/document.xml", "action": "removed",
+                    "identity_refs": [], "timeline_refs": [], "location_refs": [],
+                ],
+            ],
+            package: [
+                "pre": packageSideJSON([packagePartJSON(name: "word/document.xml")]),
+                "post": packageSideJSON([packagePartJSON(name: "word/document.xml")]),
+            ]
+        )
+
+        let before = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff,
+            observations: inventory.observations, snapshot: .before
+        )
+        XCTAssertEqual(before.node(forPart: "word/document.xml")?.severity, .critical)
+        XCTAssertEqual(
+            before.roots.first { $0.name == "word" }?.severity, .critical,
+            "a folder shows the worst severity underneath it"
+        )
+
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff,
+            observations: inventory.observations, snapshot: .after
+        )
+        XCTAssertEqual(
+            after.node(forPart: "word/document.xml")?.severity, .medium,
+            "the critical observation was removed by the scrub, so it does not colour the After row"
+        )
+    }
+
+    // MARK: Part preview decision
+
+    /// PNG magic bytes with a name and a declared media format that both lie.
+    func testPartPreviewAcceptsRasterByMagicBytesNotByName() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00])
+        XCTAssertEqual(PartPreviewDecider.rasterFormat(of: png), .png)
+
+        let part = try decodePackagePart(packagePartJSON(
+            name: "word/media/oleObject1.bin", kind: "media", mediaFormat: "emf"
+        ))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: part, data: png), .image(.png),
+            "the bytes decide, not the extension and not the contract's declared media_format"
+        )
+    }
+
+    func testPartPreviewRefusesSVGAndMetafilesAsImages() throws {
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>".utf8)
+        let emf = Data([0x01, 0x00, 0x00, 0x00, 0x6C, 0x00, 0x00, 0x00])
+        let wmf = Data([0xD7, 0xCD, 0xC6, 0x9A, 0x00, 0x00])
+
+        for bytes in [svg, emf, wmf] {
+            XCTAssertNil(PartPreviewDecider.rasterFormat(of: bytes), "not a raster format the explorer renders")
+        }
+
+        // An SVG is XML, so it is shown as text; a metafile is an instruction stream
+        // and is shown as hex. Neither is ever handed to an image decoder.
+        let svgPart = try decodePackagePart(packagePartJSON(
+            name: "word/media/image1.svg", kind: "media", contentType: "image/svg+xml", mediaFormat: "svg"
+        ))
+        XCTAssertEqual(PartPreviewDecider.mode(for: svgPart, data: svg), .text)
+
+        let emfPart = try decodePackagePart(packagePartJSON(
+            name: "word/media/image2.emf", kind: "media", mediaFormat: "emf"
+        ))
+        XCTAssertEqual(PartPreviewDecider.mode(for: emfPart, data: emf), .hex)
+    }
+
+    func testPartPreviewRefusesAnOversizedImage() throws {
+        let part = try decodePackagePart(packagePartJSON(name: "word/media/huge.png", kind: "media"))
+        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        data.append(Data(count: PartPreviewDecider.maximumImageBytes))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: part, data: data), .hex,
+            "past the size cap the explorer summarizes the bytes rather than decoding them"
+        )
+    }
+
+    /// With no exported bytes -- the common case today, since the engine does not
+    /// write `export_path` yet -- the decision falls back to what the inventory says
+    /// the part is.
+    func testPartPreviewFallsBackToTheInventoryWhenNothingWasExported() throws {
+        let xml = try decodePackagePart(packagePartJSON(name: "word/settings.xml", kind: "settings"))
+        XCTAssertEqual(PartPreviewDecider.mode(for: xml, data: nil), .text)
+
+        let media = try decodePackagePart(packagePartJSON(name: "word/media/image1.png", kind: "media"))
+        XCTAssertEqual(PartPreviewDecider.mode(for: media, data: nil), .hex)
+
+        let excerpted = try decodePackagePart(packagePartJSON(
+            name: "word/oddity.dat", kind: "other", textExcerpt: "hello"
+        ))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: excerpted, data: nil), .text,
+            "the engine only excerpts parts it decoded as text"
+        )
+    }
+
+    // MARK: export_path containment
+
+    /// Every `export_path` is resolved through `ReportPathContainment` against the
+    /// report's own directory. A path that escapes it is not read, and neither is an
+    /// absolute one.
+    func testPackageExportPathMustStayInsideTheReportDirectory() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+        let exported = reportDirectory.appendingPathComponent("part.xml")
+        try Data("<x>hello</x>".utf8).write(to: exported)
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/ok.xml", kind: "settings", exportPath: "part.xml"),
+                packagePartJSON(name: "word/escape.xml", kind: "settings", exportPath: "../../../etc/passwd"),
+                packagePartJSON(name: "word/absolute.xml", kind: "settings", exportPath: "/etc/passwd"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let tree = viewModel.packageTree
+        let ok = try XCTUnwrap(tree.parts["word/ok.xml"])
+        XCTAssertEqual(viewModel.exportURL(forPart: ok)?.lastPathComponent, "part.xml")
+
+        for name in ["word/escape.xml", "word/absolute.xml"] {
+            let part = try XCTUnwrap(tree.parts[name])
+            XCTAssertNil(viewModel.exportURL(forPart: part), "\(name) escapes the report directory")
+            if case let .failure(message) = viewModel.loadExportedText(forPart: part) {
+                XCTAssertFalse(message.isEmpty)
+            } else {
+                XCTFail("\(name) must not be readable")
+            }
+        }
+
+        if case let .success(text) = viewModel.loadExportedText(forPart: ok) {
+            XCTAssertEqual(text, "<x>hello</x>")
+        } else {
+            XCTFail("the contained export must load")
+        }
+    }
+
+    /// With no report directory at all there is nothing to resolve against, so no
+    /// export is readable -- the inspector falls back to the inventory's excerpt.
+    func testPackageExportPathIsUnreadableWithoutAReportDirectory() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/ok.xml", kind: "settings", exportPath: "part.xml"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(viewModel.packageTree.parts["word/ok.xml"])
+        XCTAssertNil(viewModel.exportURL(forPart: part))
+        XCTAssertFalse(viewModel.canRevealPartInFinder)
+    }
+
+    // MARK: Scrubbed-output actions
+
+    func testScrubbedOutputActionsAreGatedOnHavingOne() throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+
+        let withoutOutput = makeExplorerViewModel()
+        withoutOutput.apply(inventory)
+        XCTAssertFalse(withoutOutput.canOpenScrubbedOutput)
+        XCTAssertFalse(withoutOutput.canReinspectScrubbedOutput)
+        withoutOutput.openScrubbedOutput()
+        XCTAssertNotNil(
+            withoutOutput.packageActionMessage,
+            "the action explains itself rather than silently doing nothing"
+        )
+
+        let url = URL(fileURLWithPath: "/tmp/scrubbed.docx")
+        var revealed: [URL] = []
+        let withOutput = makeExplorerViewModel(actions: ExplorerActions(
+            revealInFinder: { revealed.append($0) },
+            scrubbedOutputURL: { url },
+            reinspectScrubbedOutput: { true }
+        ))
+        withOutput.apply(inventory)
+        XCTAssertTrue(withOutput.canOpenScrubbedOutput)
+        XCTAssertTrue(withOutput.canReinspectScrubbedOutput)
+        withOutput.openScrubbedOutput()
+        XCTAssertEqual(revealed, [url])
+        XCTAssertNil(withOutput.packageActionMessage)
+    }
+
+    func testReinspectReportsFailureRatherThanSilentlyDoingNothing() async throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(
+            scrubbedOutputURL: { URL(fileURLWithPath: "/tmp/scrubbed.docx") },
+            reinspectScrubbedOutput: { false }
+        ))
+        viewModel.apply(inventory)
+
+        await viewModel.reinspectScrubbedOutput()
+
+        XCTAssertFalse(viewModel.isReinspecting)
+        XCTAssertNotNil(viewModel.packageActionMessage)
+    }
+
+    /// The re-inspect path runs the inspect bridge call over an arbitrary file and
+    /// registers the result as a `.postScrubInspect` ("Verification") record,
+    /// leaving the document's own inspect/scrub records and report URLs alone.
+    func testReinspectRegistersAPostScrubInspectRecord() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+        item.metadataReportOutputURL = URL(fileURLWithPath: "/tmp/original-report.json")
+
+        let ok = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed,
+            item: item,
+            kind: .postScrubInspect,
+            runner: runner
+        )
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        XCTAssertTrue(ok)
+        let record = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect),
+            "the verification run must be recorded under its own kind"
+        )
+        XCTAssertEqual(record.scrubbedOutputURL, scrubbed)
+        XCTAssertNil(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .inspect),
+            "a verification pass must not masquerade as the document's own inspection"
+        )
+        XCTAssertEqual(
+            item.metadataReportOutputURL?.lastPathComponent, "original-report.json",
+            "the row still points at the report the user asked for"
+        )
+        XCTAssertEqual(MetadataInventoryStore.Kind.postScrubInspect.title, "Verification")
+        XCTAssertEqual(
+            runner.recorder.events.filter { $0.method == "inspectMetadataAsync" }.first?.args.first,
+            scrubbed.path,
+            "the bridge call must target the scrubbed file, not the original input"
         )
     }
 }

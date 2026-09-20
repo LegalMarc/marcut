@@ -255,7 +255,90 @@ final class ProcessRunner {
         item.releaseSecurityScope()
     }
 
+    /// Runs the inspect path over an arbitrary file and records the result under
+    /// `kind` for `item` -- the S4 "Re-inspect scrubbed output" action, whose whole
+    /// point is to inspect a file that is *not* `item.path`.
+    ///
+    /// Deliberately separate from `generateMetadataReport(for:runner:destination:)`
+    /// rather than a parameterization of it: that method owns the item's own
+    /// `metadataReportOutputURL`/`metadataReportHTMLOutputURL` and its error
+    /// presentation, and a verification pass must not overwrite either -- the row
+    /// still points at the inspection the user asked for. What the verification
+    /// produces is a store record, nothing else.
+    @discardableResult
+    func generateMetadataReport(
+        forFileAt fileURL: URL,
+        item: DocumentItem,
+        kind: MetadataInventoryStore.Kind,
+        runner: any RedactionRunning
+    ) async -> Bool {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            DebugLogger.shared.log(
+                "❌ Re-inspect target is missing: \(fileURL.path)",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+        guard let reportDirectory = outputArtifactManager.resolveTemporaryReportDirectory() else {
+            DebugLogger.shared.log(
+                "❌ Could not prepare temporary storage for the verification report",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M-d-yy hmma"
+        let label = "(verification \(formatter.string(from: Date())))"
+        let reportFileName = fileURL.deletingPathExtension().lastPathComponent
+            + " " + label + "_metadata_report.json"
+        let reportURL = reportDirectory.appendingPathComponent(reportFileName)
+
+        do {
+            let result = try await runner.inspectMetadataAsync(
+                inputPath: fileURL.path,
+                reportPath: reportURL.path
+            )
+            guard result.success else {
+                DebugLogger.shared.log(
+                    "❌ Verification inspect failed: \(result.error ?? "unknown")",
+                    component: "ProcessRunner"
+                )
+                return false
+            }
+
+            var htmlURL: URL? = nil
+            if let htmlPath = result.htmlPath, !htmlPath.isEmpty {
+                htmlURL = URL(fileURLWithPath: htmlPath)
+            } else {
+                htmlURL = await outputArtifactManager.generateScrubHTMLIfMissing(at: reportURL)
+            }
+
+            recordInventory(
+                result,
+                for: item,
+                kind: kind,
+                jsonURL: reportURL,
+                htmlURL: htmlURL,
+                scrubbedOutputURL: fileURL
+            )
+            updateState()
+            DebugLogger.shared.log(
+                "✅ Verification inventory recorded for \(fileURL.lastPathComponent)",
+                component: "ProcessRunner"
+            )
+            return true
+        } catch {
+            DebugLogger.shared.log(
+                "❌ Verification inspect exception: \(error.localizedDescription)",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+    }
+
     // MARK: - Metadata scrub
+
 
     /// Process a single document for metadata-only scrubbing
     func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {

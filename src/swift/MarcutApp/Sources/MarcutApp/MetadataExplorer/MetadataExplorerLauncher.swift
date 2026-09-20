@@ -83,9 +83,41 @@ extension DocumentRedactionViewModel {
             },
             // S6 derives the recommended toggles and runs a non-persisting scrub; the
             // menu item exists now, disabled, so the action is discoverable.
-            scrubWithRecommendedSettings: nil
+            scrubWithRecommendedSettings: nil,
+            reportDirectory: { [weak self] in
+                self?.metadataInventoryStore.record(for: item.id, kind: kind)?
+                    .jsonURL?.deletingLastPathComponent()
+            },
+            revealInFinder: { url in
+                // Reveal, never open. `NSWorkspace.shared.open` would hand a file that
+                // came out of an untrusted document to whatever application claims its
+                // type; the explorer's security invariants forbid it outright.
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            },
+            scrubbedOutputURL: { [weak self] in
+                guard let self,
+                      let url = self.metadataInventoryStore.record(for: item.id, kind: kind)?.scrubbedOutputURL,
+                      FileAccessCoordinator.shared.canAccessFile(at: url)
+                else { return nil }
+                return url
+            },
+            reinspectScrubbedOutput: { [weak self, weak item] in
+                guard let self, let item,
+                      let url = self.metadataInventoryStore.record(for: item.id, kind: kind)?.scrubbedOutputURL,
+                      FileAccessCoordinator.shared.canAccessFile(at: url),
+                      let runner = self.runnerProvider()
+
+                else { return false }
+                return await self.processRunner.generateMetadataReport(
+                    forFileAt: url,
+                    item: item,
+                    kind: .postScrubInspect,
+                    runner: runner
+                )
+            }
         )
     }
+
 
     /// Opens the explorer for a single-document Extract Metadata run, behind
     /// `DefaultsKey.autoOpenMetadataExplorer` (default on).

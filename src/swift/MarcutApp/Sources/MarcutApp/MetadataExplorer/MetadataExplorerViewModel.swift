@@ -33,7 +33,26 @@ struct ExplorerActions {
     /// Re-run the scrub with the settings the inventory recommends. `nil` until S6,
     /// which is why the menu item is present but disabled rather than absent.
     var scrubWithRecommendedSettings: (() -> Void)?
+
+    // MARK: S4 -- the package section's outward edges
+
+    /// The directory the inventory JSON was written to. Every `export_path` the
+    /// report names is resolved against it through `ReportPathContainment`, and
+    /// nothing outside it is ever read.
+    var reportDirectory: () -> URL? = { nil }
+    /// Reveal one already-containment-checked file in Finder. Reveal, never open:
+    /// the explorer must not launch a file a hostile document put on disk.
+    var revealInFinder: (URL) -> Void = { _ in }
+    /// The scrubbed output this record produced, when the store recorded one and the
+    /// app can still reach it under its destination scope. `nil` disables the
+    /// "scrubbed output" actions rather than letting them fail at the click.
+    var scrubbedOutputURL: () -> URL? = { nil }
+    /// Re-run the inspect path over the scrubbed output and register the result as a
+    /// `.postScrubInspect` ("Verification") record. `nil` when this explorer has no
+    /// scrubbed output to verify.
+    var reinspectScrubbedOutput: (() async -> Bool)?
 }
+
 
 /// One category tile on the Overview.
 struct ExplorerCategoryCard: Identifiable, Equatable {
@@ -147,6 +166,20 @@ final class MetadataExplorerViewModel: ObservableObject {
     @Published var selectedSourcePart: String?
     @Published var selectedLocationIDs: Set<String> = []
     @Published var selectedTimelineEventID: String?
+    /// The package part selected in the tree, which is what the Package inspector
+    /// previews. A contract part name, not a node id, so a reveal can name it
+    /// without knowing how the tree spells its folders.
+    @Published var selectedPartName: String?
+    /// Folders the tree has expanded, so `reveal(part:)` can open exactly the ones
+    /// that make the selected part visible.
+    @Published var expandedPackageNodeIDs: Set<String> = []
+    /// Set when a package action (reveal, re-inspect, load full text) could not be
+    /// carried out; the view shows it as an alert and clears it.
+    @Published var packageActionMessage: String?
+    /// True while a verification re-inspection is running, so the action can be
+    /// disabled rather than queued twice.
+    @Published private(set) var isReinspecting = false
+
 
     /// Set when a jump names a setting this build does not have; the view shows it
     /// as an alert and clears it.
@@ -246,9 +279,12 @@ final class MetadataExplorerViewModel: ObservableObject {
         selectedSourcePart = nil
         selectedLocationIDs = []
         selectedTimelineEventID = nil
+        selectedPartName = nil
+        expandedPackageNodeIDs = []
     }
 
     func fail(_ message: String) {
+
         generation += 1
         derivedKey = nil
         state = .failed(message)
@@ -277,6 +313,8 @@ final class MetadataExplorerViewModel: ObservableObject {
     private var cachedLocations: [InventoryLocation] = []
     private var cachedCorrelationIDs: [InventoryCorrelationID] = []
     private var cachedContentLeaks: [InventoryContentLeak] = []
+    private var cachedPackageTree = PackageTreeBuilder.Tree.empty
+
 
     /// Bumped once per actual recomputation (a cache miss), not per access.
     /// Internal (not private) so a test can assert that repeated access with an
@@ -304,8 +342,10 @@ final class MetadataExplorerViewModel: ObservableObject {
             cachedLocations = []
             cachedCorrelationIDs = []
             cachedContentLeaks = []
+            cachedPackageTree = .empty
             return
         }
+
         cachedFiltered = InventoryFilter.observations(
             inventory.observations, criteria: criteria, snapshot: snapshot
         )
@@ -361,6 +401,18 @@ final class MetadataExplorerViewModel: ObservableObject {
         // to scope them to a snapshot; see the S3 review deviation note.
         cachedCorrelationIDs = InventoryFilter.correlationIDs(inventory.correlationIDs, query: query)
         cachedContentLeaks = InventoryFilter.contentLeaks(inventory.contentLeakage, query: query, snapshot: snapshot)
+
+        // The package tree follows the snapshot (Before is the input package, After
+        // the output plus what the scrub removed) but deliberately not the search
+        // box: a tree with its middle nodes filtered out is not a container listing
+        // any more, and the Observations table is where searching belongs.
+        cachedPackageTree = PackageTreeBuilder.build(
+            package: inventory.package,
+            diff: inventory.diff,
+            observations: inventory.observations,
+            snapshot: snapshot
+        )
+
 
         // F7: section badges must equal what the section body actually shows --
         // computed after the snapshot/search-filtered collections above exist,
@@ -443,7 +495,168 @@ final class MetadataExplorerViewModel: ObservableObject {
         return cachedContentLeaks
     }
 
+    // MARK: Package (S4)
+
+    /// The package tree for the current snapshot, memoized per generation.
+    var packageTree: PackageTreeBuilder.Tree {
+        recomputeIfNeeded()
+        return cachedPackageTree
+    }
+
+    /// The part the inspector previews: the selected name resolved against the
+    /// snapshot's own side of the package, so After previews the scrubbed bytes.
+    var selectedPart: InventoryPackagePart? {
+        guard let selectedPartName else { return nil }
+        return packageTree.parts[selectedPartName]
+    }
+
+    /// "12,040 B → 8,112 B" for a changed part, a single size otherwise -- the one
+    /// place the inspector shows both sides regardless of snapshot, because "what
+    /// did the scrub do to this part" is the question the header answers.
+    func sizeSummary(forPart partName: String) -> String {
+        let before = inventory?.package?.pre?.parts.first { $0.name == partName }?.size
+        let after = inventory?.package?.post?.parts.first { $0.name == partName }?.size
+        switch (before, after) {
+        case let (before?, after?) where before != after:
+            return "\(before) B → \(after) B"
+        case let (before?, _):
+            return "\(before) B"
+        case let (_, after?):
+            return "\(after) B"
+        default:
+            return ""
+        }
+    }
+
+    /// Selects one part in the tree, expanding the folders above it, and shows the
+    /// Package section.
+    ///
+    /// S2 shipped this as "filter the Observations table to that part" because there
+    /// was no tree to select in (S2 deviation 3). There is one now, so a reveal
+    /// lands on the part itself.
+    func reveal(part: String) {
+        section = .package
+        selectedPartName = part
+        expandedPackageNodeIDs.formUnion(packageTree.ancestorIDs(ofPart: part))
+    }
+
+    /// Jumps to the Observations table scoped to one part -- what `reveal(part:)`
+    /// did before S4 gave the Package section a tree to select in, kept as the
+    /// tree's own context-menu action because "which findings are on this part" is
+    /// still a question the tree cannot answer by itself.
+    func revealObservations(forPart part: String) {
+        criteria.clear()
+        criteria.parts = [part]
+        section = .observations
+        selectedObservationIDs = []
+    }
+
+    // MARK: Exported part bytes
+
+
+    /// The on-disk file the report exported this part to, or `nil` when the report
+    /// exported nothing for it or the path escapes the report directory.
+    ///
+    /// `export_path` is a string from a JSON file derived from a document someone
+    /// else wrote, so it is resolved through `ReportPathContainment` and never
+    /// composed by hand. A path that resolves outside the report's own directory is
+    /// not an error to report to the user, it is simply not a file this app reads.
+    func exportURL(forPart part: InventoryPackagePart) -> URL? {
+        guard let exportPath = part.exportPath, !exportPath.isEmpty,
+              let root = actions.reportDirectory(),
+              let url = ReportPathContainment.resolve(relativePath: exportPath, within: root),
+              FileManager.default.fileExists(atPath: url.path)
+        else { return nil }
+        return url
+    }
+
+    var canRevealPartInFinder: Bool {
+        guard let selectedPart else { return false }
+        return exportURL(forPart: selectedPart) != nil
+    }
+
+    /// Reveals the exported part in Finder. Reveal only: the explorer never opens or
+    /// executes a file that came out of an untrusted document.
+    func revealSelectedPartInFinder() {
+        guard let selectedPart, let url = exportURL(forPart: selectedPart) else {
+            packageActionMessage = "This part was not exported to disk by the report."
+            return
+        }
+        actions.revealInFinder(url)
+    }
+
+    /// The exported bytes, capped at the image limit so a hostile part cannot make
+    /// the inspector read an arbitrarily large file into memory.
+    func loadExportedBytes(forPart part: InventoryPackagePart) -> Data? {
+        guard let url = exportURL(forPart: part) else { return nil }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        return try? handle.read(upToCount: PartPreviewDecider.maximumImageBytes)
+    }
+
+    enum TextLoadResult {
+        case success(String)
+        case failure(String)
+    }
+
+    /// Reads the exported part as plain text, capped at 2 MB and decoded UTF-8
+    /// lossily: an undecodable byte is data about the part, not a reason to show the
+    /// reader nothing.
+    func loadExportedText(forPart part: InventoryPackagePart) -> TextLoadResult {
+        guard let url = exportURL(forPart: part) else {
+            return .failure("This part was not exported to disk by the report.")
+        }
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return .failure("The exported part could not be opened.")
+        }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: PartPreviewDecider.maximumTextBytes), !data.isEmpty else {
+            return .failure("The exported part is empty.")
+        }
+        var text = String(decoding: data, as: UTF8.self)
+        if data.count == PartPreviewDecider.maximumTextBytes {
+            text += "\n\n… truncated at \(PartPreviewDecider.maximumTextBytes) bytes."
+        }
+        return .success(text)
+    }
+
+    // MARK: Scrubbed-output actions
+
+    var canOpenScrubbedOutput: Bool {
+        actions.scrubbedOutputURL() != nil
+    }
+
+    var canReinspectScrubbedOutput: Bool {
+        actions.reinspectScrubbedOutput != nil && canOpenScrubbedOutput && !isReinspecting
+    }
+
+    /// Shows the scrubbed output in Finder. Named "open" in the plan; implemented as
+    /// a reveal because the explorer's security invariant forbids launching a file
+    /// (`NSWorkspace.shared.open`) -- handing a document to whatever application
+    /// claims its type is exactly what a forensic viewer must not do.
+    func openScrubbedOutput() {
+        guard let url = actions.scrubbedOutputURL() else {
+            packageActionMessage = "The scrubbed output for this document is no longer available."
+            return
+        }
+        actions.revealInFinder(url)
+    }
+
+    /// Runs the inspect path over the scrubbed output and registers the result as a
+    /// Verification record.
+    func reinspectScrubbedOutput() async {
+        guard let reinspect = actions.reinspectScrubbedOutput, !isReinspecting else { return }
+        isReinspecting = true
+        let ok = await reinspect()
+        isReinspecting = false
+        if !ok {
+            packageActionMessage = "Marcut could not re-inspect the scrubbed output. "
+                + "Check the App Log in Settings for the reason."
+        }
+    }
+
     /// The software fingerprint's headline facts, in reading order. `nil` values are
+
     /// rendered as an em dash by `KeyValueGrid` rather than dropped, so a reader can
     /// tell "not present" from "not inspected".
     var softwareFacts: [KeyValueRow] {
@@ -704,15 +917,6 @@ final class MetadataExplorerViewModel: ObservableObject {
         }
     }
 
-    /// Narrows to one package part. The Package tree itself lands in S4, so this
-    /// scopes the Observations table to that part rather than selecting a node in a
-    /// view that does not exist yet.
-    func reveal(part: String) {
-        criteria.clear()
-        criteria.parts = [part]
-        section = .observations
-        selectedObservationIDs = []
-    }
 
     /// Jumps to Observations filtered to one category -- what an Overview category
     /// card does.

@@ -20,6 +20,11 @@ struct MetadataExplorerView: View {
                 .toolbar { toolbarContent }
         }
         .navigationTitle(viewModel.documentName)
+        // Which run produced this inventory: "Inspection", "Scrub", or the S4
+        // "Verification" re-inspection of a scrubbed output. Two explorer windows on
+        // the same document otherwise look identical.
+        .navigationSubtitle(viewModel.recordKind.title)
+
         .alert(
             "Setting Not Available",
             isPresented: Binding(
@@ -144,6 +149,9 @@ struct MetadataExplorerView: View {
             CorrelationSectionView(viewModel: viewModel)
         case .contentLeakage:
             ContentLeakageSectionView(viewModel: viewModel)
+        case .package:
+            PackageSectionView(viewModel: viewModel)
+
         default:
             PlaceholderSectionView(
                 section: viewModel.section,

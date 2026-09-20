@@ -80,7 +80,20 @@ final class MetadataInventoryStore: ObservableObject {
         case inspect
         case scrub
         case postScrubInspect
+
+        /// What a picker or a window subtitle calls this record. "Verification" for
+        /// `postScrubInspect`: it is an inspection of the scrubbed output, and
+        /// naming it after what it proves rather than after when it ran is what
+        /// makes it legible next to the scrub's own inventory.
+        var title: String {
+            switch self {
+            case .inspect: "Inspection"
+            case .scrub: "Scrub"
+            case .postScrubInspect: "Verification"
+            }
+        }
     }
+
 
     struct RecordID: Hashable {
         let documentID: UUID
