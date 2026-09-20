@@ -9,10 +9,10 @@
     },
     "output": {
       "file_extension": "docx",
-      "file_name": "ks_scrubbed.docx",
+      "file_name": "ks-scrubbed.docx",
       "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-      "sha256": "f2ccea4ecc563ae0c25b9dad9cbe34001d0b29867a7a7538cc0f13c689c3c7f6",
-      "size_bytes": 34375
+      "sha256": "a61453b8c1f45b7465848d00939817df1bff0fd474ff4936471a82ee0f607afa",
+      "size_bytes": 34448
     }
   },
   "forensic_findings": {
@@ -46,101 +46,137 @@
       "changed": [
         {
           "name": "[Content_Types].xml",
-          "size_after": 1994,
+          "size_after": 1943,
           "size_before": 2580,
           "xml": {
             "is_xml": true,
-            "size_delta": -586
+            "size_delta": -637
           }
         },
         {
           "name": "_rels/.rels",
-          "size_after": 572,
+          "size_after": 590,
           "size_before": 734,
           "xml": {
             "is_xml": true,
-            "size_delta": -162
+            "size_delta": -144
           }
         },
         {
           "name": "docProps/app.xml",
-          "size_after": 947,
+          "size_after": 965,
           "size_before": 1132,
           "xml": {
             "is_xml": true,
-            "size_delta": -185
+            "size_delta": -167
           }
         },
         {
           "name": "docProps/core.xml",
-          "size_after": 392,
+          "size_after": 393,
           "size_before": 763,
           "xml": {
             "is_xml": true,
-            "size_delta": -371
+            "size_delta": -370
           }
         },
         {
           "name": "word/_rels/document.xml.rels",
-          "size_after": 1347,
+          "size_after": 1365,
           "size_before": 2297,
           "xml": {
             "is_xml": true,
-            "size_delta": -950
+            "size_delta": -932
           }
         },
         {
           "name": "word/document.xml",
-          "size_after": 2934,
+          "size_after": 2935,
           "size_before": 4201,
           "xml": {
             "is_xml": true,
-            "size_delta": -1267
+            "size_delta": -1266
           }
         },
         {
           "name": "word/endnotes.xml",
-          "size_after": 354,
+          "size_after": 372,
           "size_before": 370,
           "xml": {
             "is_xml": true,
-            "size_delta": -16
+            "size_delta": 2
+          }
+        },
+        {
+          "name": "word/fontTable.xml",
+          "size_after": 2811,
+          "size_before": 2811,
+          "xml": {
+            "is_xml": true,
+            "size_delta": 0
           }
         },
         {
           "name": "word/footnotes.xml",
-          "size_after": 364,
+          "size_after": 382,
           "size_before": 380,
           "xml": {
             "is_xml": true,
-            "size_delta": -16
+            "size_delta": 2
+          }
+        },
+        {
+          "name": "word/numbering.xml",
+          "size_after": 5514,
+          "size_before": 5513,
+          "xml": {
+            "is_xml": true,
+            "size_delta": 1
           }
         },
         {
           "name": "word/settings.xml",
-          "size_after": 1626,
+          "size_after": 1644,
           "size_before": 2652,
           "xml": {
             "is_xml": true,
-            "size_delta": -1026
+            "size_delta": -1008
           }
         },
         {
           "name": "word/styles.xml",
-          "size_after": 349160,
+          "size_after": 349178,
           "size_before": 349458,
           "xml": {
             "is_xml": true,
-            "size_delta": -298
+            "size_delta": -280
           }
         },
         {
           "name": "word/stylesWithEffects.xml",
-          "size_after": 437956,
+          "size_after": 437974,
           "size_before": 438131,
           "xml": {
             "is_xml": true,
-            "size_delta": -175
+            "size_delta": -157
+          }
+        },
+        {
+          "name": "word/theme/theme1.xml",
+          "size_after": 10939,
+          "size_before": 10939,
+          "xml": {
+            "is_xml": true,
+            "size_delta": 0
+          }
+        },
+        {
+          "name": "word/webSettings.xml",
+          "size_after": 438,
+          "size_before": 438,
+          "xml": {
+            "is_xml": true,
+            "size_delta": 0
           }
         }
       ],
@@ -156,10 +192,16 @@
       ]
     },
     "document": {
-      "generated_at": "2026-09-19T15:04:44.058937+00:00",
-      "input": "/tmp/ks.docx",
-      "marcut_version": null,
-      "output": "/tmp/ks_scrubbed.docx",
+      "generated_at": "2026-09-19T16:27:46.621861+00:00",
+      "input": {
+        "file_name": "ks.docx",
+        "sha256": "b736ad1153afc1fc7adf7e5229a3e8f5324f3b8b27bbe24a62803d6a2d1155f4"
+      },
+      "marcut_version": "0.5.97",
+      "output": {
+        "file_name": "ks-scrubbed.docx",
+        "sha256": "a61453b8c1f45b7465848d00939817df1bff0fd474ff4936471a82ee0f607afa"
+      },
       "preset": "maximum",
       "settings": {
         "clean_activex": true,
@@ -242,7 +284,9 @@
         "id": "idn_0001",
         "kind": "person",
         "normalized": "golden fixture author",
-        "roles": [],
+        "roles": [
+          "creator"
+        ],
         "sources": [
           "docprops.core.creator"
         ],
@@ -253,7 +297,9 @@
         "id": "idn_0002",
         "kind": "person",
         "normalized": "priorauthor",
-        "roles": [],
+        "roles": [
+          "revision_author"
+        ],
         "sources": [
           "story.track_changes"
         ],
@@ -264,14 +310,41 @@
         "id": "idn_0003",
         "kind": "person",
         "normalized": "tester",
-        "roles": [],
+        "roles": [
+          "comment_author"
+        ],
         "sources": [
           "container.comments_visible"
         ],
         "value": "Tester"
       }
     ],
-    "integrity": null,
+    "integrity": {
+      "checked": [
+        "content_types",
+        "relationships",
+        "part_xml",
+        "story_references",
+        "nested_packages"
+      ],
+      "issues": [
+        {
+          "code": "OVERRIDE_WITHOUT_PART",
+          "detail": "Override names a part that is not in the package",
+          "part": "word/embeddings/oleobject1.bin",
+          "preexisting": false,
+          "severity": "medium"
+        },
+        {
+          "code": "SECTPR_NOT_LAST",
+          "detail": "body-level w:sectPr at position 3 of 17",
+          "part": "word/document.xml",
+          "preexisting": true,
+          "severity": "medium"
+        }
+      ],
+      "ok": true
+    },
     "inventory_version": 2,
     "locations": [
       {
@@ -303,8 +376,10 @@
         "before": "Golden Fixture Author",
         "category": "identity",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "dc:creator"
+        ],
+        "explanation": "docProps/core.xml dc:creator named 'Golden Fixture Author' was removed.",
         "glossary_key": "Author",
         "id": "obs_000001",
         "identity_refs": [
@@ -336,8 +411,11 @@
         },
         "category": "identity",
         "count": 2,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:ins | w:del | w:*Change",
+          "count=2"
+        ],
+        "explanation": "Tracked revisions and their authors/dates was removed.",
         "glossary_key": "Track Changes",
         "id": "obs_000002",
         "identity_refs": [
@@ -360,7 +438,7 @@
         "surface": "Tracked revisions and their authors/dates",
         "timeline_refs": [
           "tev_0003",
-          "tev_0004"
+          "tev_0003"
         ]
       },
       {
@@ -374,7 +452,7 @@
         "evidence": [
           "1 part(s), 42 bytes"
         ],
-        "explanation": null,
+        "explanation": "word/embeddings/* was removed.",
         "glossary_key": "OLE Objects",
         "id": "obs_000003",
         "identity_refs": [],
@@ -406,7 +484,7 @@
         "evidence": [
           "1 part(s), 8324 bytes"
         ],
-        "explanation": null,
+        "explanation": "docProps/thumbnail* was removed.",
         "glossary_key": "Thumbnail Image",
         "id": "obs_000004",
         "identity_refs": [],
@@ -433,8 +511,10 @@
         "before": "Normal.dotm",
         "category": "locations_paths",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Template"
+        ],
+        "explanation": "docProps/app.xml Template named 'Normal.dotm' was removed.",
         "glossary_key": "Template",
         "id": "obs_000005",
         "identity_refs": [],
@@ -461,8 +541,10 @@
         "before": "2020-01-01T00:00:00Z",
         "category": "timestamps",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "dcterms:created"
+        ],
+        "explanation": "docProps/core.xml dcterms:created named '2020-01-01T00:00:00Z' was removed.",
         "glossary_key": "Created Date",
         "id": "obs_000006",
         "identity_refs": [],
@@ -489,8 +571,10 @@
         "before": "2020-01-01T00:00:00Z",
         "category": "timestamps",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "dcterms:modified"
+        ],
+        "explanation": "docProps/core.xml dcterms:modified named '2020-01-01T00:00:00Z' was removed.",
         "glossary_key": "Modified Date",
         "id": "obs_000007",
         "identity_refs": [],
@@ -522,7 +606,7 @@
         "evidence": [
           "format=jpeg"
         ],
-        "explanation": null,
+        "explanation": "Embedded image metadata (JPEG APP1/APP13, PNG text/eXIf) was removed.",
         "glossary_key": "Image EXIF Data",
         "id": "obs_000008",
         "identity_refs": [],
@@ -565,8 +649,11 @@
         ],
         "category": "identity",
         "count": 3,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:comments/w:comment",
+          "count=3"
+        ],
+        "explanation": "word/comments.xml comment bodies was removed.",
         "glossary_key": "Visible Review Comments",
         "id": "obs_000009",
         "identity_refs": [
@@ -602,10 +689,82 @@
         "severity": "high",
         "surface": "word/comments.xml comment bodies",
         "timeline_refs": [
-          "tev_0005",
-          "tev_0006",
-          "tev_0007"
+          "tev_0004",
+          "tev_0004",
+          "tev_0004"
         ]
+      },
+      {
+        "action": "removed",
+        "after": null,
+        "before": {
+          "authors": [
+            "Tester"
+          ],
+          "dated_elements": 3,
+          "initials": []
+        },
+        "category": "identity",
+        "count": 3,
+        "evidence": [
+          "3 authored revision/comment element(s)"
+        ],
+        "explanation": "Revisions and comments that survive a scrub still name their author and the minute they were made.",
+        "glossary_key": "Revision Authors",
+        "id": "obs_000010",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "attribute",
+          "nested_path": null,
+          "value": "@w:author | @w:initials | @w:date"
+        },
+        "part": "word/comments.xml",
+        "probe_id": "revisions.authorship",
+        "samples": [
+          "Tester"
+        ],
+        "setting": "anonymize_revision_authors",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Tracked-change and comment author, initials, date and durable id",
+        "timeline_refs": []
+      },
+      {
+        "action": "removed",
+        "after": null,
+        "before": {
+          "authors": [
+            "PriorAuthor"
+          ],
+          "dated_elements": 2,
+          "initials": []
+        },
+        "category": "identity",
+        "count": 2,
+        "evidence": [
+          "2 authored revision/comment element(s)"
+        ],
+        "explanation": "Revisions and comments that survive a scrub still name their author and the minute they were made.",
+        "glossary_key": "Revision Authors",
+        "id": "obs_000011",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "attribute",
+          "nested_path": null,
+          "value": "@w:author | @w:initials | @w:date"
+        },
+        "part": "word/document.xml",
+        "probe_id": "revisions.authorship",
+        "samples": [
+          "PriorAuthor"
+        ],
+        "setting": "anonymize_revision_authors",
+        "setting_enabled": true,
+        "severity": "high",
+        "surface": "Tracked-change and comment author, initials, date and durable id",
+        "timeline_refs": []
       },
       {
         "action": "removed",
@@ -615,10 +774,13 @@
         ],
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:r/w:rPr/w:vanish",
+          "count=1"
+        ],
+        "explanation": "Runs marked hidden was removed.",
         "glossary_key": "Hidden Text",
-        "id": "obs_000010",
+        "id": "obs_000012",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -643,10 +805,13 @@
         "before": "24062061",
         "category": "correlation_ids",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:settings/w14:docId/@w14:val",
+          "count=1"
+        ],
+        "explanation": "w:settings/w14:docId named '24062061' was removed.",
         "glossary_key": "Document GUID",
-        "id": "obs_000011",
+        "id": "obs_000013",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -669,10 +834,13 @@
         "before": "present",
         "category": "locations_paths",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:settings/w:mailMerge",
+          "count=1"
+        ],
+        "explanation": "w:settings/w:mailMerge named 'present' was removed.",
         "glossary_key": "Mail Merge Data",
-        "id": "obs_000012",
+        "id": "obs_000014",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -709,9 +877,9 @@
         "evidence": [
           "rsidRoot=00B47730"
         ],
-        "explanation": null,
+        "explanation": "w:settings/w:rsids was removed.",
         "glossary_key": "RSIDs",
-        "id": "obs_000013",
+        "id": "obs_000015",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -752,9 +920,9 @@
         "evidence": [
           "3 part(s), 911 bytes"
         ],
-        "explanation": null,
+        "explanation": "customXml/* was removed.",
         "glossary_key": "Nuclear Option: Custom XML Parts",
-        "id": "obs_000014",
+        "id": "obs_000016",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -787,9 +955,9 @@
         "evidence": [
           "2 part(s), 2682 bytes"
         ],
-        "explanation": null,
+        "explanation": "word/header*, word/footer* was removed.",
         "glossary_key": "Headers & Footers",
-        "id": "obs_000015",
+        "id": "obs_000017",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -817,10 +985,13 @@
         ],
         "category": "locations_paths",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "*.rels",
+          "count=1"
+        ],
+        "explanation": "Hyperlink relationship targets was removed.",
         "glossary_key": "Hyperlink URLs",
-        "id": "obs_000016",
+        "id": "obs_000018",
         "identity_refs": [],
         "location_refs": [
           "loc_0002"
@@ -828,7 +999,7 @@
         "locator": {
           "kind": "rel",
           "nested_path": null,
-          "value": "word/_rels/document.xml.rels"
+          "value": "*.rels"
         },
         "part": null,
         "probe_id": "container.hyperlink_rels",
@@ -840,6 +1011,75 @@
         "severity": "medium",
         "surface": "Hyperlink relationship targets",
         "timeline_refs": []
+      },
+      {
+        "action": "replaced",
+        "after": {
+          "canonical": true,
+          "create_systems": [
+            0
+          ],
+          "distinct_timestamps": [
+            "1980-1-1-0-0-0"
+          ],
+          "entries_with_comment": 0,
+          "entries_with_extra_field": 0,
+          "entry_count": 15,
+          "first_entries": [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "docProps/app.xml",
+            "docProps/core.xml",
+            "word/_rels/document.xml.rels"
+          ]
+        },
+        "before": {
+          "canonical": false,
+          "create_systems": [
+            3
+          ],
+          "distinct_timestamps": [
+            "2020-1-1-0-0-0"
+          ],
+          "entries_with_comment": 0,
+          "entries_with_extra_field": 0,
+          "entry_count": 23,
+          "first_entries": [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "docProps/core.xml",
+            "docProps/app.xml",
+            "word/document.xml"
+          ]
+        },
+        "category": "container",
+        "count": 23,
+        "evidence": [
+          "1 distinct entry timestamp(s)",
+          "create_system [3]"
+        ],
+        "explanation": "ZIP entry metadata (timestamps, creator OS, order) was replaced.",
+        "glossary_key": "Container Normalization",
+        "id": "obs_000019",
+        "identity_refs": [],
+        "location_refs": [],
+        "locator": {
+          "kind": "zip_entry",
+          "nested_path": null,
+          "value": "(zip central directory)"
+        },
+        "part": null,
+        "probe_id": "container.zip_entry_metadata",
+        "samples": [
+          "2020-1-1-0-0-0"
+        ],
+        "setting": "normalize_container",
+        "setting_enabled": true,
+        "severity": "medium",
+        "surface": "ZIP entry metadata (timestamps, creator OS, order)",
+        "timeline_refs": [
+          "tev_0005"
+        ]
       },
       {
         "action": "removed",
@@ -854,9 +1094,9 @@
         "evidence": [
           "custom XML data store parts"
         ],
-        "explanation": null,
+        "explanation": "docProps/custom.xml and customXml/ data store was removed.",
         "glossary_key": "Custom Properties & Custom XML",
-        "id": "obs_000017",
+        "id": "obs_000020",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -883,10 +1123,12 @@
         "before": "Microsoft Macintosh Word",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Application"
+        ],
+        "explanation": "docProps/app.xml Application named 'Microsoft Macintosh Word' was removed.",
         "glossary_key": "Application",
-        "id": "obs_000018",
+        "id": "obs_000021",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -909,10 +1151,12 @@
         "before": "generated by python-docx",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "dc:description"
+        ],
+        "explanation": "docProps/core.xml dc:description named 'generated by python-docx' was removed.",
         "glossary_key": "Comments",
-        "id": "obs_000019",
+        "id": "obs_000022",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -935,10 +1179,12 @@
         "before": "docx_io golden fixture",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "dc:title"
+        ],
+        "explanation": "docProps/core.xml dc:title named 'docx_io golden fixture' was removed.",
         "glossary_key": "Title",
-        "id": "obs_000020",
+        "id": "obs_000023",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1001,10 +1247,13 @@
         ],
         "category": "organization",
         "count": 19,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:styles/w:style[@w:customStyle='1']",
+          "count=19"
+        ],
+        "explanation": "word/styles.xml custom style ids and names was replaced.",
         "glossary_key": "Custom Style Names",
-        "id": "obs_000021",
+        "id": "obs_000024",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1052,9 +1301,9 @@
         "evidence": [
           "http://schemas.microsoft.com/office/word/2010/wordml x2"
         ],
-        "explanation": null,
+        "explanation": "Elements in Microsoft extension namespaces was removed.",
         "glossary_key": "Nuclear Option: Microsoft Extension Namespaces",
-        "id": "obs_000022",
+        "id": "obs_000025",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1099,9 +1348,9 @@
           "urn:schemas-microsoft-com:office:office x4",
           "urn:schemas-microsoft-com:vml x2"
         ],
-        "explanation": null,
+        "explanation": "Elements in namespaces outside the OOXML core was replaced.",
         "glossary_key": "Nuclear Option: Non-Standard XML Namespaces",
-        "id": "obs_000023",
+        "id": "obs_000026",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1132,10 +1381,12 @@
         "before": "14.0000",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:AppVersion"
+        ],
+        "explanation": "docProps/app.xml AppVersion named '14.0000' was removed.",
         "glossary_key": "App Version",
-        "id": "obs_000024",
+        "id": "obs_000027",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1158,10 +1409,12 @@
         "before": "0",
         "category": "container",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:DocSecurity"
+        ],
+        "explanation": "docProps/app.xml DocSecurity named '0' was preserved.",
         "glossary_key": "Document Security",
-        "id": "obs_000025",
+        "id": "obs_000028",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1184,10 +1437,12 @@
         "before": "0",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Words"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000026",
+        "id": "obs_000029",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1210,10 +1465,12 @@
         "before": "0",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Characters"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000027",
+        "id": "obs_000030",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1236,10 +1493,12 @@
         "before": "0",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:CharactersWithSpaces"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000028",
+        "id": "obs_000031",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1262,10 +1521,12 @@
         "before": "0",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Lines"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000029",
+        "id": "obs_000032",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1288,10 +1549,12 @@
         "before": "0",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Paragraphs"
+        ],
+        "explanation": "docProps/app.xml document statistics named '0' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000030",
+        "id": "obs_000033",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1314,10 +1577,12 @@
         "before": "1",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:Pages"
+        ],
+        "explanation": "docProps/app.xml document statistics named '1' was replaced.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000031",
+        "id": "obs_000034",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1340,10 +1605,12 @@
         "before": "Title | 1",
         "category": "content_leakage",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:HeadingPairs"
+        ],
+        "explanation": "docProps/app.xml document statistics named 'Title | 1' was preserved.",
         "glossary_key": "Document Statistics",
-        "id": "obs_000032",
+        "id": "obs_000035",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1366,10 +1633,12 @@
         "before": "0",
         "category": "timestamps",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:TotalTime"
+        ],
+        "explanation": "docProps/app.xml TotalTime named '0' was preserved.",
         "glossary_key": "Total Editing Time",
-        "id": "obs_000033",
+        "id": "obs_000036",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1392,10 +1661,12 @@
         "before": "1",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "cp:revision"
+        ],
+        "explanation": "docProps/core.xml cp:revision named '1' was preserved.",
         "glossary_key": "Revision Number",
-        "id": "obs_000034",
+        "id": "obs_000037",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1420,10 +1691,13 @@
         ],
         "category": "locations_paths",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:hyperlink",
+          "count=1"
+        ],
+        "explanation": "w:hyperlink anchors and tooltips was removed.",
         "glossary_key": "Hyperlink URLs",
-        "id": "obs_000035",
+        "id": "obs_000038",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1448,10 +1722,13 @@
         "before": "present",
         "category": "container",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:settings/w:savePreviewPicture",
+          "count=1"
+        ],
+        "explanation": "w:settings fast-save flags named 'present' was removed.",
         "glossary_key": "Fast Save Data",
-        "id": "obs_000036",
+        "id": "obs_000039",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1474,10 +1751,12 @@
         "before": "false",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:HyperlinksChanged"
+        ],
+        "explanation": "docProps/app.xml HyperlinksChanged named 'false' was preserved.",
         "glossary_key": "Hyperlinks Changed Flag",
-        "id": "obs_000037",
+        "id": "obs_000040",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1500,10 +1779,12 @@
         "before": "false",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:LinksUpToDate"
+        ],
+        "explanation": "docProps/app.xml LinksUpToDate named 'false' was preserved.",
         "glossary_key": "Links Up-to-Date Flag",
-        "id": "obs_000038",
+        "id": "obs_000041",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1526,10 +1807,12 @@
         "before": "false",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:ScaleCrop"
+        ],
+        "explanation": "docProps/app.xml ScaleCrop named 'false' was preserved.",
         "glossary_key": "Thumbnail Settings",
-        "id": "obs_000039",
+        "id": "obs_000042",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1552,10 +1835,12 @@
         "before": "false",
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "ep:SharedDoc"
+        ],
+        "explanation": "docProps/app.xml SharedDoc named 'false' was preserved.",
         "glossary_key": "Shared Document Flag",
-        "id": "obs_000040",
+        "id": "obs_000043",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1584,10 +1869,13 @@
         },
         "category": "software_device",
         "count": 1,
-        "evidence": [],
-        "explanation": null,
+        "evidence": [
+          "w:settings/w:proofState",
+          "count=1"
+        ],
+        "explanation": "w:settings/w:proofState was preserved.",
         "glossary_key": "Spell/Grammar State",
-        "id": "obs_000041",
+        "id": "obs_000044",
         "identity_refs": [],
         "location_refs": [],
         "locator": {
@@ -1618,28 +1906,28 @@
             "media_format": null,
             "name": "[Content_Types].xml",
             "nested_depth": 0,
-            "sha256": "1d5a49754aa38bd0de7147d8b3f5c222959c8db2ba0ee9b750dd5ff1d377a853",
-            "size": 1994,
+            "sha256": "bac380de1cb56e974323e255cdd1afc3117501dd42c576fd6f8d36d52eb5be82",
+            "size": 1943,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 429,
+              "compress_size": 418,
               "compress_type": 8,
-              "crc": 1812428709,
-              "create_system": 3,
+              "crc": 2247778979,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 1994,
+              "file_size": 1943,
               "flag_bits": 0
             }
           },
@@ -1650,28 +1938,28 @@
             "media_format": null,
             "name": "_rels/.rels",
             "nested_depth": 0,
-            "sha256": "740098e66641e5214f3ae1b480b608bfbc0129655873ed2edfb38ff9058867a5",
-            "size": 572,
+            "sha256": "8a7dbb0e1811a23b6ba67e8e9ba16f9c5d05ccbcb5b823f68f770a0879f8063c",
+            "size": 590,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 218,
+              "compress_size": 228,
               "compress_type": 8,
-              "crc": 1125541409,
-              "create_system": 3,
+              "crc": 3467442708,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 572,
+              "file_size": 590,
               "flag_bits": 0
             }
           },
@@ -1682,28 +1970,28 @@
             "media_format": null,
             "name": "docProps/app.xml",
             "nested_depth": 0,
-            "sha256": "f2cab8b864d3061584ae6404857b76e61e0692f77fd4d3517c1dfab40cb066d0",
-            "size": 947,
+            "sha256": "b24ba8492a57c728a911d117e3d74b7fe90acbabe329ed2a6b5957499df651cc",
+            "size": 965,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 393,
+              "compress_size": 406,
               "compress_type": 8,
-              "crc": 1799994694,
-              "create_system": 3,
+              "crc": 12734763,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 947,
+              "file_size": 965,
               "flag_bits": 0
             }
           },
@@ -1714,28 +2002,28 @@
             "media_format": null,
             "name": "docProps/core.xml",
             "nested_depth": 0,
-            "sha256": "f00380eb370c147c58441933a79b111ddc50286d5660873b66d94a8ecc39e32b",
-            "size": 392,
+            "sha256": "3a6281ba84250ef18e9bf8adc01a2d89df8e180d37a27cc504293aadd51bba77",
+            "size": 393,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 225,
+              "compress_size": 224,
               "compress_type": 8,
-              "crc": 2546303399,
-              "create_system": 3,
+              "crc": 2875429962,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 392,
+              "file_size": 393,
               "flag_bits": 0
             }
           },
@@ -1746,28 +2034,28 @@
             "media_format": null,
             "name": "word/_rels/document.xml.rels",
             "nested_depth": 0,
-            "sha256": "ebef8538bcb27f762f4ef29812b0a9da6fc94d20c4353e26684737039e5f7688",
-            "size": 1347,
+            "sha256": "7974796dfd46271bd3df8f28a6c418e8c2c31b978e9599446c0f481f65a9a544",
+            "size": 1365,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 306,
+              "compress_size": 317,
               "compress_type": 8,
-              "crc": 4151369062,
-              "create_system": 3,
+              "crc": 1962979585,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 1347,
+              "file_size": 1365,
               "flag_bits": 0
             }
           },
@@ -1778,28 +2066,28 @@
             "media_format": null,
             "name": "word/document.xml",
             "nested_depth": 0,
-            "sha256": "133870b03a24e5f01ab036d64c68dc797916a3e4fc0899f1312bb32a5c0189a4",
-            "size": 2934,
+            "sha256": "e08f30daa221a3161a0c5508aea92323635c913852726543231e5aeac84a1b2e",
+            "size": 2935,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 855,
+              "compress_size": 854,
               "compress_type": 8,
-              "crc": 2302923941,
-              "create_system": 3,
+              "crc": 2766163029,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 2934,
+              "file_size": 2935,
               "flag_bits": 0
             }
           },
@@ -1810,28 +2098,28 @@
             "media_format": null,
             "name": "word/endnotes.xml",
             "nested_depth": 0,
-            "sha256": "99260ffb69e26ffb82b9990630e27bfd3061e277c3aed03d59fb53570933a2ea",
-            "size": 354,
+            "sha256": "22430166575da1c4b96279ff8359ca91bfa3c3b675e12b01c0a818866c979f13",
+            "size": 372,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 212,
+              "compress_size": 221,
               "compress_type": 8,
-              "crc": 2317626970,
-              "create_system": 3,
+              "crc": 2994678613,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 354,
+              "file_size": 372,
               "flag_bits": 0
             }
           },
@@ -1842,25 +2130,25 @@
             "media_format": null,
             "name": "word/fontTable.xml",
             "nested_depth": 0,
-            "sha256": "79385fb7f60247507ecaffc292e9ebd52ea0657b8634f629ba6fccc54011d6bb",
+            "sha256": "6efc0083c96850c75592957da8e594cbad842956d01225dfa115cff926722879",
             "size": 2811,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 611,
+              "compress_size": 609,
               "compress_type": 8,
-              "crc": 1939880443,
-              "create_system": 3,
+              "crc": 1801171661,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
               "file_size": 2811,
@@ -1874,28 +2162,28 @@
             "media_format": null,
             "name": "word/footnotes.xml",
             "nested_depth": 0,
-            "sha256": "73db85c4abb01f532d15f84456cc9ecb757451ab70001f39460d0c53665fb4e9",
-            "size": 364,
+            "sha256": "435d273f2fc1db911ba709f839b636832450f8f18dd8354df10154d174e62d56",
+            "size": 382,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 213,
+              "compress_size": 223,
               "compress_type": 8,
-              "crc": 2435181652,
-              "create_system": 3,
+              "crc": 3111777843,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 364,
+              "file_size": 382,
               "flag_bits": 0
             }
           },
@@ -1906,28 +2194,28 @@
             "media_format": null,
             "name": "word/numbering.xml",
             "nested_depth": 0,
-            "sha256": "70976f19cbcd896e51890859fe6ecb3467a5a7ad0c040160fedc5a1993cb09ce",
-            "size": 5513,
+            "sha256": "41c93e9ef4d050f9edec998876d6c123ea4bf2d512d258189f799f0b658f5549",
+            "size": 5514,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
               "compress_size": 875,
               "compress_type": 8,
-              "crc": 2307379344,
-              "create_system": 3,
+              "crc": 1618154339,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 5513,
+              "file_size": 5514,
               "flag_bits": 0
             }
           },
@@ -1938,28 +2226,28 @@
             "media_format": null,
             "name": "word/settings.xml",
             "nested_depth": 0,
-            "sha256": "7bb765ef7567ad92d602a1e8303b9c0f51c1ef237e24d595de09d78f29e1cf17",
-            "size": 1626,
+            "sha256": "9f35063614487736cd6c45a34d9d79c8f13f3c4cad623216b8b62b957bcb48e9",
+            "size": 1644,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 615,
+              "compress_size": 625,
               "compress_type": 8,
-              "crc": 1783187906,
-              "create_system": 3,
+              "crc": 3459078835,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 1626,
+              "file_size": 1644,
               "flag_bits": 0
             }
           },
@@ -1970,28 +2258,28 @@
             "media_format": null,
             "name": "word/styles.xml",
             "nested_depth": 0,
-            "sha256": "fbc6266cfcc9e7d74e107c146cd80e324503f02f7fc70ad8e5a698ce70505d3b",
-            "size": 349160,
+            "sha256": "d0172d6f8e3f11f6770c7193361c9365986e021b79d427a7d27183ae5f818720",
+            "size": 349178,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 12128,
+              "compress_size": 12139,
               "compress_type": 8,
-              "crc": 2378019401,
-              "create_system": 3,
+              "crc": 935712389,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 349160,
+              "file_size": 349178,
               "flag_bits": 0
             }
           },
@@ -2002,28 +2290,28 @@
             "media_format": null,
             "name": "word/stylesWithEffects.xml",
             "nested_depth": 0,
-            "sha256": "05707796dbe1ea91c93ec687d6723a3566cd8dc5bd060d47ca3cd203007898f7",
-            "size": 437956,
+            "sha256": "767569a23a4c92aadc2524c2816362c5a74b1e9a4c5e9041a1b610fe2d6754a8",
+            "size": 437974,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 13587,
+              "compress_size": 13604,
               "compress_type": 8,
-              "crc": 529503117,
-              "create_system": 3,
+              "crc": 461822677,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
-              "file_size": 437956,
+              "file_size": 437974,
               "flag_bits": 0
             }
           },
@@ -2034,25 +2322,25 @@
             "media_format": null,
             "name": "word/theme/theme1.xml",
             "nested_depth": 0,
-            "sha256": "e3a8ab7db9ca7afca56f5f2820a56e8b660016c647773555b060b0a02ac76941",
+            "sha256": "94cc41eff46bf41b8985f91416fb5349e4c753d953865510236287431ecaf559",
             "size": 10939,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 1734,
+              "compress_size": 1732,
               "compress_type": 8,
-              "crc": 3089252756,
-              "create_system": 3,
+              "crc": 1049200798,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
               "file_size": 10939,
@@ -2066,25 +2354,25 @@
             "media_format": null,
             "name": "word/webSettings.xml",
             "nested_depth": 0,
-            "sha256": "349d36de7434d09f86987ff671d8814964a0588c1e630c06e562cda7e75e9f95",
+            "sha256": "41aa731e14b6cbf500ec442314e9b6b0548fc03f2dee3b5a24c9a7e62cd506df",
             "size": 438,
             "text_excerpt": null,
             "zip": {
               "comment_bytes": 0,
-              "compress_size": 256,
+              "compress_size": 255,
               "compress_type": 8,
-              "crc": 1407539944,
-              "create_system": 3,
+              "crc": 2320330277,
+              "create_system": 0,
               "create_version": 20,
               "date_time": [
-                2026,
-                9,
-                19,
-                11,
-                4,
-                42
+                1980,
+                1,
+                1,
+                0,
+                0,
+                0
               ],
-              "external_attr": 25165824,
+              "external_attr": 0,
               "extra_bytes": 0,
               "extract_version": 20,
               "file_size": 438,
@@ -2093,7 +2381,7 @@
           }
         ],
         "parts_truncated": false,
-        "total_bytes": 817347
+        "total_bytes": 817443
       },
       "pre": {
         "nested_packages": [
@@ -2851,8 +3139,8 @@
     "software_fingerprint": {
       "app_version": "14.0000",
       "application": "Microsoft Macintosh Word",
-      "compat_mode": "14",
-      "confidence": "derived",
+      "compat_mode": 14,
+      "confidence": "high",
       "embedded_fonts": 0,
       "evidence": [
         "docProps/app.xml Application",
@@ -2897,6 +3185,18 @@
     "timeline": [
       {
         "actor": null,
+        "count": 1,
+        "id": "tev_0005",
+        "kind": "zip_entry",
+        "precision": "second",
+        "source": "container.zip_entry_metadata",
+        "ts_iso": "2020-01-01T00:00:00",
+        "ts_raw": "2020-01-01T00:00:00",
+        "tz_known": false
+      },
+      {
+        "actor": null,
+        "count": 1,
         "id": "tev_0001",
         "kind": "created",
         "precision": "second",
@@ -2907,6 +3207,7 @@
       },
       {
         "actor": null,
+        "count": 1,
         "id": "tev_0002",
         "kind": "modified",
         "precision": "second",
@@ -2916,7 +3217,8 @@
         "tz_known": true
       },
       {
-        "actor": null,
+        "actor": "PriorAuthor",
+        "count": 2,
         "id": "tev_0003",
         "kind": "revision",
         "precision": "second",
@@ -2926,38 +3228,9 @@
         "tz_known": true
       },
       {
-        "actor": null,
+        "actor": "Tester",
+        "count": 3,
         "id": "tev_0004",
-        "kind": "revision",
-        "precision": "second",
-        "source": "story.track_changes",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "tz_known": true
-      },
-      {
-        "actor": null,
-        "id": "tev_0005",
-        "kind": "comment",
-        "precision": "second",
-        "source": "container.comments_visible",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "tz_known": true
-      },
-      {
-        "actor": null,
-        "id": "tev_0006",
-        "kind": "comment",
-        "precision": "second",
-        "source": "container.comments_visible",
-        "ts_iso": "2020-01-01T00:00:00+00:00",
-        "ts_raw": "2020-01-01T00:00:00Z",
-        "tz_known": true
-      },
-      {
-        "actor": null,
-        "id": "tev_0007",
         "kind": "comment",
         "precision": "second",
         "source": "container.comments_visible",
@@ -3047,7 +3320,7 @@
     "metadata_preset": "maximum",
     "mime_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "report_type": "scrub",
-    "scrub_datetime": "2026-09-19T15:04:44.014756Z",
+    "scrub_datetime": "2026-09-19T16:27:46.576450Z",
     "size_bytes": 39726,
     "total_cleaned": 27,
     "total_preserved": 0,

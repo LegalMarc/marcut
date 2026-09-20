@@ -89,6 +89,15 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// or `discardPendingJob()`.
     @Published var pendingResumeRecord: PendingBatchJobRecord? = nil
 
+    /// The Python metadata setting name (`clean_author`) the Settings window should
+    /// open focused on, set by the Metadata Explorer's "Jump to setting" action and
+    /// cleared by `SettingsView` once it has presented the sheet.
+    ///
+    /// This view model is the object `SettingsView` already observes, which is why
+    /// the hook lives here rather than in a second navigation object nothing else
+    /// would own.
+    @Published var pendingMetadataSettingFocus: String?
+
     /// Guards against re-persisting the same empty/non-empty state repeatedly from `updateState()`.
     private var lastPersistedPendingPaths: [String] = []
 
@@ -283,7 +292,10 @@ final class DocumentRedactionViewModel: ObservableObject {
         runnerProvider: { [weak self] in self?.runnerProvider() },
         itemsProvider: { [weak self] in self?.items ?? [] },
         updateState: { [weak self] in self?.updateState() },
-        setBatchETA: { [weak self] eta in self?.batchETA = eta }
+        setBatchETA: { [weak self] eta in self?.batchETA = eta },
+        didFinishMetadataReports: { [weak self] items in
+            self?.autoOpenExplorerAfterMetadataReports(items)
+        }
     )
 
     init(
@@ -620,9 +632,11 @@ final class DocumentRedactionViewModel: ObservableObject {
     /// forwarder here until #111: `batchCoordinator` now calls `processRunner
     /// .scrubDocumentMetadataOnly` directly, so that forwarder had no remaining caller and was
     /// removed rather than kept as dead code.
-    func processDocument(_ item: DocumentItem, destination: URL) async {
+    @discardableResult
+    func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
         await processRunner.processDocument(item, destination: destination)
     }
+
 
     /// Forwards to `processRunner` (`docs/design/view_controller_decomposition.md` §2.1, slice 8,
     /// #110); `generateMetadataReportsInPlace` above, `DocumentShareService`'s constructor

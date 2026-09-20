@@ -1,6 +1,10 @@
 # Metadata inventory v2
 
 Status: **Phases P1, S1, P2 and P3 implemented.** P1: the OPC package layer
+Status: **Phases P1, S1, P2, S2, S3 and S4 implemented; the S2 review (F1-F9, O1,
+O2, O4), its re-review (N1-N6) and the S3 review (F1-F10, N4 residual) are
+closed** -- every finding fixed with its own test, see the S2 and S3 sections
+below for what changed. P1: the OPC package layer
 (`docx_pkg/opc/`), the frozen v2 contract (`inventory_schema.py`), the probe
 registry (`docx_pkg/probes/`) with a spec for all 74
 `MetadataCleaningSettings` fields, the plan/stream restructure of
@@ -187,6 +191,20 @@ two fields that carry author text and are deliberately kept -- PNG's
 `sPLT` palette name and the GIF Plain Text extension (F15).
 
 Phases P4-P9 and S2-S7 remain (see the plan,
+`docs/adr/0002-deterministic-container-normalization.md`. S2: the native
+Metadata Explorer shell -- window, sidebar, Overview, Observations table with
+filters and search, Warnings, Residuals & Integrity, the entry points, the
+`ReportPathContainment`/`ReportBurner` extraction, and the Burn/Export/Share
+actions. S3: the six insight sections -- Identities (bipartite diagram plus
+table), Timeline (Swift Charts with the anomaly rules), Locations & Paths,
+Software & Device, Correlation IDs and Content Leakage -- with their two pure
+analyzers (`Analysis/IdentityLinker`, `Analysis/TimelineAnalyzer`). S4: the Package
+section -- the `OutlineGroup` part tree with its diff badges, severity dots and
+Before/After rule (`Analysis/PackageTreeBuilder`), the part inspector with its
+magic-byte-verified raster preview, text excerpt and hex summary
+(`Components/PartPreviewView`), `reveal(part:)` selecting a tree node, and the
+Reveal/Re-inspect actions on a scrubbed output. Phases P3-P9
+and S5-S7 remain (see the plan,
 `docs/plans/2026-09-10-metadata-inventory-v2.md`, for the phasing table).
 
 Full design, gap analysis and phasing: `docs/plans/2026-09-10-metadata-inventory-v2.md`.
@@ -658,11 +676,368 @@ these three, deliberately deferred rather than folded into that pass:
   editor would) closes this properly, but changes the on-disk shape of
   every redaction mark Marcut has ever written and is a coordinated
   Python+Swift change, not a one-file fix.
+## Swift explorer (S2)
+
+`src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/`.
+
+| File | Owns |
+|---|---|
+| `MetadataExplorerViewModel.swift` | Every piece of UI state (`LoadState`, section, criteria, snapshot, selection) and every derivation, memoized on a generation counter bumped per load; `reveal(observationID:)`/`reveal(part:)`/`reveal(category:)`; the injected `ExplorerActions` struct of closures |
+| `ExplorerSection.swift` | The complete sidebar, grouped Summary / Who-When-Where / How / What Leaks / Container. Sections implemented in S3-S5 are selectable from S2 and name their phase |
+| `Analysis/InventoryFilter.swift` | The pure reducer: query, the four intersecting facet sets, snapshot semantics, facet availability, histograms |
+| `Analysis/InventoryVocabulary.swift` | Display order and labels for category/action/severity, kept out of the decode mirror |
+| `MetadataExplorerWindow.swift` | `LifecycleUtils.openMetadataExplorerWindow`, deduping on `representedURL = record.jsonURL` exactly as `openReportWindow` does |
+| `MetadataExplorerView.swift` | `NavigationSplitView`, toolbar search/filters/snapshot/actions |
+| `Sections/*` | Overview, Observations (+ `.inspector`), Warnings, Residuals & Integrity, and the placeholder |
+| `Components/*` | `SeverityBadge`, `ActionBadge`, `KeyValueGrid` |
+| `Security/*` | `ReportPathContainment` and `ReportBurner`, extracted from `ReportViewer` and shared with it -- including `ReportBurner.collectBinaryExportURLs`, moved there in the S2 review so the explorer's burn and `ReportViewer.burnReport` erase the exact same set of files (the `binary_exports`/`large_exports` paths a report JSON names, not just its HTML/JSON pair and `forensic_explorer/`); the two burns are byte-for-byte identical now, which was not true before that fix |
+| `MetadataExplorerLauncher.swift` | The `DocumentRedactionViewModel` extension that opens the window and supplies every outward action |
+
+`MetadataSettingField`/`MetadataCleaningSettings.fieldRegistry` (71 entries:
+`pythonKey`, `codingKey`, `keyPath`, `group`, `label`, and the `anchorID` that is
+the accessibility identifier `MetadataGroupView` already assigns) is what
+connects an observation's `setting` to a row in the settings sheet.
+
+**Security invariants, all tested against the sources.** No `WKWebView` and no
+`WebKit` import; no HTML construction; no filesystem path composed outside
+`ReportPathContainment`; no `NSWorkspace.open` of anything in the report
+directory. Untrusted document metadata reaches the screen only as a Swift
+`String` in a `Text` (plan risk R10).
+
+## Deviations from the plan (S2)
+
+- **`ReportPathContainment.resolve` refuses an absolute path** rather than
+  appending it to the report root. `URL.appendingPathComponent` treats a leading
+  `/` as an ordinary component, so the pre-extraction code turned
+  `/etc/passwd` into `<report dir>/etc/passwd` -- contained, but not the file the
+  report named. `report_html.py` writes `data-file-path` from a relative
+  `safe_path`, so no real report reaches that branch.
+- **Snapshot semantics come from the action vocabulary, not the before/after
+  value pair.** `before` excludes `introduced` and `not_present`; `after`
+  excludes `removed` and `not_present`. An action is what states whether the
+  thing existed on each side; a null `before` can equally mean "absent" or
+  "not captured".
+- ~~**`reveal(part:)` scopes the Observations table** rather than selecting a
+  node in the Package tree, which lands in S4.~~ **Retired in S4:**
+  `reveal(part:)` selects the part in the Package tree and expands the folders
+  above it. The old behaviour survives as `revealObservations(forPart:)`, which
+  the tree's own context menu calls.
+- **The Overview shows `package.pre.total_bytes`, not a file size.** The
+  contract's `FileRef` deliberately carries only `file_name`/`sha256` (F1: the
+  inventory travels with the report and must not leak a local path), and carries
+  no size at all, so the only size the inventory measures is the package side's.
+- **`ExplorerActions.jumpToSetting` returns `Bool`.** Python's phases run ahead
+  of Swift's, so an inventory can name a setting this build has no mirror for
+  (`normalize_container`/`anonymize_revision_authors`, S6). The explorer reports
+  that instead of opening an unfocused sheet.
+- **The explorer's Share runs its own `NSAlert` disclosure** with `ReportViewer`'s
+  exact copy, rather than reusing that view's SwiftUI `.alert`: the two live in
+  different window hierarchies and only the text is worth sharing.
+- **`LifecycleUtils.openSettingsWindow` uses the AppKit selector.** SwiftUI's
+  `openSettings` environment action is only usable from inside a SwiftUI view,
+  and the explorer opens Settings from an `NSWindow` it hosts itself. Both the
+  Ventura and pre-Ventura selector spellings are tried.
+- **The committed Swift fixtures were regenerated.** They predated the P1 review
+  reshape and P2, so they carried `document.input` as a local path, the old
+  `confidence` vocabulary, no `timeline[].count` and no `integrity` section.
+  Regeneration commands are recorded in this document's Verification section.
+- **`fieldRegistry` has 71 entries against 72 `CodingKeys` cases.**
+  `cleanReviewComments` is a decode-only Swift legacy convenience flag with no
+  Python field and no sheet row; it is never encoded, which is what the coverage
+  test asserts.
+
+## S2 review closure (2026-09-19)
+
+Every finding from the S2 code review fixed, each with its own test:
+
+- **F1** the explorer's burn now erases `binary_exports`/`large_exports` paths too
+  (`ReportBurner.collectBinaryExportURLs`, moved from `ReportViewer`).
+- **F2** `ReportBurner.secureEraseFile`/`secureEraseDirectory` unlink a symlink
+  instead of following/descending into it; `ReportPathContainment.isContained`
+  resolves symlinks before comparing paths.
+- **F3** `severityRank` on both `InventoryObservation` and `InventoryResidual`
+  was negating an already-descending-severity order, sorting least-severe
+  first; both now pass `severity.order` through unchanged.
+- **F4** the four facet menus follow the current snapshot, not every
+  observation in the inventory; `reveal(observationID:)` is a no-op returning
+  `false` for an observation no snapshot can show.
+- **F5** the facets and the Observations table's sorted rows are memoized on
+  `MetadataExplorerViewModel`'s existing generation-keyed cache instead of
+  recomputing on every SwiftUI body evaluation.
+- **F6** the explorer window's dedupe/close key is a synthetic
+  `MetadataInventoryStore.RecordID.representedURL`, not the record's
+  (sometimes-`nil`-until-loaded) `jsonURL`.
+- **F7** the source-grep security-invariant tests now also scan the explorer's
+  entry points in `ContentView.swift`/`MarcutApp.swift` (via marker comments),
+  and assert the precise invariant: `NSWorkspace.shared.open` never appears,
+  `activateFileViewerSelecting` may.
+- **F8** (this document) `groups` is emptied to `{}`, not stripped; the
+  Verification section now carries the current `swift test` count.
+- **F9** a second "Jump to setting" while the metadata sheet is open now
+  re-focuses: `MetadataCleaningSheet` observes `initialFocusKey` with
+  `.onChange`, not only `.onAppear`.
+- **O1** `MetadataInventoryStore.generations` entries are pruned on
+  `evict`/`clearAll`, backed by a single monotonic counter so pruning cannot
+  reintroduce the N2 race it looks similar to.
+- **O2** `PythonKitBridge`'s two `extraEnv` literals build their inventory-v2
+  keys from `ProcessRunner.inventoryV2EnvironmentKeys` instead of duplicating
+  the strings.
+- **O4** the `clearAll` race test asserts the specific `StoreError.unknownRecord`
+  case instead of catching any error.
+
+## Swift explorer (S3)
+
+Six placeholder sections became real views. Every derivation is a pure type
+under `MetadataExplorer/Analysis/`, memoized on the view model's existing
+generation key; the views place marks and nothing else.
+
+| File | Owns |
+|---|---|
+| `Analysis/IdentityLinker.swift` | The bipartite graph: identity -> observation -> part joins (through the contract's `identity_refs`, the only authoritative join), per-kind grouping, and the one Swift-side inference -- a `username` identity and an `email` identity whose local parts match |
+| `Analysis/TimelineAnalyzer.swift` | Point building (severity from the most severe observation in `timeline_refs`, `count` for the ×N label), the unplaceable-timestamp list, the six anomaly rules, the 1980-01-01 normalization sentinel, the padded x domain and the five-year scroll threshold, and the merge with Python `forensic_findings` by `code` |
+| `Sections/IdentitiesSectionView.swift` + `Components/BipartiteLinkView.swift` | Two columns joined by Canvas-drawn cubic Beziers whose endpoints come from `Anchor<CGRect>` preferences; hover/selection lights both sides; a `Table` underneath carries Copy/Reveal and is the accessibility path (the diagram is `accessibilityHidden`) |
+| `Sections/TimelineSectionView.swift` | `PointMark` per event (symbol by kind, color by severity), `RuleMark`s for created/modified, `RectangleMark` bands with annotations for interval anomalies, a `chartOverlay` + `onContinuousHover` popover, the anomaly list and the "Could not place on axis" table |
+| `Sections/LocationsSectionView.swift` | Distinct hosts/usernames summary plus the sortable table (value, kind, derived username/host, source count, Copy, Reveal) |
+| `Sections/SoftwareSectionView.swift` | Producer facts grid, evidence, `zip_producer`, XML declarations, and `mc_ignorable` per part in a disclosure |
+| `Sections/CorrelationSectionView.swift` | The identifier table, with the deferred cross-document comparison stated in the header |
+| `Sections/ContentLeakageSectionView.swift` | The leak table with an `scanned_by_redaction == false` warning icon, and an inspector whose excerpt is plain `Text` and nothing else |
+
+## Deviations from the plan (S3)
+
+- **EXIF capture events are recognized by `source`, not by kind.** The frozen
+  contract's `TimelineKind` has no `capture` member, and P3 (the media probes
+  that will emit these) has not shipped, so `TimelineAnalyzer.isImageCapture`
+  matches a source containing `exif`/`datetimeoriginal`. One predicate, so the
+  rule and its test cannot disagree; a contract addition later replaces its
+  body, not its callers.
+- **The anomaly merge finds nothing to merge today.** The plan says to merge
+  Python `forensic_findings` by `code`, and the merge is implemented and tested
+  that way. But `pipeline._perform_forensic_analysis` writes findings with
+  `severity`/`title`/`detail`/`evidence` and **no `code`**, onto the report root
+  (`report["forensic_findings"] = {count, findings}`), while
+  `docx_pkg/inventory.py` currently passes `forensic_findings=[]` into the
+  inventory. So `inventory.forensic_findings` is empty in real output and every
+  timeline anomaly a user sees today is a Swift rule. Python giving those
+  findings stable codes and routing them into the inventory would make the merge
+  live with no Swift change.
+- **The timeline analyzer is not filtered by the search box.** Its rules compare
+  events against each other (created vs modified, a revision against the
+  document's lifetime), so running them over a search subset would invent
+  anomalies that do not exist. The section filters its *visible* points instead
+  (`filteredTimelinePoints`), and the anomaly list always reflects the whole
+  timeline.
+- **Search reaches the insight sections; the observation facets do not.**
+  Severity/Category/Action/Part are properties of an observation, and an
+  identity is not an observation -- a severity facet silently emptying the
+  Identities list would be a bug. Identities and locations match on value and
+  kind, the timeline on kind and actor.
+- **The Software section's sidebar count is a fact count, not a list length.**
+  The fingerprint is one object; S2 badged it with `evidence.count`, which is a
+  count of provenance strings rather than of anything the section shows.
+  `MetadataExplorerViewModel.softwareFactCount` counts the determined scalars
+  plus the `zip_producer` keys plus the two per-part dictionaries.
+- **`reveal(identityID:)` reveals the identity, not a filtered observation
+  list.** There is no identity facet on the Observations table, so the table's
+  Reveal action selects that identity's observations and lands there, while the
+  Overview/identity reveal lands on the Identities section with the identity
+  selected.
+- **Content Leakage ships empty.** Nothing in the current engine populates
+  `content_leakage` (P7 does), so the section renders an empty state that states
+  what will be checked rather than reading as "this document is clean".
+
+## Swift explorer (S4)
+
+The Package section, the part inspector, and the two scrubbed-output actions.
+
+| File | Owns |
+|---|---|
+| `Analysis/PackageTreeBuilder.swift` | The pure reducer: flat contract part names -> tree (splitting on `/`, and on `!` for a nested package's own parts), the `diff` join, the per-part severity join, and the Before/After visibility rule |
+| `Sections/PackageSectionView.swift` | The `List` + `OutlineGroup` tree: icon by `PartKind`, size, diff badge, severity dot, strike-through and dimming for a removed part in After, and the "Scrubbed Output" toolbar menu |
+| `Components/PartPreviewView.swift` | The trailing inspector: the part's facts and ZIP entry table, plus the preview -- text excerpt with "Load full text", raster image with its ImageIO properties, or a hex summary. `PartPreviewDecider` is the pure decision and `RasterPreviewFormat` the allow-list |
+
+Snapshot semantics, the reason the builder takes one: **Before** is the package
+Marcut read, so a part the scrub removed is present and ordinary and a part it
+added does not exist yet; **After** is the package Marcut wrote plus the removed
+parts, which the view dims and strikes through rather than the builder dropping.
+"The scrub deleted this whole part" is a finding.
+
+The preview rule, which is the security-relevant one: **the format is decided by
+the bytes**. Only PNG/JPEG/GIF/TIFF/BMP verified by magic bytes reach `NSImage`,
+capped at 25 MB; the part name, the content type and the contract's declared
+`media_format` are all chosen by whoever wrote the document and none of them is
+trusted. SVG is shown as text and EMF/WMF as a hex summary: both are instruction
+streams the document controls.
+
+## Deviations from the plan (S4)
+
+- **"Open scrubbed output" reveals in Finder; it never opens.** The plan lists
+  Reveal as the fallback. It is the only path: the explorer's own security
+  invariant forbids `NSWorkspace.shared.open`, and handing a document that came
+  out of an untrusted file to whatever application claims its type is exactly
+  what that invariant exists to prevent. The menu item is labelled "Reveal
+  Scrubbed Output in Finder" so it does not promise what it will not do.
+- **The nested-package subtree is built from the `!` naming alone.**
+  `docx_pkg/inventory.py` writes every part at `nested_depth=0` and lists nested
+  packages only by name (`PackageSide.nested_packages`), so no real inventory
+  carries a part inside a nested package today. The builder reads `nested_depth`
+  from the part when it is there and derives the subtree from the contract's
+  `outer!inner/path` spelling, which is what P3/P4 will populate; the tests
+  cover it with contract JSON.
+- **`export_path` is never populated by the current engine.** The contract
+  declares it and the inspector implements the whole path -- containment
+  resolution, the 2 MB text cap, the 25 MB image cap, Reveal in Finder -- but
+  `inventory.py` sets it on no part, so today the text preview shows the
+  inventory's `text_excerpt` (which the engine does write, gated on
+  `MARCUT_ENABLE_DEEP_EXPLORER`) and the image/hex previews have no bytes to
+  read. The inspector says so in place rather than showing an empty box.
+- **The Package tree does not follow the search box.** A container listing with
+  its middle nodes filtered out is not a container listing; searching belongs to
+  the Observations table, which the tree's context menu reaches.
+- **There is no record picker yet.** The explorer window is opened for one
+  record kind, and `MetadataInventoryStore.Kind.title` ("Inspection", "Scrub",
+  "Verification") is shown as the window's navigation subtitle. A picker that
+  switches kinds inside one window is a later phase; the launcher already
+  prefers `postScrubInspect` over `scrub` over `inspect`.
+- **`generateMetadataReport(forFileAt:item:kind:runner:)` is a second method,
+  not a parameterization of the existing one.** The existing inspect path owns
+  the item's `metadataReportOutputURL`/`metadataReportHTMLOutputURL` and its
+  error presentation, and its exact bridge-call sequence is pinned by the
+  characterization goldens. A verification pass must leave both alone: what it
+  produces is a store record and nothing else.
+
+## S3 review closure (2026-09-19)
+
+Every finding from the S3 code review fixed, each with its own test:
+
+- **F1** the Before/After snapshot picker was observation-only: Identities,
+  Locations and Content Leakage kept showing an entry that only ever existed
+  through a `removed` (or not-yet-`introduced`) observation even after
+  switching to After -- a removed author still showed linked to `core.xml`.
+  `IdentityLinker.build` and `InventoryFilter.locations`/`contentLeaks` now
+  take the current snapshot: an identity or location backed only by an
+  out-of-snapshot observation, or a content leak whose own `action` says the
+  same, is dropped in the snapshot that does not contain it (join through
+  `identity_refs`/`location_refs`; a content leak carries its own `action`
+  directly). `TimelineAnalyzer.build` keeps running every anomaly rule over
+  the whole timeline regardless of snapshot -- filtering the rules' input
+  would invent or hide anomalies that do not exist -- but now marks an
+  anomaly whose every cited event is backed solely by out-of-snapshot
+  observations (`Anomaly.isOutOfSnapshot`), surfaced as a small badge in
+  `TimelineSectionView`. Correlation IDs are left unfiltered: the frozen
+  contract has no `correlation_refs` join from an observation to a
+  correlation id, so there is no data path to scope them to a snapshot --
+  the same limitation the "deferred cross-document comparison" deviation
+  above already lives with.
+- **F2** `IdentityLinker.Graph.parts(forIdentity:)`/`identityIDs(forPart:)`
+  were an O(links) scan each, called once per link while
+  `IdentitiesSectionView` drew the bipartite diagram -- an O(links²) cost
+  paid on every hover. Both are now O(1) dictionary reads
+  (`partsByIdentity`/`identitiesByPart`) precomputed once in `build`.
+- **F3** `IdentitiesSectionView`/`LocationsSectionView`/
+  `CorrelationSectionView`/`ContentLeakageSectionView` each sorted their
+  table's rows inline in `body` on every SwiftUI render. All four now go
+  through a dedicated (derivedKey, sortOrder) memoized cache on
+  `MetadataExplorerViewModel` (`sortedIdentityNodes`/`sortedLocations`/
+  `sortedCorrelationIDs`/`sortedContentLeaks`), the same pattern
+  `sortedObservations`/`sortedResiduals` already use;
+  `filteredTimelinePoints`/`filteredUnplacedTimelineEvents` are computed once
+  per `recomputeIfNeeded()` cycle instead of re-filtering the whole timeline
+  by the search box on every access.
+- **F4** `pipeline._perform_forensic_analysis` writes no `code` today (see
+  the deviation above), and the merge's old id formula (`[code] +
+  eventIDs`, `eventIDs` always `[]` for a Python finding) collapsed every
+  codeless finding onto the literal `"FORENSIC_FINDING"` id, so only one
+  such finding ever rendered, with a blank title (the old title fallback was
+  `finding.code`, itself empty). `TimelineAnalyzer.Anomaly.id` is now a
+  stored field instead of computed from `code`/`eventIDs`: the real code
+  when present, else the finding's position plus a hash of its detail text.
+  A blank title falls back to the finding's own detail text before the code
+  label.
+- **F5** `IdentityLinker.Node.isUnlinked` read `parts.isEmpty`, but `parts`
+  drops observations the contract left partless, so an identity linked only
+  through a partless observation badged "no observation" in the diagram
+  while a real link (through the `""` source group) was drawn for it. It now
+  reads `observationIDs.isEmpty`.
+- **F6** `MetadataExplorerViewModel.softwareFactCount` omitted `confidence`
+  and `evidence`, both of which `SoftwareSectionView` renders (`confidence`
+  as a `softwareFacts` row, `evidence` as its own block when non-empty, like
+  `mcIgnorable`/`xmlDeclarations`). A fingerprint whose only fact was one of
+  those two counted 0, so the sidebar badge and the "No software
+  fingerprint" empty state (gated on `count > 0`) disagreed with the section
+  actually rendering content.
+- **F7** `makeSectionCounts` used unfiltered inventory totals for
+  identities/timeline/locations/correlation/leaks while the section bodies
+  render the filtered lists. It now takes the already snapshot- and
+  search-filtered counts, computed after those caches exist in
+  `recomputeIfNeeded()`.
+- **F8** `hoveredPointID` was `@State` on the whole `TimelineSectionView`, so
+  `onContinuousHover` firing on every mouse move over the plot re-evaluated
+  the section's entire `body` -- recomputing the anomaly list and the
+  "Could not place on axis" table on every pixel of movement, though neither
+  reads it. The chart, its hover handling and its popover are split into a
+  private `TimelineChartView` child that owns the hover state alone.
+- **F9** `IdentityLinker.heuristicLinks` was O(usernames x emails) with a
+  per-pair local-part derivation and lowercase; it now builds one
+  local-part-to-emails dictionary once.
+- **F10** the user guide said timeline points are "sized by" how many
+  identical events were folded together; they are annotated with an ×N
+  label above the mark, not sized.
+- **N4 residual** the entry-point marker-region invariant's host-file list
+  (`explorerEntryPointHostFiles` in `MarcutAppTests.swift`) is itself a
+  hand-maintained list of the files outside `MetadataExplorer/` that may
+  host an entry point, with nothing checking that the list is exhaustive. A
+  new test (`testExplorerEntryPointHostFileListIsExhaustive`) greps every
+  other Swift source under `Sources/MarcutApp` for the same two entry-point
+  tokens (`openMetadataExplorer`/`MetadataExplorerLauncher`) and fails if a
+  hit lands in a file not already on the list, rather than deriving the list
+  itself (which would require the test and the production list to share one
+  source of truth) -- an unlisted host is now a loud test failure instead of
+  a silent gap.
+
+## S2 re-review closure (2026-09-19)
+
+Six leftovers from the second S2 review, each with its own test:
+
+- **N1** `SettingsView.consumePendingMetadataFocus()` reloaded
+  `MetadataCleaningSettings.load()` unconditionally, so a second "Jump to
+  setting" while the sheet was open replaced the binding it was editing and
+  discarded unsaved toggles. The decision moved into the pure
+  `MetadataFocusPresenter`, which reloads only when the sheet is closed.
+- **N2** a repeat jump to the *same* setting never re-focused, because
+  `.onChange(of: initialFocusKey)` does not fire on an unchanged value. The key
+  travels in a `MetadataFocusRequest` with a monotonically bumped `sequence`.
+- **N3** `ReportBurner.secureEraseFile` now `fstat`s the opened descriptor and,
+  when the link count is above one, unlinks without overwriting -- the shared
+  inode is reachable under a name this burn does not own. The doc comment states
+  both that hard-link residual and the check-then-open TOCTOU window.
+- **N4** the F7 marker regions were evadable: a new test asserts every
+  `openMetadataExplorer`/`MetadataExplorerLauncher` occurrence in
+  `ContentView.swift`, `MarcutApp.swift` and `DocumentRedactionViewModel.swift`
+  lies inside a marked region.
+- **N5** `load(from:)` entered `.loading` without bumping the generation, so a
+  reload kept serving the previous inventory's derived values; it now goes
+  through `beginLoading()`.
+- **N6** the residuals table sorted inline in its `body`; it now uses
+  `sortedResiduals(order:)`, the same memoized cache the observations table uses.
 
 ## Verification
 
 ```bash
 PYTHONPATH=src/python python3 -m pytest -q
+```
+
+Regenerating the two committed Swift fixtures (from the repo root, with the
+project venv; the synthetic kitchen sink only, never `sample-files/`, and with
+`MARCUT_ENABLE_DEEP_EXPLORER` unset, so `deep_explorer` is stripped and the
+legacy `groups` table is emptied to `{}` rather than stripped -- `pipeline.py`
+always writes the key, just with no entries when the explorer that populates
+it did not run):
+
+```
+tests.docx_io_golden.fixtures.build_kitchen_sink_docx -> ks.docx
+marcut inspect --in ks.docx --report inspect.json --no-html
+MARCUT_INVENTORY_V2=1 MARCUT_METADATA_PRESET=maximum \
+  pipeline.scrub_metadata_only(ks.docx, ks-scrubbed.docx) -> scrub.json
 ```
 
 Suites added in P2: `tests/test_container_normalization.py`,
@@ -684,6 +1059,9 @@ S1:
 swift test --package-path src/swift/MarcutApp
 ```
 
+309 tests, 4 skipped, 0 failures as of the S3 review closure (2026-09-19),
+up from 296 at S3 landing.
+
 The `Metadata inventory v2` section of `MarcutAppTests.swift` decodes both
 committed fixtures whole (`Tests/MarcutAppTests/Fixtures/`, generated by
 `marcut inspect` and `scrub_metadata_only` over the synthetic kitchen-sink
@@ -692,3 +1070,23 @@ empty-section and unparseable-timestamp paths, the v1-report `nil` result,
 header severity counts, store registration/lazy load/eviction,
 `LegacySummary`, both shapes of the four reshaping fields, and a decode-time
 bound on a budget-sized (5000-observation) inventory.
+
+S2 adds, in the same file: the `InventoryFilter` reducer (facet intersection,
+every searchable field, snapshot semantics), section counts following the
+filter, view-model transitions and reveals, the Overview derivation, the
+`fieldRegistry` coverage/keyPath-distinctness/anchor-id tests, jump-to-setting
+for a known and an unknown key, the auto-open default, the burn's eviction of
+the store record and the row's headers, and the four security invariants read
+off the explorer's own sources.
+
+The S3 review closure adds: snapshot scoping for identities/timeline/
+locations/content-leakage (a removed-only identity/location/leak present in
+Before and absent in After, an out-of-snapshot anomaly flag), O(1) identity
+graph lookups and heuristic-link matching at scale, memoized sorts for all
+four insight-section tables and the timeline's search-filtered points, a
+unique id/title per codeless forensic finding, `isUnlinked` reading
+`observationIDs`, `softwareFactCount` including `confidence`/`evidence`,
+section counts following the filter, the timeline hover state's isolation
+into `TimelineChartView` (asserted by reading the source, since this suite
+hosts no live SwiftUI hierarchy to hover over), and the entry-point
+host-file list's own exhaustiveness check.

@@ -37,6 +37,11 @@ final class BatchCoordinator {
     /// Writes the view model's `@Published var batchETA` -- reset to `nil` at the start of every
     /// `processAllDocuments` run, since estimates never persist across runs or app launches.
     private let setBatchETA: (TimeInterval?) -> Void
+    /// Called once `generateMetadataReportsInPlace` has finished, with the items it
+    /// actually ran. The view model decides what to do with that (S2: auto-open the
+    /// Metadata Explorer for a single-document run); this collaborator stays out of
+    /// window management.
+    private let didFinishMetadataReports: ([DocumentItem]) -> Void
 
     /// Every other member of this file reads the runner through here, mirroring
     /// `DocumentRedactionViewModel.pythonRunner`/`ProcessRunner.pythonRunner`.
@@ -70,7 +75,8 @@ final class BatchCoordinator {
         runnerProvider: @escaping () -> (any RedactionRunning)?,
         itemsProvider: @escaping () -> [DocumentItem],
         updateState: @escaping () -> Void,
-        setBatchETA: @escaping (TimeInterval?) -> Void
+        setBatchETA: @escaping (TimeInterval?) -> Void,
+        didFinishMetadataReports: @escaping ([DocumentItem]) -> Void = { _ in }
     ) {
         self.defaults = defaults
         self.pythonBridge = pythonBridge
@@ -81,6 +87,7 @@ final class BatchCoordinator {
         self.itemsProvider = itemsProvider
         self.updateState = updateState
         self.setBatchETA = setBatchETA
+        self.didFinishMetadataReports = didFinishMetadataReports
     }
 
     deinit {
@@ -251,10 +258,13 @@ final class BatchCoordinator {
                 continue
             }
 
-            await processRunner.processDocument(item, destination: resolvedDestination)
-            if let task = processingTasks[item.id] {
-                await task.value
-            }
+            // Await the handle `processDocument` returned, never a fresh lookup in
+            // `processingTasks`: `stopProcessing()` clears that dictionary, so a
+            // re-read can miss a completion task that is still resolving and let this
+            // loop advance into the next document mid-cancellation.
+            let completionTask = await processRunner.processDocument(item, destination: resolvedDestination)
+            await completionTask?.value
+
 
             // Clear cancellation again after document completion to ensure clean state
             pythonRunner?.clearCancellationRequest()
@@ -427,6 +437,7 @@ final class BatchCoordinator {
         }
 
         updateState()
+        didFinishMetadataReports(validItems)
     }
 
     func stopProcessing() {
@@ -509,10 +520,11 @@ final class BatchCoordinator {
                     }
                 }
             case .redaction:
-                await self.processRunner.processDocument(item, destination: resolvedDestination)
-                if let completionTask = self.processingTasks[item.id] {
-                    await completionTask.value
-                }
+                let completionTask = await self.processRunner.processDocument(
+                    item, destination: resolvedDestination
+                )
+                await completionTask?.value
+
                 if item.status == .completed {
                     if self.outputArtifactManager.outputSaveLocationPreference == .sameAsOriginal {
                         await self.processAllDocuments(to: nil, includeRetryItems: false)

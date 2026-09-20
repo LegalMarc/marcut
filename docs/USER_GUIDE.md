@@ -147,6 +147,109 @@ field:
 - JSON report with spans, labels, entity IDs (for NAME/ORG/BRAND), confidence, and sources
 - Optional metadata scrub report (`*_scrub_report.json`) with before/after values
 
+### Metadata Explorer (preview)
+
+Extract Metadata and Scrub Metadata now also produce a typed *inventory* inside
+the report JSON, and the app can read it natively. Click **Explore** (beside
+Extract/Scrub), the **Explore Metadata** button on a document row, or press
+**⌘⇧E**, and a Metadata Explorer window opens on that document: an Overview with
+the worst severity found, the package-integrity result, a breakdown by category
+and a list of what is still in the document, plus a searchable, filterable table
+of every individual observation with its exact location, its before/after values
+and the setting that governs it. "Jump to setting" opens Settings with that
+metadata option highlighted. From a scrub run, a Before/After switch shows what
+the scrub removed versus what survived it.
+
+The window's Actions menu can open, save or share the HTML report (unchanged --
+the HTML report is still the shareable artifact), export the raw inventory JSON,
+and burn the report. Burning permanently erases the report files and removes the
+document's entry from the explorer.
+
+#### Insight views
+
+Six sections read the same inventory from a particular angle, and an Overview
+category card jumps straight to the one that owns it.
+
+- **Identities** -- everyone the document names (people, email addresses,
+  usernames, organizations, tenants, devices), grouped by kind on the left, with
+  the package parts each was found in on the right and curves between them.
+  Hovering or selecting either side lights the other. The table underneath is
+  the same data with Copy and Reveal, and is what VoiceOver reads. *Caveat:* a
+  dotted purple link is Marcut's own guess, not something the document says --
+  it is drawn when a username equals the local part of an email address
+  (`mjones` and `mjones@example.com`). Two people at different organizations can
+  share a username, so treat it as a lead, not an identification.
+- **Timeline** -- every timestamp plotted by kind, annotated with ×N above the
+  point when identical events were folded together, colored by the severity of
+  the observation it came from, with the created and modified dates drawn as
+  reference lines.
+  Hovering a point shows its raw value, its source part, the actor and a link to
+  the underlying observation. Timestamps that do not parse are listed under
+  "Could not place on axis" exactly as written. *Caveat:* the anomalies (created
+  after modified, printed after modified, an embedded photo captured after the
+  document was created, a revision or comment dated outside the document's
+  lifetime, a future date, a date before 1995) are **indicators, not proof**. A
+  machine with a wrong clock, a file restored from backup or text pasted from
+  another document each produce them innocently. A 1980-01-01 date is labelled
+  "normalized by Marcut" rather than flagged: that is our own container
+  normalization, not the document's claim.
+- **Locations & Paths** -- filesystem paths, UNC shares, template paths and
+  URLs, with the usernames and hostnames derived from them summarized above the
+  table. A path like `C:\Users\jsmith\...` identifies a person and a machine
+  even when every author field is blank.
+- **Software & Device** -- the producing application and version, compatibility
+  mode, OS and producer guesses, theme family, style and font-table sizes, the
+  ZIP writer's own habits, the XML declaration each part carries and (in a
+  disclosure) the markup-compatibility prefixes per part. None of it is personal
+  data on its own; together it narrows which machine wrote the file.
+- **Correlation IDs** -- document GUIDs, revision-save ids and similar
+  identifiers that would tie this document to another one. *Caveat:* Marcut
+  lists them; comparing them across documents is a later release.
+- **Content Leakage** -- document text that lives where the redaction pass does
+  not reach (SmartArt and diagram text, chart caches, embedded `altChunk`
+  documents, nested packages), with a warning icon on every entry that was not
+  scanned for PII. *Caveat:* the engine phase that fills this section has not
+  shipped yet, so an empty list here does not yet mean a document is clear of
+  it; the section says so on screen.
+
+#### Package
+
+The container itself: every entry in the DOCX's ZIP, as a folder tree. Each row
+shows the part's size, what the scrub did to it (**+ added**, **− removed**,
+**Δ ±N bytes** changed) and a coloured dot when an observation was found in it,
+so an embedded object, a thumbnail of the unredacted first page or a
+printer-settings blob nobody knew was there is visible even when nothing flagged
+it. A part that contains other parts -- an embedded document, an OLE container --
+expands into its own subtree. On a scrub run, **Before** is the package Marcut
+read and **After** the package it wrote, with the removed parts still listed,
+dimmed and struck through: a deleted part is itself a finding.
+
+Selecting a part opens its details -- content type, size before and after,
+SHA-256, nesting depth and the ZIP entry's own metadata -- and a preview.
+**What is previewed is decided by the part's actual bytes, never by its name or
+by what the document claims it is.** Text and XML parts show their text (with
+*Load full text* when the report exported the part). Still images -- PNG, JPEG,
+GIF, TIFF, BMP -- are shown with the properties ImageIO reads out of them.
+Everything else is shown as a short hex dump and **deliberately never rendered**:
+SVG, EMF and WMF are instruction formats that the document controls, and a
+forensic viewer must not execute what it is inspecting. A file named `.png` that
+is really an EMF is treated as an EMF; a file named `.bin` that is really a PNG
+is shown as a PNG. Marcut can reveal an exported part in Finder, but never opens
+one.
+
+Two actions sit in the section's toolbar when the document has a scrubbed output:
+**Reveal Scrubbed Output in Finder** (Marcut reveals it; it never launches a
+document in another application), and **Re-inspect Scrubbed Output**, which runs
+a fresh inspection over the file Marcut wrote and files the result as a separate
+**Verification** report. That is the honest way to check the scrub: read the
+output as if it were someone else's document.
+
+Editing Sessions (which rsid-tagged editing sessions the document went through)
+is listed in the sidebar with its real count, but its dedicated view arrives in a
+later release -- its data is already visible in the Observations table today.
+After a single-document Extract Metadata the explorer opens on its own; a batch
+never opens windows automatically.
+
 ### Redaction coverage by document part
 
 The rules/LLM detection pipeline scans -- and, when a match is found, writes

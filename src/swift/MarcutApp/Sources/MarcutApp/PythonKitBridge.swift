@@ -2240,12 +2240,14 @@ public final class PythonKitRunner {
     ) async throws -> MetadataInventoryBridgeResult {
         let startTime = Date()
         logger("PK_METADATA_SCRUB_START: \(inputPath)")
+        // O2: the two inventory-v2 keys come from `ProcessRunner.inventoryV2EnvironmentKeys`
+        // (that array was previously kept only for tests/comments to enumerate, with no
+        // production reader) so this literal cannot drift from the one below in
+        // `inspectMetadataAsync` or from what the shared name list documents.
         let extraEnv: [String: String] = includeInventoryV2Flags
-            ? [
-                "MARCUT_INVENTORY_V2": "1",
-                "MARCUT_ENABLE_DEEP_EXPLORER": "1",
-                "MARCUT_METADATA_ONLY": "1",
-            ]
+            ? Dictionary(
+                uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+            ).merging(["MARCUT_METADATA_ONLY": "1"]) { _, new in new }
             : [:]
 
         // Perform Python call on worker thread, bounded by the bridge-level watchdog (see
@@ -2360,10 +2362,12 @@ public final class PythonKitRunner {
         reportPath: String
     ) async throws -> MetadataInventoryBridgeResult {
         logger("PK_METADATA_REPORT_START: \(inputPath)")
-        let extraEnv: [String: String] = [
-            "MARCUT_INVENTORY_V2": "1",
-            "MARCUT_ENABLE_DEEP_EXPLORER": "1",
-        ]
+        // O2: see the matching comment in `scrubMetadataOnlyAsync` -- both literals build
+        // from `ProcessRunner.inventoryV2EnvironmentKeys` rather than repeating the two key
+        // strings a second time.
+        let extraEnv: [String: String] = Dictionary(
+            uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+        )
 
         // Same bridge-level watchdog rationale as `scrubMetadataOnlyAsync` above, and the
         // same string-out/decode-after split.

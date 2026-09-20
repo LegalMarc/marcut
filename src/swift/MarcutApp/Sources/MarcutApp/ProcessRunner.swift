@@ -255,7 +255,90 @@ final class ProcessRunner {
         item.releaseSecurityScope()
     }
 
+    /// Runs the inspect path over an arbitrary file and records the result under
+    /// `kind` for `item` -- the S4 "Re-inspect scrubbed output" action, whose whole
+    /// point is to inspect a file that is *not* `item.path`.
+    ///
+    /// Deliberately separate from `generateMetadataReport(for:runner:destination:)`
+    /// rather than a parameterization of it: that method owns the item's own
+    /// `metadataReportOutputURL`/`metadataReportHTMLOutputURL` and its error
+    /// presentation, and a verification pass must not overwrite either -- the row
+    /// still points at the inspection the user asked for. What the verification
+    /// produces is a store record, nothing else.
+    @discardableResult
+    func generateMetadataReport(
+        forFileAt fileURL: URL,
+        item: DocumentItem,
+        kind: MetadataInventoryStore.Kind,
+        runner: any RedactionRunning
+    ) async -> Bool {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            DebugLogger.shared.log(
+                "❌ Re-inspect target is missing: \(fileURL.path)",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+        guard let reportDirectory = outputArtifactManager.resolveTemporaryReportDirectory() else {
+            DebugLogger.shared.log(
+                "❌ Could not prepare temporary storage for the verification report",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "M-d-yy hmma"
+        let label = "(verification \(formatter.string(from: Date())))"
+        let reportFileName = fileURL.deletingPathExtension().lastPathComponent
+            + " " + label + "_metadata_report.json"
+        let reportURL = reportDirectory.appendingPathComponent(reportFileName)
+
+        do {
+            let result = try await runner.inspectMetadataAsync(
+                inputPath: fileURL.path,
+                reportPath: reportURL.path
+            )
+            guard result.success else {
+                DebugLogger.shared.log(
+                    "❌ Verification inspect failed: \(result.error ?? "unknown")",
+                    component: "ProcessRunner"
+                )
+                return false
+            }
+
+            var htmlURL: URL? = nil
+            if let htmlPath = result.htmlPath, !htmlPath.isEmpty {
+                htmlURL = URL(fileURLWithPath: htmlPath)
+            } else {
+                htmlURL = await outputArtifactManager.generateScrubHTMLIfMissing(at: reportURL)
+            }
+
+            recordInventory(
+                result,
+                for: item,
+                kind: kind,
+                jsonURL: reportURL,
+                htmlURL: htmlURL,
+                scrubbedOutputURL: fileURL
+            )
+            updateState()
+            DebugLogger.shared.log(
+                "✅ Verification inventory recorded for \(fileURL.lastPathComponent)",
+                component: "ProcessRunner"
+            )
+            return true
+        } catch {
+            DebugLogger.shared.log(
+                "❌ Verification inspect exception: \(error.localizedDescription)",
+                component: "ProcessRunner"
+            )
+            return false
+        }
+    }
+
     // MARK: - Metadata scrub
+
 
     /// Process a single document for metadata-only scrubbing
     func scrubDocumentMetadataOnly(_ item: DocumentItem, destination: URL) async {
@@ -476,7 +559,18 @@ final class ProcessRunner {
 
     // MARK: - Redaction
 
-    func processDocument(_ item: DocumentItem, destination: URL) async {
+    /// Runs one document and returns the completion `Task` it registered, or `nil`
+    /// when the run bailed before one existed (no runtime, bad backend, pre-flight
+    /// failure).
+    ///
+    /// Callers that need to wait for the document to finish must await *this*
+    /// handle. Re-reading `processingTasks[item.id]` instead is a race: a concurrent
+    /// `stopProcessing()` empties that dictionary, so the lookup returns `nil` and
+    /// the batch loop advances to the next document while the completion task is
+    /// still resolving.
+    @discardableResult
+    func processDocument(_ item: DocumentItem, destination: URL) async -> Task<Void, Never>? {
+
         // Show immediate progress indication on main thread
         await MainActor.run {
             item.status = .processing
@@ -536,8 +630,9 @@ final class ProcessRunner {
                 title: "Processing Failed",
                 body: "Fatal Error: Embedded AI runtime could not be initialized."
             )
-            return
+            return nil
         }
+
 
         if settings.mode.usesLLM {
             guard backend == "ollama" else {
@@ -550,7 +645,8 @@ final class ProcessRunner {
                     item.errorMessage = "Unsupported backend. Use Ollama in Settings and restart."
                     updateState()
                 }
-                return
+                return nil
+
             }
         }
 
@@ -567,7 +663,8 @@ final class ProcessRunner {
                     item.errorMessage = "AI service is not ready (missing model or offline). Please restart the app or redownload the model. Check App Log in Settings."
                     updateState()
                 }
-                return
+                return nil
+
             }
         }
 
@@ -575,8 +672,9 @@ final class ProcessRunner {
             "🚀 Using in-process PythonKit pipeline (\(useEnhanced ? "LLM" : "Rules") mode) -> output=\(outputPath), report=\(reportPath)",
             component: "DocumentRedactionViewModel"
         )
-        await processDocumentWithPythonKit(
+        return await processDocumentWithPythonKit(
             item,
+
             outputPath: outputPath,
             reportPath: reportPath,
             scrubReportPath: scrubReportPath,
@@ -677,9 +775,15 @@ final class ProcessRunner {
     /// (metadata-scrub-only) are the only two entry points that want the explorer data; each
     /// now asks for it directly on its own bridge call (`PythonKitRunner.inspectMetadataAsync`
     /// always includes it, `scrubMetadataOnlyAsync(includeInventoryV2Flags:)` includes it only
-    /// when `true`), scoped under the GIL to that one worker-thread task. Kept here purely as a
-    /// shared name list for tests/comments that enumerate the two keys.
-    static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+    /// when `true`), scoped under the GIL to that one worker-thread task.
+    ///
+    /// O2: both of those `extraEnv` literals build their two keys from this array rather than
+    /// repeating the strings -- previously this had no production reader at all and existed
+    /// only for tests/comments to enumerate the two keys, which meant nothing enforced that the
+    /// bridge's literals stayed in sync with it. `nonisolated` (rather than inheriting
+    /// `ProcessRunner`'s `@MainActor`): it is an immutable constant with no actor state behind
+    /// it, and both `PythonKitBridge` call sites run off the main actor on the worker thread.
+    nonisolated static let inventoryV2EnvironmentKeys = ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
 
     func applyMetadataSettingsEnvironment(_ metadataSettings: MetadataCleaningSettings, context: String) {
         let metadataArgs = metadataSettings.toCLIArguments().joined(separator: " ")
@@ -704,8 +808,9 @@ final class ProcessRunner {
         useEnhanced: Bool,
         modelName: String,
         runner: any RedactionRunning
-    ) async {
+    ) async -> Task<Void, Never>? {
         runner.clearCancellationRequest()
+
         // Mint a fresh attempt token for this run (see `activeAttemptTokens`) so a stale
         // completion from an earlier, abandoned attempt on this same item can't clobber it.
         let attemptToken = mintAttemptToken(item.id)
@@ -755,11 +860,12 @@ final class ProcessRunner {
                     component: "DocumentRedactionViewModel"
                 )
                 finalizeProcessing(item)
-                return
+                return nil
             }
         }
 
         setenv("MARCUT_SCRUB_REPORT_PATH", scrubReportPath, 1)
+
         DebugLogger.shared.log("📄 Scrub report path: \(scrubReportPath)", component: "DocumentRedactionViewModel")
 
         let streamAndResult: (AsyncStream<PythonRunnerProgressUpdate>, Task<PythonRunOutcome, Never>) = runner
@@ -946,7 +1052,9 @@ final class ProcessRunner {
         }
 
         registerProcessingTask(item.id, completionTask)
+        return completionTask
     }
+
 
     private func awaitPythonOutcome(
         _ resultTask: Task<PythonRunOutcome, Never>,

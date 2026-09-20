@@ -32,6 +32,9 @@ enum DefaultsKey: String {
     case userEnabledNotifications = "MarcutApp_UserEnabledNotifications"
     /// Encoded `MetadataCleaningSettings` payload.
     case metadataCleaningSettings = "MetadataCleaningSettings"
+    /// Whether a single-document Extract Metadata run opens the Metadata Explorer
+    /// when it finishes. Defaults to true; never applies to a batch.
+    case autoOpenMetadataExplorer = "MarcutApp.AutoOpenMetadataExplorer"
 
     /// Convenience for call sites that need the raw string (e.g. `@AppStorage`, `defaults.object(forKey:)`).
     var key: String {

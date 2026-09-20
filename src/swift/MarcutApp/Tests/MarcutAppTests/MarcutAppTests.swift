@@ -1234,6 +1234,37 @@ final class MarcutAppTests: XCTestCase {
         }
     }
 
+    /// O2 (review): `ProcessRunner.inventoryV2EnvironmentKeys` previously had no production
+    /// reader -- `PythonKitBridge`'s two `extraEnv` literals (`inspectMetadataAsync`,
+    /// `scrubMetadataOnlyAsync`) duplicated its two strings by hand instead of building from
+    /// it, so nothing would catch the two drifting apart. Both now build their two inventory-v2
+    /// keys as `Dictionary(uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map {
+    /// ($0, "1") })`; this pins the constant's exact value (the thing an accidental edit could
+    /// silently change) and that assembling `extraEnv` the same way both call sites do produces
+    /// exactly those keys, plus `MARCUT_METADATA_ONLY` for the scrub-only call.
+    func testInventoryV2EnvironmentKeysMatchInspectAndScrubExtraEnv() {
+        XCTAssertEqual(
+            Set(ProcessRunner.inventoryV2EnvironmentKeys),
+            ["MARCUT_INVENTORY_V2", "MARCUT_ENABLE_DEEP_EXPLORER"]
+        )
+
+        let inspectExtraEnv = Dictionary(
+            uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+        )
+        XCTAssertEqual(Set(inspectExtraEnv.keys), Set(ProcessRunner.inventoryV2EnvironmentKeys))
+        for key in ProcessRunner.inventoryV2EnvironmentKeys {
+            XCTAssertEqual(inspectExtraEnv[key], "1")
+        }
+
+        let scrubExtraEnv = Dictionary(
+            uniqueKeysWithValues: ProcessRunner.inventoryV2EnvironmentKeys.map { ($0, "1") }
+        ).merging(["MARCUT_METADATA_ONLY": "1"]) { _, new in new }
+        XCTAssertEqual(
+            Set(scrubExtraEnv.keys),
+            Set(ProcessRunner.inventoryV2EnvironmentKeys).union(["MARCUT_METADATA_ONLY"])
+        )
+    }
+
     /// Test 3 of N1's three, and the closest a `swift test` run can get to reproducing the
     /// actual race without a live embedded interpreter (`PythonKitRunner` cannot be constructed
     /// under test -- see `RedactionRunning.swift`'s doc comment): `PythonWorkerThread` itself is
@@ -2942,7 +2973,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(header.topSeverity, .critical)
         XCTAssertEqual(header.inventoryVersion, 2)
         XCTAssertEqual(header.reportType, "metadata_only")
-        XCTAssertNil(header.integrityOK, "P1 emits no integrity section yet")
+        XCTAssertEqual(header.integrityOK, true, "P2 fills integrity; the kitchen sink validates clean")
         XCTAssertGreaterThan(header.count(.critical), 0)
     }
 
@@ -3223,6 +3254,97 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(current.observations.count, freshInventory.observations.count)
     }
 
+    /// O1 (review): once a record's generation entry is pruned (on `evict`, since nothing
+    /// remains to compare against), a *later* re-registration of the SAME id must not be
+    /// mistaken for "nothing changed" by an in-flight load that captured the generation from
+    /// before the evict. Before O1, generations were never pruned at all (an unbounded growth
+    /// concern in a long batch session); this pins that pruning does not reintroduce the N2 bug
+    /// it looks similar to -- a per-id counter that restarted at the same starting value after
+    /// pruning could coincidentally match the captured generation and let the race through.
+    @MainActor
+    func testMetadataInventoryStoreDetectsChangeAcrossEvictAndReregisterRace() async throws {
+        actor LoadGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var started = false
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var released = false
+
+            func waitUntilStarted() async {
+                if started { return }
+                await withCheckedContinuation { startedContinuation = $0 }
+            }
+
+            func markStarted() {
+                started = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+            }
+
+            func waitForRelease() async {
+                if released { return }
+                await withCheckedContinuation { releaseContinuation = $0 }
+            }
+
+            func release() {
+                released = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let store = MetadataInventoryStore(observeCacheClearing: false)
+        let documentID = UUID()
+        let staleInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let freshInventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let staleJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-stale.json")
+        let freshJSONURL = URL(fileURLWithPath: "/tmp/does-not-need-to-exist-o1-fresh.json")
+
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .inspect, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: staleJSONURL
+        )
+
+        let gate = LoadGate()
+        store.loader = { url in
+            await gate.markStarted()
+            await gate.waitForRelease()
+            return url == freshJSONURL ? (freshInventory, 444) : (staleInventory, 111)
+        }
+
+        let loadTask = Task { try await store.inventory(for: documentID, kind: .inspect) }
+        await gate.waitUntilStarted()
+
+        // Evict (which prunes the generation entry, O1) and re-register the SAME id while the
+        // first load is still suspended.
+        store.evict(documentID: documentID)
+        store.register(
+            documentID: documentID, kind: .inspect, inventory: nil,
+            header: InventoryHeader(
+                mode: .scrub, reportType: nil, inventoryVersion: 2,
+                severityCounts: [:], integrityOK: nil, topSeverity: nil
+            ),
+            jsonURL: freshJSONURL
+        )
+        await gate.release()
+
+        do {
+            _ = try await loadTask.value
+            XCTFail("a load that lost the race to an evict-then-reregister must throw, not cache its stale result")
+        } catch let error as MetadataInventoryStore.StoreError {
+            guard case .recordChanged = error else {
+                XCTFail("expected StoreError.recordChanged, got \(error)")
+                return
+            }
+        }
+
+        let current = try await store.inventory(for: documentID, kind: .inspect)
+        XCTAssertEqual(current.observations.count, freshInventory.observations.count)
+    }
+
     /// N2: `clearAll()` must also invalidate every generation, so a load in flight when the
     /// cache is cleared (the same `marcutMetadataReportCacheCleared` path F4 already covers for
     /// a single eviction) does not populate the cache after the fact for a document the store no
@@ -3288,8 +3410,13 @@ final class MarcutAppTests: XCTestCase {
         do {
             _ = try await loadTask.value
             XCTFail("a load that lost the race to clearAll() must throw, not resurrect the record")
+        } catch let error as MetadataInventoryStore.StoreError {
+            guard case .unknownRecord = error else {
+                XCTFail("expected StoreError.unknownRecord (records is empty after clearAll), got \(error)")
+                return
+            }
         } catch {
-            // expected: StoreError.unknownRecord (records is empty after clearAll)
+            XCTFail("expected a StoreError, got \(error)")
         }
 
         XCTAssertTrue(store.records(for: documentID).isEmpty)
@@ -3584,6 +3711,2826 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(inventory.observations.count, 5000)
         XCTAssertEqual(inventory.severityCounts[.high], 5000)
         XCTAssertLessThan(elapsed, 5.0, "decoding a budget-sized inventory took \(elapsed)s")
+    }
+
+    // MARK: - Metadata Explorer: report path containment
+
+    /// Every disk path the explorer or either report viewer derives from report JSON
+    /// goes through this. Traversal and absolute paths must be refused; a nested
+    /// export path under the report directory must be accepted.
+    func testReportPathContainmentRejectsTraversalAndAbsolutePaths() {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "../secrets.json", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "binaries/../../escape.bin", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "/etc/passwd", within: root))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "", within: root))
+    }
+
+    func testReportPathContainmentAcceptsNestedForensicExplorerPath() throws {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        let nested = try XCTUnwrap(
+            ReportPathContainment.resolve(relativePath: "forensic_explorer/pre_scrub/word/document.xml", within: root)
+        )
+        XCTAssertEqual(nested.path, "/tmp/marcut-reports/run1/forensic_explorer/pre_scrub/word/document.xml")
+        XCTAssertTrue(ReportPathContainment.isContained(nested, within: root))
+    }
+
+    /// A sibling directory sharing the root's name as a string prefix is outside it.
+    func testReportPathContainmentIsNotAStringPrefixTest() {
+        let root = URL(fileURLWithPath: "/tmp/marcut-reports/run1", isDirectory: true)
+
+        XCTAssertFalse(
+            ReportPathContainment.isContained(URL(fileURLWithPath: "/tmp/marcut-reports/run10/x"), within: root)
+        )
+        XCTAssertTrue(ReportPathContainment.isContained(root, within: root))
+    }
+
+    // MARK: - Metadata Explorer: report burner
+
+    private func makeBurnableReportTree() throws -> (dir: URL, json: URL, html: URL, forensic: URL) {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let json = dir.appendingPathComponent("report.json")
+        let html = dir.appendingPathComponent("report.html")
+        try Data("{\"inventory_version\": 2}".utf8).write(to: json)
+        try Data("<html></html>".utf8).write(to: html)
+        let forensic = dir.appendingPathComponent("forensic_explorer/pre_scrub/word", isDirectory: true)
+        try fm.createDirectory(at: forensic, withIntermediateDirectories: true)
+        try Data("<w:document/>".utf8).write(to: forensic.appendingPathComponent("document.xml"))
+        return (dir, json, html, forensic)
+    }
+
+    func testReportBurnerErasesReportPairAndForensicExplorerTree() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+
+        let related = ReportBurner.reportRelatedFiles(for: tree.json)
+        XCTAssertEqual(Set(related.map(\.lastPathComponent)), ["report.json", "report.html"])
+        for url in related {
+            try ReportBurner.secureEraseFile(at: url)
+        }
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+
+        let fm = FileManager.default
+        XCTAssertFalse(fm.fileExists(atPath: tree.json.path))
+        XCTAssertFalse(fm.fileExists(atPath: tree.html.path))
+        XCTAssertFalse(fm.fileExists(atPath: tree.dir.appendingPathComponent("forensic_explorer").path))
+        XCTAssertTrue(fm.fileExists(atPath: tree.dir.path), "the report directory itself is not removed")
+    }
+
+    /// Burning is idempotent: the HTML/JSON pair is routinely half-present, and a
+    /// second burn of an already-burned report must not throw.
+    func testReportBurnerIsIdempotent() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+
+        try ReportBurner.secureEraseFile(at: tree.json)
+        XCTAssertNoThrow(try ReportBurner.secureEraseFile(at: tree.json))
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+        ReportBurner.secureEraseForensicExplorerDirectory(besideReportAt: tree.json)
+        XCTAssertEqual(ReportBurner.reportRelatedFiles(for: tree.json).map(\.lastPathComponent), ["report.html"])
+    }
+
+    /// `binaries/` is removed only when empty -- a leftover file there is one the
+    /// report's own manifest did not name, and burning must not delete it blind.
+    func testReportBurnerRemovesBinariesDirectoryOnlyWhenEmpty() throws {
+        let tree = try makeBurnableReportTree()
+        defer { try? FileManager.default.removeItem(at: tree.dir) }
+        let fm = FileManager.default
+        let binaries = tree.dir.appendingPathComponent("binaries", isDirectory: true)
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: true)
+        let stray = binaries.appendingPathComponent("unlisted.bin")
+        try Data([0x01, 0x02]).write(to: stray)
+
+        ReportBurner.cleanupBinaryExportsDirectory(for: tree.json)
+        XCTAssertTrue(fm.fileExists(atPath: binaries.path), "a non-empty binaries/ survives")
+
+        try fm.removeItem(at: stray)
+        ReportBurner.cleanupBinaryExportsDirectory(for: tree.json)
+        XCTAssertFalse(fm.fileExists(atPath: binaries.path))
+    }
+
+    /// F2 (review): `secureEraseFile` must not follow a symlink. Before the fix,
+    /// `FileHandle(forWritingTo:)` traversed a symlink placed inside the report
+    /// directory and overwrote whatever it pointed at outside that directory, while
+    /// leaving the (secret, unerased) symlink target's real bytes readable through
+    /// any other reference to it.
+    func testSecureEraseFileUnlinksSymlinkWithoutTouchingItsTarget() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-symlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let outsideFile = fm.temporaryDirectory.appendingPathComponent("outside-\(UUID().uuidString).bin")
+        let originalBytes = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        try originalBytes.write(to: outsideFile)
+        defer { try? fm.removeItem(at: outsideFile) }
+
+        let symlink = dir.appendingPathComponent("report.json")
+        try fm.createSymbolicLink(at: symlink, withDestinationURL: outsideFile)
+
+        try ReportBurner.secureEraseFile(at: symlink)
+
+        XCTAssertFalse(fm.fileExists(atPath: symlink.path), "the symlink itself is removed")
+        XCTAssertTrue(fm.fileExists(atPath: outsideFile.path), "the outside file is untouched, not erased")
+        XCTAssertEqual(try Data(contentsOf: outsideFile), originalBytes, "outside file bytes are byte-identical")
+    }
+
+    /// N3: a hard link is a second name for the same inode, so overwriting through
+    /// the report's name destroys the bytes under every other name too -- including
+    /// one outside the report tree. A file whose link count is above one is
+    /// therefore unlinked without being overwritten: the burn drops its own name,
+    /// and the other name keeps byte-identical data.
+    func testSecureEraseFileUnlinksHardLinkedFileWithoutOverwritingTheInode() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-hardlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let reportFile = dir.appendingPathComponent("report.json")
+        let originalBytes = Data("{\"inventory_version\": 2}".utf8)
+        try originalBytes.write(to: reportFile)
+
+        let outsideLink = fm.temporaryDirectory.appendingPathComponent("outside-link-\(UUID().uuidString).json")
+        try fm.linkItem(at: reportFile, to: outsideLink)
+        defer { try? fm.removeItem(at: outsideLink) }
+
+        try ReportBurner.secureEraseFile(at: reportFile)
+
+        XCTAssertFalse(fm.fileExists(atPath: reportFile.path), "the report's own name is gone")
+        XCTAssertTrue(fm.fileExists(atPath: outsideLink.path), "the other name for the inode survives")
+        XCTAssertEqual(
+            try Data(contentsOf: outsideLink), originalBytes,
+            "the shared inode must not be overwritten through the report's name"
+        )
+    }
+
+    /// The link-count guard must not change the ordinary case: a file with exactly
+    /// one name is still overwritten and removed.
+    func testSecureEraseFileStillOverwritesAnUnlinkedRegularFile() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-plain-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let reportFile = dir.appendingPathComponent("report.json")
+        try Data(repeating: 0xAB, count: 4096).write(to: reportFile)
+
+        try ReportBurner.secureEraseFile(at: reportFile)
+
+        XCTAssertFalse(fm.fileExists(atPath: reportFile.path))
+    }
+
+    /// F2 (review): `secureEraseDirectory`'s enumerator must not descend into a
+    /// symlinked subdirectory, which would walk and erase files outside the report
+    /// tree that the symlink happens to point at.
+    func testSecureEraseDirectorySkipsSymlinkedSubdirectory() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-symlink-dir-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent("outside-dir-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        let outsideFile = outsideDir.appendingPathComponent("secret.bin")
+        let originalBytes = Data([0x01, 0x02, 0x03])
+        try originalBytes.write(to: outsideFile)
+        defer { try? fm.removeItem(at: outsideDir) }
+
+        let symlinkedSubdir = dir.appendingPathComponent("forensic_explorer", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkedSubdir, withDestinationURL: outsideDir)
+
+        ReportBurner.secureEraseDirectory(at: dir)
+
+        XCTAssertFalse(fm.fileExists(atPath: dir.path), "the report directory is removed")
+        XCTAssertTrue(fm.fileExists(atPath: outsideFile.path), "the outside file survives untouched")
+        XCTAssertEqual(try Data(contentsOf: outsideFile), originalBytes)
+    }
+
+    /// F2 (review): `isContained` resolves symlinks before comparing paths, so a
+    /// manifest-named path that resolves (through a symlink somewhere in the report
+    /// directory) to a location outside the root is rejected rather than accepted
+    /// because its unresolved, standardized path merely looked contained.
+    func testReportPathContainmentRejectsSymlinkedEscape() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("containment-symlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent("containment-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: outsideDir) }
+        try Data("secret".utf8).write(to: outsideDir.appendingPathComponent("id_rsa"))
+
+        let symlinkedComponent = dir.appendingPathComponent("escape", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkedComponent, withDestinationURL: outsideDir)
+
+        let candidate = symlinkedComponent.appendingPathComponent("id_rsa")
+        XCTAssertFalse(ReportPathContainment.isContained(candidate, within: dir))
+        XCTAssertNil(ReportPathContainment.resolve(relativePath: "escape/id_rsa", within: dir))
+    }
+
+    // MARK: - Metadata Explorer: InventoryFilter reducer
+
+    /// Builds an observation from JSON so a test can pin one field at a time
+    /// without hand-constructing the whole contract type (which is decode-only).
+    private func makeObservation(
+        id: String = "obs_000001",
+        probeID: String = "probe.test",
+        surface: String = "docProps/core.xml",
+        category: InventoryCategory = .identity,
+        severity: InventorySeverity = .high,
+        part: String? = "docProps/core.xml",
+        locator: String = "/cp:coreProperties/dc:creator",
+        before: String? = "Jane Doe",
+        after: String? = nil,
+        action: InventoryAction = .reportOnly,
+        setting: String? = "clean_author",
+        explanation: String = "The document's stated author."
+    ) throws -> InventoryObservation {
+        var fields: [String] = [
+            "\"id\": \"\(id)\"",
+            "\"probe_id\": \"\(probeID)\"",
+            "\"surface\": \"\(surface)\"",
+            "\"category\": \"\(category.rawValue)\"",
+            "\"severity\": \"\(severity.rawValue)\"",
+            "\"action\": \"\(action.rawValue)\"",
+            "\"locator\": {\"kind\": \"xpath\", \"value\": \"\(locator)\"}",
+            "\"explanation\": \"\(explanation)\"",
+        ]
+        if let part { fields.append("\"part\": \"\(part)\"") }
+        if let before { fields.append("\"before\": \"\(before)\"") }
+        if let after { fields.append("\"after\": \"\(after)\"") }
+        if let setting { fields.append("\"setting\": \"\(setting)\"") }
+        let data = try XCTUnwrap("{\(fields.joined(separator: ","))}".data(using: .utf8))
+        return try JSONDecoder().decode(InventoryObservation.self, from: data)
+    }
+
+    func testInventoryFilterIntersectsSeverityAndCategory() throws {
+        let observations = [
+            try makeObservation(id: "a", category: .identity, severity: .critical),
+            try makeObservation(id: "b", category: .identity, severity: .low),
+            try makeObservation(id: "c", category: .timestamps, severity: .critical),
+        ]
+        var criteria = InventoryFilter.Criteria()
+        criteria.severities = [.critical]
+        criteria.categories = [.identity]
+
+        let result = InventoryFilter.observations(observations, criteria: criteria)
+
+        XCTAssertEqual(result.map(\.id), ["a"], "the two dimensions intersect, they do not union")
+    }
+
+    /// An empty set in a dimension means "not filtering on that dimension".
+    func testInventoryFilterEmptyCriteriaMatchesEverything() throws {
+        let observations = [
+            try makeObservation(id: "a", severity: .info),
+            try makeObservation(id: "b", category: .container, action: .removed),
+        ]
+
+        XCTAssertTrue(InventoryFilter.Criteria().isEmpty)
+        XCTAssertEqual(
+            InventoryFilter.observations(observations, criteria: InventoryFilter.Criteria()).map(\.id),
+            ["a", "b"]
+        )
+    }
+
+    /// The query searches the fields a reader can see, case-insensitively, and does
+    /// not search the contract identifiers.
+    func testInventoryFilterQueryMatchesEachSearchableField() throws {
+        let observation = try makeObservation(
+            id: "obs_000042",
+            probeID: "docprops.core.creator",
+            surface: "core-properties",
+            part: "docProps/core.xml",
+            locator: "/cp:coreProperties/dc:creator",
+            before: "Jane Doe",
+            after: "REDACTED",
+            action: .replaced,
+            explanation: "The document's stated author."
+        )
+
+        for needle in ["jane doe", "REDACTED", "dc:creator", "docprops/core.xml", "stated author", "CORE-properties"] {
+            XCTAssertTrue(
+                InventoryFilter.matchesQuery(observation, needle),
+                "expected \(needle) to match"
+            )
+        }
+        XCTAssertFalse(InventoryFilter.matchesQuery(observation, "obs_000042"), "ids are not prose")
+        XCTAssertTrue(InventoryFilter.matchesQuery(observation, "   "), "a blank query filters nothing")
+    }
+
+    /// Snapshot semantics follow the action vocabulary: removed exists only before,
+    /// introduced only after, not_present on neither side.
+    func testInventoryFilterSnapshotSemantics() throws {
+        let removed = try makeObservation(id: "removed", action: .removed)
+        let introduced = try makeObservation(id: "introduced", action: .introduced)
+        let preserved = try makeObservation(id: "preserved", action: .preserved)
+        let absent = try makeObservation(id: "absent", action: .notPresent)
+        let all = [removed, introduced, preserved, absent]
+
+        XCTAssertEqual(
+            InventoryFilter.observations(all, criteria: .init(), snapshot: .before).map(\.id),
+            ["removed", "preserved"]
+        )
+        XCTAssertEqual(
+            InventoryFilter.observations(all, criteria: .init(), snapshot: .after).map(\.id),
+            ["introduced", "preserved"]
+        )
+    }
+
+    /// The facet menus only offer values the inventory actually contains, in the
+    /// fixed display order rather than in encounter order.
+    func testInventoryFilterFacetsFollowDisplayOrder() throws {
+        let observations = [
+            try makeObservation(id: "a", category: .container, action: .preserved),
+            try makeObservation(id: "b", category: .identity, action: .removed),
+            try makeObservation(id: "c", category: .identity, part: "word/settings.xml", action: .removed),
+        ]
+
+        XCTAssertEqual(InventoryFilter.availableCategories(observations), [.identity, .container])
+        XCTAssertEqual(InventoryFilter.availableActions(observations), [.removed, .preserved])
+        XCTAssertEqual(InventoryFilter.availableParts(observations), ["docProps/core.xml", "word/settings.xml"])
+    }
+
+    /// F4 (review): facet menus must offer only values the *current snapshot* can
+    /// show, not every observation in the inventory. Before the fix, an inspect
+    /// (`.before`-pinned) inventory offered "Introduced" in its Action facet -- a
+    /// value `.before` never shows -- and either snapshot always offered "Not
+    /// present", which no snapshot ever shows.
+    private func makeObservationJSON(id: String, severity: InventorySeverity, action: InventoryAction) -> String {
+        """
+        {"id": "\(id)", "probe_id": "probe.test", "surface": "docProps/core.xml", \
+        "category": "identity", "severity": "\(severity.rawValue)", "action": "\(action.rawValue)", \
+        "locator": {"kind": "xpath", "value": "/x"}, "explanation": "test"}
+        """
+    }
+
+    func testExplorerFacetsFollowCurrentSnapshot() throws {
+        func minimalInventory(mode: String) throws -> MetadataInventory {
+            let observationsJSON = [
+                makeObservationJSON(id: "removed", severity: .high, action: .removed),
+                makeObservationJSON(id: "introduced", severity: .medium, action: .introduced),
+                makeObservationJSON(id: "preserved", severity: .low, action: .preserved),
+                makeObservationJSON(id: "absent", severity: .critical, action: .notPresent),
+            ].joined(separator: ",")
+            let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"\(mode)\", \"observations\": [\(observationsJSON)]}}"
+            return try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        }
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(try minimalInventory(mode: "scrub"))
+        XCTAssertTrue(viewModel.supportsSnapshots)
+
+        viewModel.snapshot = .before
+        XCTAssertEqual(viewModel.availableActions, [.removed, .preserved])
+        XCTAssertFalse(viewModel.availableActions.contains(.introduced))
+        XCTAssertFalse(viewModel.availableActions.contains(.notPresent))
+        XCTAssertFalse(viewModel.availableSeverities.contains(.critical), "the 'absent' observation is in no snapshot")
+
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.availableActions, [.preserved, .introduced])
+        XCTAssertFalse(viewModel.availableActions.contains(.removed))
+        XCTAssertFalse(viewModel.availableActions.contains(.notPresent))
+    }
+
+    /// F4 (review): `reveal(observationID:)` must be a no-op returning `false` for
+    /// an observation no snapshot can show (`not_present`), rather than switching to
+    /// a snapshot that still cannot display it and silently selecting nothing.
+    func testExplorerRevealRefusesUnshowableObservation() throws {
+        let absentJSON = makeObservationJSON(id: "absent", severity: .high, action: .notPresent)
+        let json = "{\"inventory_version\": 2, \"inventory\": {\"mode\": \"scrub\", \"observations\": [\(absentJSON)]}}"
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try XCTUnwrap(json.data(using: .utf8))))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.section = .warnings
+        let priorSnapshot = viewModel.snapshot
+
+        let handled = viewModel.reveal(observationID: "absent")
+
+        XCTAssertFalse(handled)
+        XCTAssertEqual(viewModel.section, .warnings, "an unshowable reveal changes nothing")
+        XCTAssertTrue(viewModel.selectedObservationIDs.isEmpty)
+        XCTAssertEqual(viewModel.snapshot, priorSnapshot)
+    }
+
+    /// F3 (review): `severityRank` must sort critical first under the `Table`'s
+    /// default ascending (`.forward`) order. `InventorySeverity.order` is already
+    /// descending-severity (critical = 0), so `severityRank` must be a pass-through,
+    /// not a negation -- a negation put `.info` first instead.
+    func testObservationSeverityRankSortsCriticalFirst() throws {
+        let observations = [
+            try makeObservation(id: "a", severity: .critical),
+            try makeObservation(id: "b", severity: .info),
+            try makeObservation(id: "c", severity: .medium),
+        ]
+
+        let sorted = observations.sorted(using: [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)])
+
+        XCTAssertEqual(sorted.map(\.id), ["a", "c", "b"])
+    }
+
+    /// F3 (review): same fix, same invariant, for the Residuals & Integrity table's
+    /// row model.
+    func testResidualSeverityRankSortsCriticalFirst() throws {
+        func makeResidual(id: String, severity: InventorySeverity) throws -> InventoryResidual {
+            let json = """
+            {"id": "\(id)", "token_class": "name", "token": "x", "severity": "\(severity.rawValue)", \
+            "expected_preserved": false}
+            """
+            return try JSONDecoder().decode(InventoryResidual.self, from: try XCTUnwrap(json.data(using: .utf8)))
+        }
+        let residuals = [
+            try makeResidual(id: "a", severity: .critical),
+            try makeResidual(id: "b", severity: .info),
+            try makeResidual(id: "c", severity: .medium),
+        ]
+
+        let sorted = residuals.sorted(using: [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)])
+
+        XCTAssertEqual(sorted.map(\.id), ["a", "c", "b"])
+    }
+
+    // MARK: - Metadata Explorer: view model
+
+    private func makeExplorerViewModel(
+        actions: ExplorerActions = ExplorerActions()
+    ) -> MetadataExplorerViewModel {
+        MetadataExplorerViewModel(
+            documentID: UUID(),
+            recordKind: .inspect,
+            documentName: "ks.docx",
+            actions: actions
+        )
+    }
+
+    /// F5 (review): repeated access to the facets and `filteredObservations` with an
+    /// unchanged generation/criteria/snapshot must be a cache hit, not a
+    /// recomputation -- the Observations table's `Table` body and the toolbar's
+    /// filter menu both re-evaluate on every SwiftUI render, including ones nothing
+    /// relevant changed in.
+    func testExplorerFacetsAndFilteredObservationsAreMemoizedPerGeneration() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        _ = viewModel.filteredObservations
+        _ = viewModel.availableParts
+        _ = viewModel.availableCategories
+        _ = viewModel.availableActions
+        _ = viewModel.availableSeverities
+        let countAfterFirstAccess = viewModel.recomputeCount
+        XCTAssertEqual(countAfterFirstAccess, 1)
+
+        let firstParts = viewModel.availableParts
+        let firstFiltered = viewModel.filteredObservations
+        for _ in 0 ..< 5 {
+            _ = viewModel.filteredObservations
+            _ = viewModel.availableParts
+            _ = viewModel.availableCategories
+            _ = viewModel.availableActions
+            _ = viewModel.availableSeverities
+        }
+
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess, "unchanged generation must not recompute")
+        XCTAssertEqual(viewModel.availableParts, firstParts)
+        XCTAssertEqual(viewModel.filteredObservations.map(\.id), firstFiltered.map(\.id))
+
+        viewModel.criteria.severities = [.critical]
+        _ = viewModel.filteredObservations
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess + 1, "a criteria change is a cache miss")
+    }
+
+    /// F5 (review): sorted table rows are cached by (derivedKey, sortOrder) -- an
+    /// unchanged sort order and an unchanged generation/criteria/snapshot must
+    /// return the identical array without re-sorting.
+    func testExplorerSortedObservationsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let order = [KeyPathComparator(\InventoryObservation.severityRank, order: .forward)]
+
+        let first = viewModel.sortedObservations(order: order)
+        let countAfterFirstSort = viewModel.recomputeCount
+        for _ in 0 ..< 5 {
+            _ = viewModel.sortedObservations(order: order)
+        }
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstSort, "same order, same generation: cache hit")
+        XCTAssertEqual(viewModel.sortedObservations(order: order).map(\.id), first.map(\.id))
+
+        let reversedOrder = [KeyPathComparator(\InventoryObservation.severityRank, order: .reverse)]
+        let reversed = viewModel.sortedObservations(order: reversedOrder)
+        XCTAssertNotEqual(reversed.map(\.id), first.map(\.id), "a different sort order actually re-sorts")
+    }
+
+    /// N5: entering `.loading` must invalidate the memoized derivations. Before the
+    /// fix `load(from:)` set `.loading` without bumping the generation, so a reload
+    /// that failed (or was still in flight) kept serving the previous inventory's
+    /// filtered observations and overview as if they were current.
+    func testBeginLoadingInvalidatesMemoizedDerivations() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertFalse(viewModel.filteredObservations.isEmpty)
+        XCTAssertNotNil(viewModel.overview)
+        let generationRecomputes = viewModel.recomputeCount
+
+        viewModel.beginLoading()
+
+        XCTAssertEqual(viewModel.state, .loading)
+        XCTAssertTrue(viewModel.filteredObservations.isEmpty, "stale observations must not survive into .loading")
+        XCTAssertNil(viewModel.overview, "stale overview must not survive into .loading")
+        XCTAssertTrue(viewModel.sectionCounts.isEmpty)
+        XCTAssertGreaterThan(viewModel.recomputeCount, generationRecomputes, "the generation key actually changed")
+    }
+
+    /// N6: residual rows are memoized on the same (derivedKey, sortOrder) cache the
+    /// observations use, instead of `ResidualsIntegritySectionView` sorting inline in
+    /// its `body` on every render.
+    func testExplorerSortedResidualsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let order = [KeyPathComparator(\InventoryResidual.severityRank, order: .forward)]
+
+        let first = viewModel.sortedResiduals(order: order)
+        XCTAssertEqual(viewModel.residualSortCount, 1)
+        for _ in 0 ..< 5 {
+            _ = viewModel.sortedResiduals(order: order)
+        }
+        XCTAssertEqual(viewModel.residualSortCount, 1, "same order, same generation: cache hit")
+        XCTAssertEqual(viewModel.sortedResiduals(order: order).map(\.id), first.map(\.id))
+
+        _ = viewModel.sortedResiduals(order: [KeyPathComparator(\InventoryResidual.token, order: .forward)])
+        XCTAssertEqual(viewModel.residualSortCount, 2, "a different sort order actually re-sorts")
+
+        viewModel.beginLoading()
+        XCTAssertTrue(viewModel.sortedResiduals(order: order).isEmpty, "a reload drops the cached rows")
+    }
+
+    /// F3: `IdentitiesSectionView`/`LocationsSectionView`/`CorrelationSectionView`/
+    /// `ContentLeakageSectionView` used to sort their table's rows inline in
+    /// `body` on every SwiftUI render. Each now goes through the same
+    /// (derivedKey, sortOrder) memoized cache `sortedObservations`/
+    /// `sortedResiduals` use.
+    func testExplorerInsightSectionSortsAreMemoizedPerDerivedKeyAndSortOrder() throws {
+        let inventory = try makeInventoryJSON(
+            identities: [
+                identityJSON(id: "idn_b", kind: "person", value: "Bravo"),
+                identityJSON(id: "idn_a", kind: "person", value: "Alpha"),
+            ],
+            locations: [
+                ["id": "loc_b", "value": "b", "kind": "url", "sources": ["s"]],
+                ["id": "loc_a", "value": "a", "kind": "url", "sources": ["s"]],
+            ],
+            correlationIDs: [
+                ["id": "cor_b", "kind": "rsid", "value": "b", "sources": ["s"]],
+                ["id": "cor_a", "kind": "rsid", "value": "a", "sources": ["s"]],
+            ],
+            contentLeakage: [
+                ["id": "leak_b", "kind": "b", "scanned_by_redaction": true, "action": "preserved", "source": "s"],
+                ["id": "leak_a", "kind": "a", "scanned_by_redaction": true, "action": "preserved", "source": "s"],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let identityOrder = [KeyPathComparator(\IdentityLinker.Node.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedIdentityNodes(order: identityOrder).map(\.id), ["idn_a", "idn_b"])
+        XCTAssertEqual(viewModel.identitySortCount, 1)
+        _ = viewModel.sortedIdentityNodes(order: identityOrder)
+        XCTAssertEqual(viewModel.identitySortCount, 1, "same order, same generation: cache hit")
+
+        let locationOrder = [KeyPathComparator(\InventoryLocation.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedLocations(order: locationOrder).map(\.id), ["loc_a", "loc_b"])
+        XCTAssertEqual(viewModel.locationSortCount, 1)
+        _ = viewModel.sortedLocations(order: locationOrder)
+        XCTAssertEqual(viewModel.locationSortCount, 1, "same order, same generation: cache hit")
+
+        let correlationOrder = [KeyPathComparator(\InventoryCorrelationID.value, order: .forward)]
+        XCTAssertEqual(viewModel.sortedCorrelationIDs(order: correlationOrder).map(\.id), ["cor_a", "cor_b"])
+        XCTAssertEqual(viewModel.correlationSortCount, 1)
+        _ = viewModel.sortedCorrelationIDs(order: correlationOrder)
+        XCTAssertEqual(viewModel.correlationSortCount, 1, "same order, same generation: cache hit")
+
+        let leakOrder = [KeyPathComparator(\InventoryContentLeak.kind, order: .forward)]
+        XCTAssertEqual(viewModel.sortedContentLeaks(order: leakOrder).map(\.id), ["leak_a", "leak_b"])
+        XCTAssertEqual(viewModel.contentLeakSortCount, 1)
+        _ = viewModel.sortedContentLeaks(order: leakOrder)
+        XCTAssertEqual(viewModel.contentLeakSortCount, 1, "same order, same generation: cache hit")
+
+        // A criteria change bumps the generation, so a subsequent identical-order
+        // sort call is a fresh recompute, not a stale cache hit.
+        viewModel.criteria.query = "alpha"
+        _ = viewModel.sortedIdentityNodes(order: identityOrder)
+        XCTAssertEqual(viewModel.identitySortCount, 2, "a criteria change is a cache miss")
+    }
+
+    /// F3: the timeline chart's search-filtered points/unplaced events are also
+    /// memoized on the generation-keyed cache rather than re-filtered on every
+    /// access.
+    func testExplorerFilteredTimelinePointsAreMemoized() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T00:00:00Z"),
+        ])
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["c", "m"])
+        let countAfterFirstAccess = viewModel.recomputeCount
+        for _ in 0 ..< 5 {
+            _ = viewModel.filteredTimelinePoints
+            _ = viewModel.filteredUnplacedTimelineEvents
+        }
+        XCTAssertEqual(viewModel.recomputeCount, countAfterFirstAccess, "repeated access must not recompute")
+
+        viewModel.criteria.query = "created"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["c"])
+        XCTAssertGreaterThan(viewModel.recomputeCount, countAfterFirstAccess, "a criteria change is a cache miss")
+    }
+
+    /// A loaded inventory lands on the Overview with a derived overview model.
+    func testExplorerViewModelLoadsIntoOverview() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+
+        XCTAssertEqual(viewModel.state, .loading)
+        XCTAssertNil(viewModel.overview)
+
+        viewModel.apply(inventory)
+
+        XCTAssertTrue(viewModel.isLoaded)
+        XCTAssertEqual(viewModel.section, .overview)
+        let overview = try XCTUnwrap(viewModel.overview)
+        XCTAssertEqual(overview.observationCount, inventory.observations.count)
+        XCTAssertEqual(overview.topSeverity, .critical)
+        XCTAssertEqual(overview.fileName, "ks.docx")
+    }
+
+    /// The sidebar badge for Observations is the filtered count, so the sidebar and
+    /// the table can never disagree.
+    func testExplorerSectionCountsFollowTheFilter() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.count(for: .observations), inventory.observations.count)
+
+        viewModel.criteria.severities = [.critical]
+
+        let expected = inventory.observations.filter { $0.severity == .critical }.count
+        XCTAssertGreaterThan(expected, 0)
+        XCTAssertEqual(viewModel.filteredObservations.count, expected)
+        XCTAssertEqual(viewModel.count(for: .observations), expected)
+        XCTAssertEqual(
+            viewModel.count(for: .identities), inventory.identities.count,
+            "sections the filter does not apply to keep their own total"
+        )
+    }
+
+    /// Reveal switches section, selects the row and clears exactly the filters that
+    /// would have hidden it.
+    func testExplorerRevealClearsConflictingFilters() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
+        viewModel.criteria.severities = [.low]
+        viewModel.criteria.query = "no-such-string"
+        viewModel.section = .warnings
+
+        viewModel.reveal(observationID: target.id)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.selectedObservationIDs, [target.id])
+        XCTAssertTrue(viewModel.criteria.isEmpty)
+        XCTAssertTrue(viewModel.filteredObservations.contains { $0.id == target.id })
+        XCTAssertEqual(viewModel.selectedObservation?.id, target.id)
+    }
+
+    /// A reveal whose observation already matches leaves the user's filters alone.
+    func testExplorerRevealKeepsCompatibleFilters() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let target = try XCTUnwrap(inventory.observations.first { $0.severity == .critical })
+        viewModel.criteria.severities = [.critical]
+
+        viewModel.reveal(observationID: target.id)
+
+        XCTAssertEqual(viewModel.criteria.severities, [.critical])
+    }
+
+    /// S4: `reveal(part:)` selects the part in the Package tree. Before S4 it
+    /// filtered the Observations table instead, because there was no tree to select
+    /// in (S2 deviation 3); that behavior survives as
+    /// `revealObservations(forPart:)`, which the tree's own context menu calls.
+    func testExplorerRevealPartSelectsItInThePackageTree() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(inventory.package?.pre?.parts.first { $0.name.contains("/") }?.name)
+
+        viewModel.reveal(part: part)
+
+        XCTAssertEqual(viewModel.section, .package)
+        XCTAssertEqual(viewModel.selectedPartName, part)
+        XCTAssertNotNil(viewModel.selectedPart, "the selected name must resolve to a part of this snapshot")
+        XCTAssertFalse(
+            viewModel.expandedPackageNodeIDs.isEmpty,
+            "a part inside a folder must expand the folders above it, or the selection is invisible"
+        )
+    }
+
+    func testExplorerRevealObservationsForPartScopesTheTable() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(inventory.observations.compactMap(\.part).first)
+
+        viewModel.revealObservations(forPart: part)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.criteria.parts, [part])
+        XCTAssertFalse(viewModel.filteredObservations.isEmpty)
+        XCTAssertTrue(viewModel.filteredObservations.allSatisfy { $0.part == part })
+    }
+
+
+    /// An inspect inventory has no "after": the picker is hidden and the snapshot
+    /// cannot be moved off `.before`.
+    func testExplorerSnapshotUnavailableForInspectInventory() throws {
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inspect)
+
+        XCTAssertFalse(viewModel.supportsSnapshots)
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.snapshot, .before)
+
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        viewModel.apply(scrub)
+        XCTAssertTrue(viewModel.supportsSnapshots)
+        viewModel.snapshot = .after
+        XCTAssertEqual(viewModel.snapshot, .after)
+        XCTAssertFalse(
+            viewModel.filteredObservations.contains { $0.action == .removed },
+            "the after side must not list what the scrub removed"
+        )
+    }
+
+    /// The Overview derives its severity histogram, its category cards and its
+    /// "what remains" list from the same filtered set.
+    func testExplorerOverviewDerivation() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let overview = try XCTUnwrap(viewModel.overview)
+
+        for (severity, count) in overview.orderedSeverityCounts {
+            XCTAssertEqual(count, inventory.observations.filter { $0.severity == severity }.count)
+        }
+        XCTAssertEqual(
+            overview.orderedSeverityCounts.map(\.severity),
+            InventorySeverity.displayOrder,
+            "the stacked bar's segment order is fixed, not data-dependent"
+        )
+        XCTAssertEqual(overview.preset, "maximum")
+        XCTAssertEqual(overview.integrityOK, true)
+
+        let cards = overview.categoryCards
+        XCTAssertFalse(cards.isEmpty)
+        XCTAssertEqual(cards.map(\.category), InventoryCategory.displayOrder.filter { category in
+            inventory.observations.contains { $0.category == category }
+        })
+        for card in cards {
+            XCTAssertEqual(card.count, inventory.observations.filter { $0.category == card.category }.count)
+            XCTAssertNotNil(card.topSeverity)
+        }
+
+        XCTAssertTrue(
+            overview.remaining.allSatisfy { $0.action.leavesDataInPlace && $0.severity >= .medium },
+            "what-remains is preserved/report_only/unsupported at medium or above"
+        )
+        XCTAssertEqual(overview.residualCount, inventory.residuals.count)
+        XCTAssertTrue(
+            overview.orderedActionCounts.contains { $0.action == .removed && $0.count > 0 },
+            "a maximum-preset scrub records removals in the action ring"
+        )
+    }
+
+    /// A category card jumps to Observations filtered to that category.
+    func testExplorerCategoryCardRevealFiltersToCategory() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let card = try XCTUnwrap(viewModel.overview?.categoryCards.first)
+
+        viewModel.reveal(category: card.category)
+
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.filteredObservations.count, card.count)
+    }
+
+    /// Every sidebar section is reachable, and the unimplemented ones name the phase
+    /// that lands them rather than looking broken.
+    func testExplorerSidebarCoversEverySection() {
+        for group in ExplorerSectionGroup.allCases {
+            XCTAssertFalse(ExplorerSection.sections(in: group).isEmpty, "\(group.title) has no sections")
+        }
+        XCTAssertEqual(
+            Set(ExplorerSection.allCases.flatMap { [$0] }),
+            Set(ExplorerSectionGroup.allCases.flatMap(ExplorerSection.sections(in:)))
+        )
+        for section in ExplorerSection.allCases where !section.isImplemented {
+            XCTAssertNotNil(section.plannedPhase, "\(section.title) must name the phase that implements it")
+        }
+    }
+
+    // MARK: - Metadata Explorer: settings field registry
+
+    /// The registry must cover every mirrored `CodingKeys` case exactly once. The
+    /// coding keys are read back out of an encoded settings value rather than
+    /// hand-listed, so a new field cannot be added to the model without this failing.
+    func testFieldRegistryCoversEveryMirroredCodingKey() throws {
+        let encoded = try JSONEncoder().encode(MetadataCleaningSettings())
+        let object = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        let codingKeys = Set(object.keys)
+        let registryKeys = Set(MetadataCleaningSettings.fieldRegistry.map(\.codingKey))
+
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 71)
+        // `cleanReviewComments` is the 72nd CodingKeys case but is decode-only (a
+        // legacy convenience flag that sets both review-comment fields), so it never
+        // appears in an encoded payload and is correctly absent from the registry.
+        XCTAssertEqual(codingKeys, registryKeys)
+        XCTAssertFalse(codingKeys.contains("cleanReviewComments"))
+        XCTAssertEqual(
+            Set(MetadataCleaningSettings.fieldRegistry.map(\.pythonKey)).count,
+            MetadataCleaningSettings.fieldRegistry.count,
+            "python keys are unique"
+        )
+    }
+
+    /// Every entry's keyPath must reach a different field: toggling one entry must
+    /// flip exactly one boolean.
+    func testFieldRegistryKeyPathsAreDistinct() throws {
+        for field in MetadataCleaningSettings.fieldRegistry {
+            var settings = MetadataCleaningSettings.none
+            settings[keyPath: field.keyPath] = true
+
+            let encoded = try JSONEncoder().encode(settings)
+            let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            let flipped = object.filter { ($0.value as? Bool) == true }.keys.sorted()
+
+            XCTAssertEqual(
+                flipped, [field.codingKey],
+                "\(field.pythonKey)'s keyPath does not uniquely address \(field.codingKey)"
+            )
+        }
+    }
+
+    /// The anchor ids must be exactly the accessibility identifiers
+    /// `MetadataGroupView` assigns, or "jump to setting" scrolls to nothing.
+    func testFieldRegistryAnchorIDsMatchTheSheetIdentifiers() {
+        let sheetGroups: Set<String> = [
+            "appProperties", "coreProperties", "customProperties",
+            "documentStructure", "embeddedContent", "advancedHardening",
+        ]
+
+        for field in MetadataCleaningSettings.fieldRegistry {
+            XCTAssertTrue(sheetGroups.contains(field.group), "\(field.pythonKey) names group \(field.group)")
+            XCTAssertEqual(field.anchorID, "metadata.\(field.group).item.\(field.label)")
+            XCTAssertFalse(field.label.isEmpty)
+        }
+        XCTAssertEqual(
+            Set(MetadataCleaningSettings.fieldRegistry.map(\.anchorID)).count,
+            MetadataCleaningSettings.fieldRegistry.count,
+            "anchor ids must be unique, or a jump is ambiguous"
+        )
+        // Spot-check one well-known row end to end.
+        XCTAssertEqual(
+            MetadataCleaningSettings.field(forPythonKey: "clean_author")?.anchorID,
+            "metadata.coreProperties.item.Author"
+        )
+    }
+
+    // MARK: - Metadata Explorer: jump to setting
+
+    /// N1: a jump that arrives while the metadata sheet is already presented must
+    /// not re-read the settings from disk. `SettingsView` binds `metadataSettings`
+    /// into the open sheet, so a reload replaces what the user is editing and every
+    /// unsaved toggle is silently lost.
+    func testMetadataFocusReloadsSettingsOnlyWhenTheSheetIsClosed() {
+        let closed = MetadataFocusPresenter.decide(pendingKey: "clean_author", isSheetPresented: false)
+        XCTAssertEqual(closed.request?.key, "clean_author")
+        XCTAssertTrue(closed.reloadSettings, "a first jump opens the sheet on freshly-loaded settings")
+        XCTAssertTrue(closed.presentSheet)
+
+        let open = MetadataFocusPresenter.decide(pendingKey: "clean_company", isSheetPresented: true)
+        XCTAssertEqual(open.request?.key, "clean_company")
+        XCTAssertFalse(open.reloadSettings, "a jump into an open sheet must not discard unsaved edits")
+        XCTAssertTrue(open.presentSheet)
+    }
+
+    /// No pending jump changes nothing at all -- `onAppear` runs this on every
+    /// presentation of Settings.
+    func testMetadataFocusWithNoPendingKeyIsIdle() {
+        XCTAssertEqual(
+            MetadataFocusPresenter.decide(pendingKey: nil, isSheetPresented: false),
+            MetadataFocusPresenter.Decision.idle
+        )
+        XCTAssertEqual(
+            MetadataFocusPresenter.decide(pendingKey: nil, isSheetPresented: true),
+            MetadataFocusPresenter.Decision.idle
+        )
+    }
+
+    /// N2: jumping twice to the *same* setting must still produce a new request
+    /// value. `MetadataCleaningSheet` re-focuses from `.onChange(of: initialFocus)`,
+    /// which never fires when the value is unchanged, so a bare key would leave the
+    /// second jump silently doing nothing.
+    func testRepeatJumpToTheSameSettingProducesADistinctRequest() {
+        let first = MetadataFocusPresenter.decide(
+            pendingKey: "clean_author", isSheetPresented: false, previous: nil
+        ).request
+        let second = MetadataFocusPresenter.decide(
+            pendingKey: "clean_author", isSheetPresented: true, previous: first
+        ).request
+
+        XCTAssertEqual(first?.key, second?.key)
+        XCTAssertNotEqual(first, second, "a repeat jump must be a distinct value, or .onChange never fires")
+        XCTAssertEqual(second?.sequence, (first?.sequence ?? 0) + 1)
+
+        let third = MetadataFocusPresenter.decide(
+            pendingKey: "clean_company", isSheetPresented: true, previous: second
+        ).request
+        XCTAssertEqual(third?.sequence, (second?.sequence ?? 0) + 1, "the sequence is monotonic across keys too")
+    }
+
+    func testJumpToKnownMetadataSettingSetsPendingFocus() {
+        let viewModel = createTestViewModel()
+        var opened = 0
+
+        let handled = viewModel.jumpToMetadataSetting("clean_author", openSettings: { opened += 1 })
+
+        XCTAssertTrue(handled)
+        XCTAssertEqual(viewModel.pendingMetadataSettingFocus, "clean_author")
+        XCTAssertEqual(opened, 1)
+    }
+
+    /// F9 (review): a second "Jump to setting" while the metadata sheet is already
+    /// open must still update `pendingMetadataSettingFocus` to the new key, not get
+    /// stuck on the first one -- `SettingsView.consumePendingMetadataFocus()` reads
+    /// this on every change and re-presents/re-focuses, but only if the view model
+    /// actually updates it each call rather than only the first.
+    func testJumpToMetadataSettingUpdatesPendingFocusOnEachCall() {
+        let viewModel = createTestViewModel()
+
+        XCTAssertTrue(viewModel.jumpToMetadataSetting("clean_author", openSettings: {}))
+        XCTAssertEqual(viewModel.pendingMetadataSettingFocus, "clean_author")
+
+        XCTAssertTrue(viewModel.jumpToMetadataSetting("clean_company", openSettings: {}))
+        XCTAssertEqual(
+            viewModel.pendingMetadataSettingFocus, "clean_company",
+            "a second jump must overwrite the pending focus, not leave the first key in place"
+        )
+    }
+
+    /// Python's phases run ahead of Swift's: a setting whose mirror lands in S6 must
+    /// be reported, not silently ignored.
+    func testJumpToUnknownMetadataSettingIsRefused() {
+        let viewModel = createTestViewModel()
+        var opened = 0
+
+        let handled = viewModel.jumpToMetadataSetting("normalize_container", openSettings: { opened += 1 })
+
+        XCTAssertFalse(handled)
+        XCTAssertNil(viewModel.pendingMetadataSettingFocus)
+        XCTAssertEqual(opened, 0)
+    }
+
+    /// The explorer turns that refusal into a message the user sees.
+    func testExplorerReportsUnavailableSetting() throws {
+        var actions = ExplorerActions()
+        actions.jumpToSetting = { _ in false }
+        let viewModel = MetadataExplorerViewModel(
+            documentID: UUID(), recordKind: .inspect, documentName: "ks.docx", actions: actions
+        )
+
+        viewModel.jumpToSetting("normalize_container")
+
+        let message = try XCTUnwrap(viewModel.settingUnavailableMessage)
+        XCTAssertTrue(message.contains("normalize_container"))
+    }
+
+    /// F6 (review): the explorer window's dedupe/close key is derived from the
+    /// record identity (documentID, kind), not from `jsonURL` -- which is `nil`
+    /// until the store finishes a deferred decode, so windows for the same record
+    /// used to stack instead of deduping, and a post-burn close returned early with
+    /// nothing to match. Same (documentID, kind) must always produce the same URL;
+    /// a different kind for the same document, or a different document for the
+    /// same kind, must not collide.
+    func testRecordIDRepresentedURLIsStableAndDistinguishesKindAndDocument() throws {
+        let documentID = UUID()
+        let inspectID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .inspect)
+        let scrubID = MetadataInventoryStore.RecordID(documentID: documentID, kind: .scrub)
+        let otherDocumentInspectID = MetadataInventoryStore.RecordID(documentID: UUID(), kind: .inspect)
+
+        XCTAssertEqual(inspectID.representedURL, inspectID.representedURL, "stable across calls")
+        XCTAssertEqual(inspectID.representedURL.scheme, "marcut-inventory")
+        XCTAssertTrue(inspectID.representedURL.absoluteString.contains(documentID.uuidString))
+        XCTAssertTrue(inspectID.representedURL.absoluteString.contains("inspect"))
+        XCTAssertNotEqual(inspectID.representedURL, scrubID.representedURL, "kind distinguishes the URL")
+        XCTAssertNotEqual(
+            inspectID.representedURL, otherDocumentInspectID.representedURL, "document distinguishes the URL"
+        )
+    }
+
+    // MARK: - Metadata Explorer: auto-open and burn
+
+    func testAutoOpenMetadataExplorerDefaultsOn() throws {
+        let suite = try XCTUnwrap(UserDefaults(suiteName: "explorer-autoopen-\(UUID().uuidString)"))
+        defer { suite.removePersistentDomain(forName: suite.description) }
+        let viewModel = createTestViewModel(defaults: suite)
+
+        XCTAssertTrue(viewModel.autoOpenMetadataExplorer, "the explorer opens after a single-document extract")
+
+        suite.set(false, forKey: DefaultsKey.autoOpenMetadataExplorer.key)
+        XCTAssertFalse(viewModel.autoOpenMetadataExplorer)
+    }
+
+    /// Burning from the explorer erases the files, drops the store record and clears
+    /// the row's headers and report URLs, so nothing in the UI points at bytes that
+    /// are gone.
+    func testBurnInventoryReportEvictsRecordAndClearsRow() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-vm-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let jsonURL = dir.appendingPathComponent("report.json")
+        let htmlURL = dir.appendingPathComponent("report.html")
+        try loadInventoryFixture("inventory_v2_inspect").write(to: jsonURL)
+        try Data("<html></html>".utf8).write(to: htmlURL)
+        let forensic = dir.appendingPathComponent("forensic_explorer/pre_scrub", isDirectory: true)
+        try fm.createDirectory(at: forensic, withIntermediateDirectories: true)
+        try Data("<w:document/>".utf8).write(to: forensic.appendingPathComponent("document.xml"))
+
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        item.metadataReportOutputURL = jsonURL
+        item.metadataReportHTMLOutputURL = htmlURL
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        viewModel.metadataInventoryStore.register(
+            documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: htmlURL
+        )
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertTrue(viewModel.canExploreMetadata(item))
+
+        XCTAssertTrue(viewModel.burnInventoryReport(item, kind: .inspect))
+
+        XCTAssertFalse(fm.fileExists(atPath: jsonURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: htmlURL.path))
+        XCTAssertFalse(fm.fileExists(atPath: dir.appendingPathComponent("forensic_explorer").path))
+        XCTAssertNil(viewModel.metadataInventoryStore.record(for: item.id, kind: .inspect))
+        XCTAssertTrue(item.inventoryHeaders.isEmpty)
+        XCTAssertNil(item.metadataReportOutputURL)
+        XCTAssertNil(item.metadataReportHTMLOutputURL)
+        XCTAssertFalse(viewModel.canExploreMetadata(item))
+    }
+
+    /// F1 (review): the explorer's burn must erase the paths named in the report
+    /// JSON's `binary_exports`/`large_exports`, exactly as `ReportViewer.burnReport`
+    /// does via `ReportBurner.collectBinaryExportURLs`, not just the HTML/JSON pair
+    /// and `forensic_explorer/`.
+    func testBurnInventoryReportErasesBinaryExports() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("burn-vm-exports-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let jsonURL = dir.appendingPathComponent("report.json")
+        let binaries = dir.appendingPathComponent("binaries", isDirectory: true)
+        try fm.createDirectory(at: binaries, withIntermediateDirectories: true)
+        let exportA = binaries.appendingPathComponent("image1.png")
+        let exportB = binaries.appendingPathComponent("image2.png")
+        try Data([0x01]).write(to: exportA)
+        try Data([0x02]).write(to: exportB)
+        let manifest = """
+        {"inventory_version": 2, "binary_exports": [{"path": "binaries/image1.png"}], \
+        "large_exports": [{"path": "binaries/image2.png"}]}
+        """
+        try Data(manifest.utf8).write(to: jsonURL)
+
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        item.metadataReportOutputURL = jsonURL
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        viewModel.metadataInventoryStore.register(
+            documentID: item.id, kind: .inspect, inventory: inventory, jsonURL: jsonURL, htmlURL: nil
+        )
+
+        XCTAssertTrue(viewModel.burnInventoryReport(item, kind: .inspect))
+
+        XCTAssertFalse(fm.fileExists(atPath: exportA.path))
+        XCTAssertFalse(fm.fileExists(atPath: exportB.path))
+        XCTAssertFalse(fm.fileExists(atPath: binaries.path))
+    }
+
+    /// The Explore affordances gate on an inventory record, not on the HTML report,
+    /// and the toolbar button only acts when exactly one document has one.
+    func testExplorableItemSelection() throws {
+        let viewModel = createTestViewModel()
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let first = DocumentItem(url: URL(fileURLWithPath: "/tmp/a.docx"))
+        let second = DocumentItem(url: URL(fileURLWithPath: "/tmp/b.docx"))
+        viewModel.items = [first, second]
+
+        XCTAssertNil(viewModel.soleExplorableItem)
+        XCTAssertFalse(viewModel.canExploreMetadata(first))
+
+        viewModel.metadataInventoryStore.register(documentID: first.id, kind: .inspect, inventory: inventory)
+        first.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: first.id)
+        XCTAssertTrue(viewModel.canExploreMetadata(first))
+        XCTAssertEqual(viewModel.soleExplorableItem?.id, first.id)
+
+        viewModel.metadataInventoryStore.register(documentID: second.id, kind: .inspect, inventory: inventory)
+        second.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: second.id)
+        XCTAssertNil(viewModel.soleExplorableItem, "a batch has no single document to explore")
+    }
+
+    /// A scrub inventory is preferred over an inspect one for the same document: it
+    /// has both package sides and the real actions.
+    func testExplorerPrefersScrubInventoryOverInspect() throws {
+        let viewModel = createTestViewModel()
+        let item = createTestDocumentItem()
+        let inspect = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let scrub = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+
+        viewModel.metadataInventoryStore.register(documentID: item.id, kind: .inspect, inventory: inspect)
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .inspect)
+
+        viewModel.metadataInventoryStore.register(documentID: item.id, kind: .scrub, inventory: scrub)
+        item.inventoryHeaders = viewModel.metadataInventoryStore.headers(for: item.id)
+        XCTAssertEqual(viewModel.explorableInventoryKind(for: item), .scrub)
+    }
+
+
+    // MARK: - Metadata Explorer: S3 insight sections
+
+    /// Builds a minimal v2 inventory from literal contract JSON.
+    ///
+    /// The committed fixtures are real engine output over the synthetic kitchen
+    /// sink and stay that way (they are what proves the decode mirror matches
+    /// Python); the analyzer rules need shapes that document does not contain --
+    /// a future timestamp, a 1980 sentinel, a username and an email -- so those are
+    /// written as contract JSON here rather than by regenerating a fixture from a
+    /// real document.
+    private func makeInventoryJSON(
+        mode: String = "inspect",
+        identities: [[String: Any]] = [],
+        timeline: [[String: Any]] = [],
+        observations: [[String: Any]] = [],
+        locations: [[String: Any]] = [],
+        correlationIDs: [[String: Any]] = [],
+        contentLeakage: [[String: Any]] = [],
+        forensicFindings: [[String: Any]] = [],
+        softwareFingerprint: [String: Any] = [:],
+        package: [String: Any]? = nil,
+        diff: [String: Any]? = nil
+    ) throws -> MetadataInventory {
+        var body: [String: Any] = [
+            "inventory_version": 2,
+            "mode": mode,
+            "identities": identities,
+            "timeline": timeline,
+            "observations": observations,
+            "locations": locations,
+            "correlation_ids": correlationIDs,
+            "content_leakage": contentLeakage,
+            "forensic_findings": forensicFindings,
+            "software_fingerprint": softwareFingerprint,
+        ]
+        if let package {
+            body["package"] = package
+        }
+        if let diff {
+            body["diff"] = diff
+        }
+
+        let data = try JSONSerialization.data(withJSONObject: body)
+        return try JSONDecoder().decode(MetadataInventory.self, from: data)
+    }
+
+    private func timelineEventJSON(
+        id: String,
+        kind: String,
+        ts: String,
+        actor: String? = nil,
+        source: String = "docprops.core",
+        count: Int = 1
+    ) -> [String: Any] {
+        var event: [String: Any] = [
+            "id": id, "kind": kind, "ts_raw": ts, "source": source, "count": count,
+            "tz_known": true, "precision": "second",
+        ]
+        // An unparseable raw value carries no ts_iso, exactly as Python writes it.
+        if InventoryTimestamp.parse(ts) != nil {
+            event["ts_iso"] = ts
+        }
+        if let actor {
+            event["actor"] = actor
+        }
+        return event
+    }
+
+    private func observationJSON(
+        id: String,
+        severity: String = "high",
+        part: String = "docProps/core.xml",
+        identityRefs: [String] = [],
+        timelineRefs: [String] = [],
+        locationRefs: [String] = []
+    ) -> [String: Any] {
+        [
+            "id": id, "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": severity, "part": part, "action": "report_only",
+            "identity_refs": identityRefs, "timeline_refs": timelineRefs, "location_refs": locationRefs,
+        ]
+    }
+
+    private func identityJSON(
+        id: String,
+        kind: String,
+        value: String,
+        normalized: String? = nil,
+        roles: [String] = [],
+        confidence: String = "exact"
+    ) -> [String: Any] {
+        [
+            "id": id, "kind": kind, "value": value, "normalized": normalized ?? value.lowercased(),
+            "roles": roles, "sources": ["probe.surface"], "confidence": confidence,
+        ]
+    }
+
+    // MARK: IdentityLinker
+
+    /// The graph joins identities to parts through the contract's `identity_refs`,
+    /// and nothing else.
+    func testIdentityLinkerBuildsGraphFromTheInspectFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+
+        XCTAssertEqual(graph.nodes.count, inventory.identities.count)
+        let creator = try XCTUnwrap(graph.nodes.first { $0.id == "idn_0001" })
+        XCTAssertEqual(creator.value, "Golden Fixture Author")
+        XCTAssertEqual(creator.parts, ["docProps/core.xml"])
+        XCTAssertEqual(creator.severity, .critical, "a node takes its most severe referencing observation")
+        XCTAssertFalse(creator.isUnlinked)
+
+        XCTAssertEqual(graph.parts(forIdentity: "idn_0003"), ["word/comments.xml"])
+        XCTAssertEqual(graph.identityIDs(forPart: "word/document.xml"), ["idn_0002"])
+        XCTAssertEqual(graph.links.count, 3)
+        XCTAssertTrue(graph.heuristicLinks.isEmpty, "no username/email pair in this document")
+
+        // Every kind group is non-empty and in contract order.
+        XCTAssertEqual(graph.nodesByKind.map(\.kind), [.person])
+    }
+
+    /// An identity no observation references is kept, but marked so the diagram can
+    /// say "listed, never observed" instead of drawing a link to nothing.
+    func testIdentityLinkerMarksUnreferencedIdentities() throws {
+        let graph = IdentityLinker.build(
+            identities: [
+                try XCTUnwrap(decodeIdentity(identityJSON(id: "idn_1", kind: "person", value: "Nobody"))),
+            ],
+            observations: []
+        )
+        let node = try XCTUnwrap(graph.nodes.first)
+        XCTAssertTrue(node.isUnlinked)
+        XCTAssertEqual(node.severity, .info)
+        XCTAssertTrue(graph.links.isEmpty)
+        XCTAssertTrue(graph.groups.isEmpty)
+    }
+
+    /// The one Swift-side inference: username joins the email whose local part is
+    /// the same string.
+    func testIdentityLinkerJoinsUsernameToMatchingEmailLocalPart() throws {
+        let inventory = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "MJones"),
+            identityJSON(id: "idn_e", kind: "email", value: "mjones@example.com"),
+        ])
+        let links = IdentityLinker.heuristicLinks(identities: inventory.identities)
+
+        XCTAssertEqual(links.count, 1)
+        XCTAssertEqual(links.first?.fromIdentityID, "idn_u")
+        XCTAssertEqual(links.first?.toIdentityID, "idn_e")
+        XCTAssertTrue(try XCTUnwrap(links.first?.rationale).contains("mjones@example.com"))
+    }
+
+    /// The match is on the local part only. A username that happens to equal an
+    /// email's *domain* label says nothing about who wrote the document, and a
+    /// different local part at the same domain is a different person.
+    func testIdentityLinkerDoesNotJoinAcrossDomainsOrDomainLabels() throws {
+        let inventory = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "example"),
+            identityJSON(id: "idn_e1", kind: "email", value: "someone@example.com"),
+            identityJSON(id: "idn_e2", kind: "email", value: "other@acme.example"),
+        ])
+        XCTAssertTrue(
+            IdentityLinker.heuristicLinks(identities: inventory.identities).isEmpty,
+            "a username matching a domain label must not be joined to that address"
+        )
+
+        let sameLocalPart = try makeInventoryJSON(identities: [
+            identityJSON(id: "idn_u", kind: "username", value: "mjones"),
+            identityJSON(id: "idn_e1", kind: "email", value: "mjones@one.example"),
+            identityJSON(id: "idn_e2", kind: "email", value: "mjones@two.example"),
+        ])
+        XCTAssertEqual(
+            IdentityLinker.heuristicLinks(identities: sameLocalPart.identities).map(\.toIdentityID),
+            ["idn_e1", "idn_e2"],
+            "the same local part at two domains is two candidate addresses, both offered as guesses"
+        )
+    }
+
+    func testIdentityLinkerEmailLocalPart() {
+        XCTAssertEqual(IdentityLinker.emailLocalPart("a.b@c.example"), "a.b")
+        XCTAssertNil(IdentityLinker.emailLocalPart("@leading.example"))
+        XCTAssertNil(IdentityLinker.emailLocalPart("not-an-address"))
+    }
+
+    /// F5: `isUnlinked` reads `observationIDs`, not `parts`. An identity referenced
+    /// only by a partless observation (`part` absent) had an empty `parts` array
+    /// under the old rule while a real link -- through the `""` source group --
+    /// was drawn for it, so the badge and the diagram disagreed.
+    func testIdentityNodeIsUnlinkedReflectsObservationsNotParts() throws {
+        let observation: [String: Any] = [
+            "id": "obs_1", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": NSNull(), "action": "report_only",
+            "identity_refs": ["idn_1"], "timeline_refs": [], "location_refs": [],
+        ]
+        let inventory = try makeInventoryJSON(
+            identities: [identityJSON(id: "idn_1", kind: "person", value: "Partless Author")],
+            observations: [observation]
+        )
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+
+        let node = try XCTUnwrap(graph.nodes.first)
+        XCTAssertTrue(node.parts.isEmpty, "the observation carries no part")
+        XCTAssertEqual(node.observationIDs, ["obs_1"])
+        XCTAssertFalse(node.isUnlinked, "a partless observation is still a real link, not \"no observation\"")
+    }
+
+    /// F2: `Graph.parts(forIdentity:)`/`identityIDs(forPart:)` are dictionary reads
+    /// against an index precomputed at build time, not a linear scan over every link.
+    ///
+    /// Asserted structurally rather than by wall clock: the index must be complete
+    /// (an entry per identity and per part) and every lookup must equal the
+    /// brute-force scan of `links` it replaced. A timing bound loose enough never to
+    /// flake on a loaded machine is also loose enough to pass with the scan restored,
+    /// so it never really tested the property.
+    func testIdentityLinkerGraphLookupsAreIndexedNotScanned() throws {
+
+        var identities: [[String: Any]] = []
+        var observations: [[String: Any]] = []
+        for i in 0 ..< 500 {
+            identities.append(identityJSON(id: "idn_\(i)", kind: "person", value: "Person \(i)"))
+            for p in 0 ..< 10 {
+                observations.append(observationJSON(
+                    id: "obs_\(i)_\(p)", part: "part_\(p)", identityRefs: ["idn_\(i)"]
+                ))
+            }
+        }
+        let inventory = try makeInventoryJSON(identities: identities, observations: observations)
+        let graph = IdentityLinker.build(identities: inventory.identities, observations: inventory.observations)
+        XCTAssertEqual(graph.links.count, 5000)
+
+        // The index is complete: one entry per identity, one per part -- so no lookup
+        // ever has to fall back to walking `links`.
+        XCTAssertEqual(graph.partsByIdentity.count, 500)
+        XCTAssertEqual(graph.identitiesByPart.count, 10)
+
+        // And each entry is exactly what the scan it replaced would have produced.
+        for i in 0 ..< 500 {
+            let identityID = "idn_\(i)"
+            let scanned = Set(graph.links.filter { $0.identityID == identityID }.map(\.part))
+            XCTAssertEqual(graph.parts(forIdentity: identityID), scanned)
+        }
+        for p in 0 ..< 10 {
+            let part = "part_\(p)"
+            let scanned = Set(graph.links.filter { $0.part == part }.map(\.identityID))
+            XCTAssertEqual(graph.identityIDs(forPart: part), scanned)
+        }
+
+        // A key the index does not hold answers empty rather than scanning.
+        XCTAssertTrue(graph.parts(forIdentity: "idn_absent").isEmpty)
+        XCTAssertTrue(graph.identityIDs(forPart: "part_absent").isEmpty)
+    }
+
+
+    /// F9: `heuristicLinks` builds one local-part dictionary instead of an
+    /// O(usernames x emails) nested scan; a document with many of each must still
+    /// only pair up the ones whose local part actually matches.
+    func testIdentityLinkerHeuristicLinksScalesToManyIdentitiesButStillMatchesExactly() throws {
+        var identities: [[String: Any]] = []
+        for i in 0 ..< 200 {
+            identities.append(identityJSON(id: "user_\(i)", kind: "username", value: "person\(i)"))
+            identities.append(identityJSON(id: "mail_\(i)", kind: "email", value: "person\(i)@example.com"))
+        }
+        let inventory = try makeInventoryJSON(identities: identities)
+        let links = IdentityLinker.heuristicLinks(identities: inventory.identities)
+
+        XCTAssertEqual(links.count, 200, "every username joins exactly its own matching email, no cross-matches")
+        XCTAssertEqual(Set(links.map(\.fromIdentityID)).count, 200)
+        XCTAssertEqual(Set(links.map(\.toIdentityID)).count, 200)
+    }
+
+    private func decodeIdentity(_ json: [String: Any]) throws -> InventoryIdentity {
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventoryIdentity.self, from: data)
+    }
+
+    // MARK: TimelineAnalyzer
+
+    func testTimelineAnalyzerBuildsPointsFromTheInspectFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.points.count, inventory.timeline.count)
+        XCTAssertTrue(model.unplaced.isEmpty)
+        XCTAssertEqual(Set(model.points.map(\.kind)), [.created, .modified, .revision, .comment, .zipEntry])
+        XCTAssertEqual(model.kinds, [.created, .modified, .revision, .comment, .zipEntry], "contract y order")
+
+        let revision = try XCTUnwrap(model.points.first { $0.kind == .revision })
+        XCTAssertEqual(revision.count, 2, "a folded event keeps its count for the ×N label")
+        XCTAssertEqual(revision.actor, "PriorAuthor")
+        XCTAssertEqual(revision.severity, .critical, "colored by its most severe linked observation")
+
+        let zipEntry = try XCTUnwrap(model.points.first { $0.kind == .zipEntry })
+        XCTAssertEqual(zipEntry.severity, .medium)
+        XCTAssertNotNil(model.created)
+        XCTAssertNotNil(model.modified)
+        XCTAssertTrue(model.anomalies.isEmpty, "the kitchen sink's timeline is internally consistent")
+    }
+
+    /// An unparseable timestamp is listed verbatim, never dropped and never guessed.
+    func testTimelineAnalyzerListsUnparseableTimestamps() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "tev_1", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "tev_2", kind: "revision", ts: "not a date at all", actor: "Ghost"),
+        ])
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.points.map(\.id), ["tev_1"])
+        XCTAssertEqual(model.unplaced.map(\.id), ["tev_2"])
+        XCTAssertEqual(model.unplaced.first?.tsRaw, "not a date at all")
+        XCTAssertEqual(model.unplaced.first?.actor, "Ghost")
+    }
+
+    private func anomalyCodes(_ timeline: [[String: Any]], now: Date = Date()) throws -> [String] {
+        let inventory = try makeInventoryJSON(timeline: timeline)
+        return TimelineAnalyzer.build(inventory: inventory, now: now).anomalies.map(\.code)
+    }
+
+    func testTimelineRuleCreatedAfterModified() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_CREATED_AFTER_MODIFIED"])
+
+        let consistent = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-06-01T10:00:00Z"),
+        ])
+        XCTAssertTrue(consistent.isEmpty)
+    }
+
+    func testTimelineRulePrintedAfterModified() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T10:00:00Z"),
+            timelineEventJSON(id: "p", kind: "printed", ts: "2020-03-01T10:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_PRINTED_AFTER_MODIFIED"])
+
+        let printedBefore = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-04-01T10:00:00Z"),
+            timelineEventJSON(id: "p", kind: "printed", ts: "2020-03-01T10:00:00Z"),
+        ])
+        XCTAssertTrue(printedBefore.isEmpty)
+    }
+
+    func testTimelineRuleImageCaptureAfterCreated() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T10:00:00Z"),
+            timelineEventJSON(
+                id: "x", kind: "other", ts: "2020-06-01T10:00:00Z", source: "media.exif.DateTimeOriginal"
+            ),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_CAPTURE_AFTER_CREATED"])
+
+        let notAnExifSource = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T10:00:00Z"),
+            timelineEventJSON(id: "x", kind: "other", ts: "2020-06-01T10:00:00Z", source: "container.zip_entry"),
+        ])
+        XCTAssertTrue(notAnExifSource.isEmpty, "only EXIF-sourced events are capture times")
+    }
+
+    func testTimelineRuleRevisionOrCommentOutsideDocumentLifetime() throws {
+        let base = [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T10:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-06-01T10:00:00Z"),
+        ]
+        let before = try anomalyCodes(base + [
+            timelineEventJSON(id: "r", kind: "revision", ts: "2019-01-01T10:00:00Z", actor: "Older"),
+        ])
+        XCTAssertEqual(before, ["TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME"])
+
+        let after = try anomalyCodes(base + [
+            timelineEventJSON(id: "k", kind: "comment", ts: "2020-09-01T10:00:00Z", actor: "Later"),
+        ])
+        XCTAssertEqual(after, ["TIMELINE_EVENT_OUTSIDE_DOCUMENT_LIFETIME"])
+
+        let inside = try anomalyCodes(base + [
+            timelineEventJSON(id: "r", kind: "revision", ts: "2020-03-01T10:00:00Z", actor: "Fine"),
+        ])
+        XCTAssertTrue(inside.isEmpty)
+    }
+
+    func testTimelineRuleFutureTimestampUsesTheInjectedClock() throws {
+        let now = try XCTUnwrap(InventoryTimestamp.parse("2020-01-01T00:00:00Z"))
+        let future = try anomalyCodes(
+            [timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-05T00:00:00Z")], now: now
+        )
+        XCTAssertEqual(future, ["TIMELINE_FUTURE_TIMESTAMP"])
+
+        // Inside the one-day tolerance that absorbs time-zone skew.
+        let withinTolerance = try anomalyCodes(
+            [timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T06:00:00Z")], now: now
+        )
+        XCTAssertTrue(withinTolerance.isEmpty)
+    }
+
+    func testTimelineRuleImplausiblyOldTimestamp() throws {
+        let codes = try anomalyCodes([
+            timelineEventJSON(id: "c", kind: "created", ts: "1972-01-01T00:00:00Z"),
+        ])
+        XCTAssertEqual(codes, ["TIMELINE_IMPLAUSIBLY_OLD"])
+    }
+
+    /// The 1980-01-01 ZIP epoch is Marcut's own container normalization, not an
+    /// anomaly: it must be labelled and excluded from every rule, or every scrubbed
+    /// document would accuse itself.
+    func testTimelineSentinelIsLabelledNotFlagged() throws {
+        let inventory = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "z", kind: "zip_entry", ts: "1980-01-01T00:00:00Z", source: "container.zip"),
+            timelineEventJSON(id: "c", kind: "created", ts: "2021-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-02-01T00:00:00Z"),
+        ])
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        let sentinel = try XCTUnwrap(model.points.first { $0.id == "z" })
+        XCTAssertTrue(sentinel.isNormalizedSentinel)
+        XCTAssertFalse(try XCTUnwrap(model.points.first { $0.id == "c" }).isNormalizedSentinel)
+        XCTAssertTrue(
+            model.anomalies.isEmpty,
+            "the normalized epoch must not fire the implausibly-old rule"
+        )
+    }
+
+    /// A Python finding with the same code wins; the Swift duplicate is dropped so
+    /// the same anomaly is never listed twice under two labels.
+    func testTimelineMergesPythonForensicFindingsByCode() throws {
+        let inventory = try makeInventoryJSON(
+            timeline: [
+                timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+                timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+            ],
+            forensicFindings: [[
+                "code": "TIMELINE_CREATED_AFTER_MODIFIED",
+                "severity": "critical",
+                "title": "Timestamp anomaly",
+                "detail": "Modified before created.",
+                "evidence": [],
+            ]]
+        )
+        let model = TimelineAnalyzer.build(inventory: inventory)
+
+        XCTAssertEqual(model.anomalies.count, 1, "no duplicate of the engine's own finding")
+        let anomaly = try XCTUnwrap(model.anomalies.first)
+        XCTAssertEqual(anomaly.origin, .pythonFinding)
+        XCTAssertEqual(anomaly.severity, .critical)
+        XCTAssertEqual(anomaly.title, "Timestamp anomaly")
+
+        // An unrelated Python finding is listed alongside the Swift rule, not
+        // instead of it.
+        let unrelated = try makeInventoryJSON(
+            timeline: [
+                timelineEventJSON(id: "c", kind: "created", ts: "2021-06-01T10:00:00Z"),
+                timelineEventJSON(id: "m", kind: "modified", ts: "2020-01-01T10:00:00Z"),
+            ],
+            forensicFindings: [[
+                "code": "RESIDUAL_AFTER_SCRUB", "severity": "high", "title": "Residual", "detail": "",
+                "evidence": [],
+            ]]
+        )
+        let merged = TimelineAnalyzer.build(inventory: unrelated).anomalies
+        XCTAssertEqual(merged.map(\.code), ["RESIDUAL_AFTER_SCRUB", "TIMELINE_CREATED_AFTER_MODIFIED"])
+    }
+
+    /// F4: `pipeline._perform_forensic_analysis` writes no `code` today, and the
+    /// old id formula (`[code] + eventIDs`, `eventIDs` always `[]` for a Python
+    /// finding) collapsed every codeless finding onto the literal
+    /// `"FORENSIC_FINDING"` id, so a `ForEach`/`List` over `model.anomalies` kept
+    /// only one of them and the other's (also-blank, since it fell back to the
+    /// empty `code`) title never appeared at all.
+    func testTimelineMergeGivesEachCodelessFindingItsOwnIDAndTitle() throws {
+        let inventory = try makeInventoryJSON(
+            forensicFindings: [
+                ["code": "", "severity": "high", "title": "", "detail": "First anomaly detail.", "evidence": []],
+                ["code": "", "severity": "medium", "title": "", "detail": "Second anomaly detail.", "evidence": []],
+            ]
+        )
+        let anomalies = TimelineAnalyzer.build(inventory: inventory).anomalies
+
+        XCTAssertEqual(anomalies.count, 2, "both codeless findings must survive the merge")
+        XCTAssertEqual(Set(anomalies.map(\.id)).count, 2, "each codeless finding needs its own Identifiable id")
+        XCTAssertEqual(
+            Set(anomalies.map(\.code)).count, 1,
+            "their codes collide, which is why TimelineSectionView keys the anomaly row's "
+                + "accessibility identifier on `id` rather than on `code`"
+        )
+
+        XCTAssertEqual(Set(anomalies.map(\.title)), ["First anomaly detail.", "Second anomaly detail."],
+                       "a blank title falls back to the finding's own detail text, not a blank string")
+    }
+
+    /// A title is present, so it wins over the detail fallback even when the
+    /// finding is codeless.
+    func testTimelineMergeCodelessFindingPrefersItsOwnTitleOverDetail() throws {
+        let inventory = try makeInventoryJSON(
+            forensicFindings: [[
+                "code": "", "severity": "high", "title": "Named anomaly", "detail": "Detail text.", "evidence": [],
+            ]]
+        )
+        let anomaly = try XCTUnwrap(TimelineAnalyzer.build(inventory: inventory).anomalies.first)
+        XCTAssertEqual(anomaly.title, "Named anomaly")
+    }
+
+    /// A span over five years scrolls rather than squeezing every mark into one
+    /// column, and the x domain is padded so the extremes are never on the axis.
+    func testTimelineDomainPaddingAndScrollThreshold() throws {
+        let short = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2020-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2020-02-01T00:00:00Z"),
+        ])
+        let shortModel = TimelineAnalyzer.build(inventory: short)
+        XCTAssertFalse(shortModel.isScrollable)
+        let domain = try XCTUnwrap(shortModel.paddedDomain)
+        XCTAssertLessThan(domain.lowerBound, try XCTUnwrap(shortModel.start))
+        XCTAssertGreaterThan(domain.upperBound, try XCTUnwrap(shortModel.end))
+
+        let long = try makeInventoryJSON(timeline: [
+            timelineEventJSON(id: "c", kind: "created", ts: "2005-01-01T00:00:00Z"),
+            timelineEventJSON(id: "m", kind: "modified", ts: "2021-01-01T00:00:00Z"),
+        ])
+        XCTAssertTrue(TimelineAnalyzer.build(inventory: long).isScrollable)
+    }
+
+    // MARK: Locations, software, correlation, leakage
+
+    func testExplorerLocationGroupingAndSummary() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredLocations.count, 2)
+        XCTAssertEqual(viewModel.locationsByKind.map(\.kind), [.url, .templatePath], "contract kind order")
+        XCTAssertEqual(viewModel.locationSummary.hosts, ["example.com"])
+        XCTAssertTrue(viewModel.locationSummary.usernames.isEmpty)
+
+        viewModel.criteria.query = "normal.dotm"
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_0001"], "search matches the value")
+
+        viewModel.criteria.query = "url"
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_0002"], "search matches the kind")
+    }
+
+    func testExplorerSoftwareModelFromTheFixture() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        let facts = Dictionary(uniqueKeysWithValues: viewModel.softwareFacts.map { ($0.label, $0.value) })
+        XCTAssertEqual(facts["Application"], "Microsoft Macintosh Word")
+        XCTAssertEqual(facts["App version"], "14.0000")
+        XCTAssertEqual(facts["Compatibility mode"], "14", "an integer compat mode decodes as its digits")
+        XCTAssertEqual(facts["OS guess"], "unix")
+        XCTAssertEqual(facts["Theme family"], "Office Theme")
+
+        let zip = Dictionary(uniqueKeysWithValues: viewModel.zipProducerFacts.map { ($0.label, $0.value) })
+        XCTAssertEqual(zip["Create systems"], "3")
+        XCTAssertEqual(zip["Entry dates"], "2020-01-01")
+
+        XCTAssertEqual(
+            viewModel.count(for: .software),
+            MetadataExplorerViewModel.softwareFactCount(inventory.softwareFingerprint)
+        )
+        XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
+    }
+
+    /// F6: `softwareFactCount` omitted `confidence` and `evidence`, both of which
+    /// `SoftwareSectionView` renders (`confidence` as a `softwareFacts` row,
+    /// `evidence` as its own block, like `mcIgnorable`/`xmlDeclarations`, when
+    /// non-empty). A fingerprint whose only fact was one of those two used to
+    /// count 0, so the sidebar badge and the "No software fingerprint" empty
+    /// state (gated on `count > 0`) disagreed with the section actually
+    /// rendering content.
+    func testSoftwareFactCountIncludesConfidenceAndEvidence() throws {
+        let confidenceOnly = try makeInventoryJSON(softwareFingerprint: ["confidence": "high"])
+        XCTAssertEqual(MetadataExplorerViewModel.softwareFactCount(confidenceOnly.softwareFingerprint), 1)
+
+        let evidenceOnly = try makeInventoryJSON(softwareFingerprint: ["evidence": ["compat14 namespace present"]])
+        XCTAssertEqual(MetadataExplorerViewModel.softwareFactCount(evidenceOnly.softwareFingerprint), 1)
+
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(evidenceOnly)
+        XCTAssertEqual(
+            viewModel.count(for: .software), 1,
+            "the sidebar badge must agree with the section actually having something to show"
+        )
+    }
+
+    /// The Correlation section's header states that the Before/After picker does not
+    /// apply to it. That is a claim about the data path, so it is asserted here: the
+    /// contract carries no observation-to-correlation-id link, so the list is
+    /// identical on both sides of the scrub.
+    func testExplorerCorrelationIDsAreIdenticalInBothSnapshots() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            observations: [observationJSON(id: "obs_kept", part: "word/settings.xml")],
+            correlationIDs: [
+                ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],
+                ["id": "cor_2", "kind": "rsid", "value": "00AB12", "sources": ["settings.xml"]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertTrue(viewModel.supportsSnapshots)
+
+        let before = viewModel.filteredCorrelationIDs.map(\.id)
+        viewModel.snapshot = .after
+        XCTAssertEqual(
+            viewModel.filteredCorrelationIDs.map(\.id), before,
+            "nothing links a correlation identifier to an observation, so no snapshot can narrow the list"
+        )
+        XCTAssertEqual(viewModel.count(for: .correlation), before.count)
+    }
+
+    func testExplorerCorrelationAndContentLeakageModels() throws {
+
+        let inventory = try makeInventoryJSON(
+            correlationIDs: [
+                ["id": "cor_1", "kind": "document_guid", "value": "{ABC}", "sources": ["settings.xml"]],
+                ["id": "cor_2", "kind": "rsid", "value": "00AB12", "sources": ["settings.xml", "document.xml"]],
+            ],
+            contentLeakage: [[
+                "id": "leak_1", "kind": "smartart_text", "part": "word/diagrams/data1.xml",
+                "excerpt": "Board chart: Jane Roe", "chars": 21, "scanned_by_redaction": false,
+                "action": "preserved", "source": "charts_diagrams",
+            ]]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.id), ["cor_1", "cor_2"])
+        XCTAssertEqual(viewModel.count(for: .correlation), 2)
+        viewModel.criteria.query = "rsid"
+        XCTAssertEqual(viewModel.filteredCorrelationIDs.map(\.id), ["cor_2"])
+        viewModel.criteria.query = ""
+
+        let leak = try XCTUnwrap(viewModel.filteredContentLeaks.first)
+        XCTAssertFalse(leak.scannedByRedaction, "the flag this whole section exists for")
+        XCTAssertEqual(leak.action, .preserved)
+        XCTAssertEqual(viewModel.count(for: .contentLeakage), 1)
+    }
+
+    /// F1: the Before/After snapshot picker used to be observation-only --
+    /// Identities, Locations and Content Leakage kept showing an entry that only
+    /// ever existed through a `removed` observation even after switching to
+    /// After. All three must drop it exactly as the Observations table would.
+    func testExplorerSnapshotScopesIdentitiesLocationsAndContentLeaks() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": ["idn_removed"], "timeline_refs": [], "location_refs": ["loc_removed"],
+        ]
+        // An identity observed twice: once on a part the scrub removed, once on a part
+        // it preserved. It survives into After, but narrowed to the survivor.
+        let splitRemovedObservation: [String: Any] = [
+            "id": "obs_split_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "critical", "part": "word/settings.xml", "action": "removed",
+            "identity_refs": ["idn_split"], "timeline_refs": [], "location_refs": [],
+        ]
+        let splitKeptObservation: [String: Any] = [
+            "id": "obs_split_kept", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "medium", "part": "docProps/app.xml", "action": "preserved",
+            "identity_refs": ["idn_split"], "timeline_refs": [], "location_refs": [],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            identities: [
+                identityJSON(id: "idn_kept", kind: "person", value: "Kept Author"),
+                identityJSON(id: "idn_removed", kind: "person", value: "Removed Author"),
+                identityJSON(id: "idn_split", kind: "person", value: "Partly Removed Author"),
+            ],
+            observations: [
+                observationJSON(
+                    id: "obs_kept", part: "docProps/core.xml",
+                    identityRefs: ["idn_kept"], locationRefs: ["loc_kept"]
+                ),
+                removedObservation,
+                splitRemovedObservation,
+                splitKeptObservation,
+            ],
+            locations: [
+                ["id": "loc_kept", "value": "/Users/kept/file.docx", "kind": "posix_path", "sources": ["probe"]],
+                ["id": "loc_removed", "value": "/Users/removed/file.docx", "kind": "posix_path", "sources": ["probe"]],
+            ],
+            contentLeakage: [
+                [
+                    "id": "leak_kept", "kind": "smartart_text", "part": "p1", "scanned_by_redaction": false,
+                    "action": "preserved", "source": "s",
+                ],
+                [
+                    "id": "leak_removed", "kind": "smartart_text", "part": "p2", "scanned_by_redaction": false,
+                    "action": "removed", "source": "s",
+                ],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        XCTAssertEqual(viewModel.snapshot, .before, "a scrub inventory opens on Before")
+
+        XCTAssertEqual(
+            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_removed", "idn_split"],
+            "every identity existed in the input"
+        )
+        XCTAssertEqual(Set(viewModel.filteredLocations.map(\.id)), ["loc_kept", "loc_removed"])
+        XCTAssertEqual(Set(viewModel.filteredContentLeaks.map(\.id)), ["leak_kept", "leak_removed"])
+
+        let splitBefore = try XCTUnwrap(viewModel.identityGraph.nodes.first { $0.id == "idn_split" })
+        XCTAssertEqual(splitBefore.parts, ["docProps/app.xml", "word/settings.xml"])
+        XCTAssertEqual(Set(splitBefore.observationIDs), ["obs_split_removed", "obs_split_kept"])
+        XCTAssertEqual(splitBefore.severity, .critical, "the removed observation is the most severe in Before")
+
+        viewModel.snapshot = .after
+
+        XCTAssertEqual(
+            Set(viewModel.identityGraph.nodes.map(\.id)), ["idn_kept", "idn_split"],
+            "a removed-only identity must not appear in After; a partly-removed one must"
+        )
+        XCTAssertEqual(viewModel.filteredLocations.map(\.id), ["loc_kept"])
+        XCTAssertEqual(viewModel.filteredContentLeaks.map(\.id), ["leak_kept"])
+
+        // The surviving identity is narrowed to what the output still carries: the part
+        // the scrub removed, its observation and its severity are all gone from After.
+        let splitAfter = try XCTUnwrap(viewModel.identityGraph.nodes.first { $0.id == "idn_split" })
+        XCTAssertEqual(splitAfter.parts, ["docProps/app.xml"])
+        XCTAssertEqual(splitAfter.observationIDs, ["obs_split_kept"])
+        XCTAssertEqual(splitAfter.severity, .medium, "severity follows the surviving observation only")
+    }
+
+
+    /// F1: the timeline analyzer keeps running its anomaly rules over the *whole*
+    /// timeline regardless of snapshot (filtering the rules' input would invent or
+    /// hide anomalies), but an anomaly whose only cited event is backed solely by
+    /// an out-of-snapshot observation is marked `isOutOfSnapshot` rather than
+    /// silently read as still live in that snapshot.
+    func testTimelineAnomalyMarkedOutOfSnapshotWhenItsObservationIsRemoved() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": [], "timeline_refs": ["old"], "location_refs": [],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            timeline: [timelineEventJSON(id: "old", kind: "created", ts: "1972-01-01T00:00:00Z")],
+            observations: [removedObservation]
+        )
+
+        let before = TimelineAnalyzer.build(inventory: inventory, snapshot: .before)
+        let beforeAnomaly = try XCTUnwrap(before.anomalies.first { $0.code == "TIMELINE_IMPLAUSIBLY_OLD" })
+        XCTAssertFalse(beforeAnomaly.isOutOfSnapshot, "the observation still exists in Before")
+
+        let after = TimelineAnalyzer.build(inventory: inventory, snapshot: .after)
+        XCTAssertEqual(
+            after.anomalies.map(\.code), ["TIMELINE_IMPLAUSIBLY_OLD"],
+            "the rule still runs over the whole timeline in After"
+        )
+        let afterAnomaly = try XCTUnwrap(after.anomalies.first)
+        XCTAssertTrue(
+            afterAnomaly.isOutOfSnapshot,
+            "the only observation naming event \"old\" is removed, so this anomaly has nothing left in After"
+        )
+    }
+
+    /// F7: section badges follow the current filter/snapshot, matching what the
+    /// section body itself shows -- not the inventory's raw, unfiltered totals.
+    func testSectionCountsFollowSnapshotNotRawInventoryTotals() throws {
+        let removedObservation: [String: Any] = [
+            "id": "obs_removed", "probe_id": "probe", "surface": "surface", "category": "identity",
+            "severity": "high", "part": "docProps/core.xml", "action": "removed",
+            "identity_refs": ["idn_removed"], "timeline_refs": [], "location_refs": ["loc_removed"],
+        ]
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            identities: [
+                identityJSON(id: "idn_kept", kind: "person", value: "Kept Author"),
+                identityJSON(id: "idn_removed", kind: "person", value: "Removed Author"),
+            ],
+            observations: [
+                observationJSON(
+                    id: "obs_kept", part: "docProps/core.xml",
+                    identityRefs: ["idn_kept"], locationRefs: ["loc_kept"]
+                ),
+                removedObservation,
+            ],
+            locations: [
+                ["id": "loc_kept", "value": "/Users/kept/file.docx", "kind": "posix_path", "sources": ["probe"]],
+                ["id": "loc_removed", "value": "/Users/removed/file.docx", "kind": "posix_path", "sources": ["probe"]],
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.count(for: .identities), 2)
+        XCTAssertEqual(viewModel.count(for: .locations), 2)
+        XCTAssertEqual(inventory.identities.count, 2, "sanity: the raw inventory total is unchanged")
+
+        viewModel.snapshot = .after
+
+        XCTAssertEqual(
+            viewModel.count(for: .identities), 1,
+            "the badge must follow the filtered/snapshot-scoped list, not the raw inventory count"
+        )
+        XCTAssertEqual(viewModel.count(for: .locations), 1)
+    }
+
+    /// The current engine emits no content leakage at all, so the section is empty
+    /// on real output today and must say why rather than reading as "clean".
+    func testContentLeakageIsEmptyOnCurrentEngineOutput() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_scrub")))
+        XCTAssertTrue(inventory.contentLeakage.isEmpty)
+    }
+
+    // MARK: Section counts and navigation
+
+    func testExplorerSectionCountsCoverTheS3Sections() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        XCTAssertEqual(viewModel.count(for: .identities), inventory.identities.count)
+        XCTAssertEqual(viewModel.count(for: .timeline), inventory.timeline.count)
+        XCTAssertEqual(viewModel.count(for: .locations), inventory.locations.count)
+        XCTAssertEqual(viewModel.count(for: .correlation), inventory.correlationIDs.count)
+        XCTAssertEqual(viewModel.count(for: .contentLeakage), inventory.contentLeakage.count)
+        XCTAssertGreaterThan(viewModel.count(for: .software) ?? 0, 0)
+
+        for section in ExplorerSection.allCases where section != .sessions {
+            XCTAssertTrue(section.isImplemented, "\(section.rawValue) ships in S4 or earlier")
+            XCTAssertNil(section.plannedPhase)
+        }
+        XCTAssertFalse(ExplorerSection.sessions.isImplemented)
+        XCTAssertEqual(ExplorerSection.sessions.plannedPhase, "S5")
+
+    }
+
+    /// `reveal(identityID:)` lands on Identities with that identity selected, and
+    /// clears a search that would have hidden it.
+    func testExplorerRevealIdentityTransitions() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        viewModel.section = .warnings
+        viewModel.criteria.query = "no-such-identity"
+
+        XCTAssertTrue(viewModel.reveal(identityID: "idn_0002"))
+
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0002"])
+        XCTAssertNil(viewModel.selectedSourcePart)
+        XCTAssertTrue(viewModel.criteria.isEmpty, "a reveal must not land on an empty list")
+
+        XCTAssertFalse(viewModel.reveal(identityID: "idn_missing"), "an unknown identity changes nothing")
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0002"])
+    }
+
+    /// Selecting a source part lights the identities observed there.
+    func testExplorerRevealSourcePartSelectsItsIdentities() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.reveal(sourcePart: "word/comments.xml")
+
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertEqual(viewModel.selectedSourcePart, "word/comments.xml")
+        XCTAssertEqual(viewModel.selectedIdentityIDs, ["idn_0003"])
+    }
+
+    /// An Overview category card goes to the insight section that owns the category
+    /// when it has content, and falls back to the filtered Observations table
+    /// otherwise.
+    func testExplorerCategoryCardsRouteToInsightSections() throws {
+        let inventory = try XCTUnwrap(try MetadataInventory.decode(try loadInventoryFixture("inventory_v2_inspect")))
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.revealCategory(.identity)
+        XCTAssertEqual(viewModel.section, .identities)
+        XCTAssertTrue(viewModel.criteria.isEmpty)
+
+        viewModel.revealCategory(.timestamps)
+        XCTAssertEqual(viewModel.section, .timeline)
+
+        viewModel.revealCategory(.locationsPaths)
+        XCTAssertEqual(viewModel.section, .locations)
+
+        // `container` owns no insight section, so the card still scopes the
+        // Observations table -- what every card did in S2.
+        viewModel.revealCategory(.container)
+        XCTAssertEqual(viewModel.section, .observations)
+        XCTAssertEqual(viewModel.criteria.categories, [.container])
+
+        // A category whose section is empty also falls back rather than landing on
+        // an empty insight view.
+        XCTAssertEqual(InventoryCategory.correlationIDs.insightSection, .correlation)
+        viewModel.revealCategory(.correlationIDs)
+        XCTAssertEqual(viewModel.section, .observations, "correlation_ids is empty in this inventory")
+    }
+
+    /// Search reaches the insight sections by the fields those sections are read
+    /// by, and the timeline analyzer still sees every event (its rules compare
+    /// events against each other, so filtering its input would invent anomalies).
+    func testExplorerSearchFiltersInsightSections() throws {
+        let inventory = try makeInventoryJSON(
+            identities: [
+                identityJSON(id: "idn_1", kind: "person", value: "Jane Roe", roles: ["creator"]),
+                identityJSON(id: "idn_2", kind: "email", value: "mjones@example.com"),
+            ],
+            timeline: [
+                timelineEventJSON(id: "tev_1", kind: "created", ts: "2020-01-01T00:00:00Z"),
+                timelineEventJSON(id: "tev_2", kind: "revision", ts: "2020-02-01T00:00:00Z", actor: "PriorAuthor"),
+            ]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+
+        viewModel.criteria.query = "jane"
+        XCTAssertEqual(viewModel.identityGraph.nodes.map(\.id), ["idn_1"], "identity search by value")
+
+        viewModel.criteria.query = "email"
+        XCTAssertEqual(viewModel.identityGraph.nodes.map(\.id), ["idn_2"], "identity search by kind")
+
+        viewModel.criteria.query = "priorauthor"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["tev_2"], "timeline search by actor")
+        XCTAssertEqual(viewModel.timeline.points.count, 2, "the analyzer still sees the whole timeline")
+
+        viewModel.criteria.query = "revision"
+        XCTAssertEqual(viewModel.filteredTimelinePoints.map(\.id), ["tev_2"], "timeline search by kind")
+
+        viewModel.criteria.query = ""
+        XCTAssertEqual(viewModel.filteredTimelinePoints.count, 2)
+    }
+
+    // MARK: - Metadata Explorer: security invariants
+
+    /// The explorer's own sources, read from disk relative to this test file.
+    ///
+    /// These four invariants are properties of the *code*, not of any value it
+    /// produces, so they are asserted against the source text. `#filePath` is
+    /// stable under `swift test` (the package is built in place) and the helper
+    /// fails loudly rather than silently passing if the directory ever moves.
+    private func stripComments(_ text: String) -> String {
+        // Comment lines are stripped: these invariants are about what the code
+        // does, and the doc comments explaining them naturally name the very
+        // things being banned.
+        text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+    }
+
+    /// The ranges of `text` between paired `// MARK: Metadata Explorer entry point
+    /// begin` / `... end` comments, one per pair, in order.
+    private func explorerEntryPointRanges(in text: String) -> [Range<String.Index>] {
+        let beginMarker = "// MARK: Metadata Explorer entry point begin"
+        let endMarker = "// MARK: Metadata Explorer entry point end"
+        var ranges: [Range<String.Index>] = []
+        var searchStart = text.startIndex
+        while let beginRange = text.range(of: beginMarker, range: searchStart ..< text.endIndex),
+              let endRange = text.range(of: endMarker, range: beginRange.upperBound ..< text.endIndex)
+        {
+            ranges.append(beginRange.upperBound ..< endRange.lowerBound)
+            searchStart = endRange.upperBound
+        }
+        return ranges
+    }
+
+    private func explorerEntryPointRegions(in text: String) -> [String] {
+        explorerEntryPointRanges(in: text).map { String(text[$0]) }
+    }
+
+    /// The app-wide files that may host an explorer entry point, and are therefore
+    /// scanned region-by-region rather than whole.
+    private static let explorerEntryPointHostFiles = [
+        "ContentView.swift",       // the "Explore Metadata" toolbar and list-row buttons
+        "MarcutApp.swift",         // the "Explore Metadata…" menu command (⌘⇧E)
+        "DocumentRedactionViewModel.swift", // no entry point today; guarded so one cannot appear unmarked
+    ]
+
+    private func explorerSourceFiles() throws -> [(name: String, text: String)] {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourcesRoot = testsDirectory
+            .deletingLastPathComponent()      // Tests/
+            .deletingLastPathComponent()      // MarcutApp/
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+        let explorerRoot = sourcesRoot.appendingPathComponent("MetadataExplorer", isDirectory: true)
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(at: explorerRoot, includingPropertiesForKeys: nil),
+            "MetadataExplorer sources not found at \(explorerRoot.path)"
+        )
+        var files: [(String, String)] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let code = try stripComments(String(contentsOf: url, encoding: .utf8))
+            files.append((url.lastPathComponent, code))
+        }
+        XCTAssertGreaterThan(files.count, 8, "expected the explorer's sources, found \(files.count) file(s)")
+
+        // The explorer's entry points also live outside MetadataExplorer/: the
+        // "Explore Metadata" toolbar/list-row buttons in ContentView.swift and the
+        // "Explore Metadata…" menu command (⌘⇧E) in MarcutApp.swift. Those two
+        // files are otherwise far too large and general-purpose to scan whole (F7)
+        // -- most of their content has nothing to do with the explorer and would
+        // produce meaningless false positives/negatives on these invariants -- so
+        // only the regions marked `// MARK: Metadata Explorer entry point
+        // begin/end` are scanned. DocumentRedactionViewModel.swift carries no entry
+        // point today (the launcher lives in MetadataExplorer/
+        // MetadataExplorerLauncher.swift, which is scanned whole) and is listed only
+        // so `testExplorerEntryPointsAllLieInsideMarkedRegions` catches one being
+        // added there unmarked.
+        for name in Self.explorerEntryPointHostFiles {
+            let url = sourcesRoot.appendingPathComponent(name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let regions = explorerEntryPointRegions(in: text)
+            for (index, region) in regions.enumerated() {
+                files.append(("\(name) (entry point \(index + 1))", stripComments(region)))
+            }
+        }
+        XCTAssertGreaterThan(
+            files.count, 10,
+            "expected the explorer's sources plus at least one marked entry point region"
+        )
+        return files
+    }
+
+    /// R10: untrusted document metadata is never handed to a web engine.
+    /// F8: `hoveredPointID` must live on the small `TimelineChartView` child, not
+    /// on `TimelineSectionView` itself -- state on the section would re-evaluate
+    /// the anomaly list and the "Could not place on axis" table on every mouse
+    /// move over the chart, even though neither reads it. Asserted by reading the
+    /// source, the same technique the security invariants below use, since this
+    /// suite hosts no live SwiftUI hierarchy to hover over.
+    func testTimelineHoverStateIsScopedToItsChartChildView() throws {
+        let file = try explorerSourceFiles().first { $0.name == "TimelineSectionView.swift" }
+        let text = try XCTUnwrap(file?.text, "expected TimelineSectionView.swift among the explorer sources")
+
+        guard let sectionStart = text.range(of: "struct TimelineSectionView: View {"),
+              let chartViewStart = text.range(of: "struct TimelineChartView: View {")
+        else {
+            XCTFail("expected both TimelineSectionView and its TimelineChartView child")
+            return
+        }
+        let sectionBody = text[sectionStart.upperBound ..< chartViewStart.lowerBound]
+        XCTAssertFalse(
+            sectionBody.contains("@State"),
+            "TimelineSectionView must hold no @State of its own -- hover belongs on TimelineChartView"
+        )
+
+        let chartViewBody = text[chartViewStart.upperBound...]
+        XCTAssertTrue(
+            chartViewBody.contains("@State private var hoveredPointID"),
+            "TimelineChartView must own the hover state that used to live on the whole section"
+        )
+    }
+
+    func testExplorerContainsNoWebView() throws {
+        for file in try explorerSourceFiles() {
+            XCTAssertFalse(file.text.contains("WKWebView"), "\(file.name) references WKWebView")
+            XCTAssertFalse(file.text.contains("import WebKit"), "\(file.name) imports WebKit")
+        }
+    }
+
+    /// Nothing in the explorer builds markup out of report values -- every value
+    /// reaches the screen as a Swift String in a Text.
+    func testExplorerBuildsNoHTML() throws {
+        for file in try explorerSourceFiles() {
+            for marker in ["<html", "<div", "<span", "innerHTML", "loadHTMLString"] {
+                XCTAssertFalse(
+                    file.text.lowercased().contains(marker),
+                    "\(file.name) appears to build HTML (\(marker))"
+                )
+            }
+        }
+    }
+
+    /// N4: the marker regions are only as good as their coverage -- an entry point
+    /// added outside a marked region would simply not be scanned, and every
+    /// invariant above would pass vacuously for it. Every occurrence of
+    /// `openMetadataExplorer` / `MetadataExplorerLauncher` in the app-wide host
+    /// files must therefore lie inside a `// MARK: Metadata Explorer entry point
+    /// begin/end` pair.
+    func testExplorerEntryPointsAllLieInsideMarkedRegions() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourcesRoot = testsDirectory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+
+        var totalOccurrences = 0
+        for name in Self.explorerEntryPointHostFiles {
+            let url = sourcesRoot.appendingPathComponent(name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let markedRanges = explorerEntryPointRanges(in: text)
+
+            for token in ["openMetadataExplorer", "MetadataExplorerLauncher"] {
+                var searchStart = text.startIndex
+                while let found = text.range(of: token, range: searchStart ..< text.endIndex) {
+                    totalOccurrences += 1
+                    let line = text[..<found.lowerBound].split(
+                        separator: "\n", omittingEmptySubsequences: false
+                    ).count
+                    XCTAssertTrue(
+                        markedRanges.contains { $0.contains(found.lowerBound) },
+                        "\(name):\(line) uses \(token) outside a `// MARK: Metadata Explorer entry point "
+                            + "begin/end` region, so the explorer's security invariants never scan it"
+                    )
+                    searchStart = found.upperBound
+                }
+            }
+        }
+        XCTAssertGreaterThan(totalOccurrences, 0, "expected at least one explorer entry point in the host files")
+    }
+
+    /// N4 residual: `explorerEntryPointHostFiles` is a hand-maintained list of the
+    /// files outside `MetadataExplorer/` that may host an entry point. A new
+    /// caller added to some other file would never be added to that list and
+    /// would therefore never be scanned by the invariants above -- the same gap
+    /// N4 closed for markers *within* a listed file, but one level up. This greps
+    /// every Swift source outside `MetadataExplorer/` for the same two
+    /// entry-point tokens and asserts every hit lands in a file already on the
+    /// list, so an unlisted host fails this test instead of silently going
+    /// unscanned.
+    func testExplorerEntryPointHostFileListIsExhaustive() throws {
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let sourcesRoot = testsDirectory
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/MarcutApp", isDirectory: true)
+        let explorerRoot = sourcesRoot.appendingPathComponent("MetadataExplorer", isDirectory: true)
+
+        let enumerator = try XCTUnwrap(
+            FileManager.default.enumerator(at: sourcesRoot, includingPropertiesForKeys: nil)
+        )
+        var unlisted: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            guard !url.path.hasPrefix(explorerRoot.path) else { continue }
+            let name = url.lastPathComponent
+            guard !Self.explorerEntryPointHostFiles.contains(name) else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for token in ["openMetadataExplorer", "MetadataExplorerLauncher"] where text.contains(token) {
+                unlisted.append("\(name) references \(token)")
+            }
+        }
+        XCTAssertTrue(
+            unlisted.isEmpty,
+            "found an explorer entry point outside the hardcoded host-file list, so it is never scanned by "
+                + "the security invariants: \(unlisted.joined(separator: ", "))"
+        )
+    }
+
+    /// Every filesystem path the explorer derives from report JSON goes through
+    /// `ReportPathContainment`, and the S2 explorer opens nothing with NSWorkspace
+    /// (the report viewer, not the explorer, is what opens exported binaries).
+    /// F7 (review): the exact invariant is narrower than "opens nothing" -- the
+    /// explorer's Share action legitimately reveals a report file in Finder via
+    /// `NSWorkspace.shared.activateFileViewerSelecting` on a URL that already
+    /// resolved through `ReportPathContainment`/the store (`shareMetadataReportWithDisclosure`'s
+    /// `NSWorkspace.shared.activateFileViewerSelecting([url])` fallback when no
+    /// window is available to host the share picker). What must never appear is
+    /// `NSWorkspace.shared.open`, which launches/executes the target rather than
+    /// merely revealing it in Finder.
+    func testExplorerDerivesNoUncheckedPathsAndOpensNothing() throws {
+        // Security/ is the containment and burn implementation itself: it is the one
+        // place allowed to compose a path, which is the whole point of extracting it.
+        let callers = try explorerSourceFiles()
+            .filter { $0.name != "ReportPathContainment.swift" && $0.name != "ReportBurner.swift" }
+        var sawActivateFileViewerSelecting = false
+        for file in callers {
+            XCTAssertFalse(
+                file.text.contains("appendingPathComponent"),
+                "\(file.name) builds a path directly; report-derived paths must go through ReportPathContainment"
+            )
+            XCTAssertFalse(
+                file.text.contains("NSWorkspace.shared.open"),
+                "\(file.name) launches a file with NSWorkspace.shared.open; the explorer may only reveal a "
+                    + "containment-checked report file with activateFileViewerSelecting, never open/execute it"
+            )
+            if file.text.contains("NSWorkspace.shared.activateFileViewerSelecting") {
+                sawActivateFileViewerSelecting = true
+            }
+        }
+        XCTAssertTrue(
+            sawActivateFileViewerSelecting,
+            "expected the explorer's Share fallback to reveal a report file via activateFileViewerSelecting"
+        )
+    }
+
+    /// S4 extends the explorer's security invariants to the part inspector, which is
+    /// the first place the explorer reads bytes a document put on disk.
+    ///
+    /// The behavioural half of these rules lives in the `PartPreviewDecider` tests
+    /// above (SVG/EMF refused as images, PNG accepted by its bytes and not its
+    /// name). This half is structural, and catches the cases a future edit could
+    /// reintroduce without failing those: an `export_path` read without containment,
+    /// an image decoder called from somewhere other than the one guarded branch, or
+    /// a vector format added to the raster allow-list.
+    func testPartInspectorReadsBytesOnlyThroughContainmentAndTheRasterAllowList() throws {
+        let files = try explorerSourceFiles()
+
+        for file in files where file.text.contains("exportPath") {
+            XCTAssertTrue(
+                file.text.contains("ReportPathContainment"),
+                "\(file.name) reads a report-supplied export_path without resolving it through "
+                    + "ReportPathContainment"
+            )
+        }
+
+        let decoderFiles = files.filter { $0.text.contains("NSImage(data:") }
+        XCTAssertEqual(
+            decoderFiles.map(\.name), ["PartPreviewView.swift"],
+            "only the part inspector may hand bytes to an image decoder, and only in its "
+                + "magic-byte-verified branch"
+        )
+
+        let decider = try XCTUnwrap(files.first { $0.name == "PartPreviewView.swift" }?.text)
+        for refused in ["svg", "emf", "wmf", "pdf"] {
+            XCTAssertFalse(
+                decider.contains("case \(refused)\n"),
+                "\(refused) must not be a member of RasterPreviewFormat -- it is not a still-image "
+                    + "format the explorer renders"
+            )
+        }
+
+        XCTAssertEqual(
+            Set(RasterPreviewFormat.allCases.map(\.rawValue)), ["png", "jpeg", "gif", "tiff", "bmp"],
+            "the raster allow-list is deliberately short; widening it is a security decision"
+        )
+    }
+
+    private func decodePackagePart(_ json: [String: Any]) throws -> InventoryPackagePart {
+
+        let data = try JSONSerialization.data(withJSONObject: json)
+        return try JSONDecoder().decode(InventoryPackagePart.self, from: data)
+    }
+
+    private func inventoryFixtureJSON(_ name: String) throws -> [String: Any] {
+        let data = try loadInventoryFixture(name)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    // MARK: - Metadata Explorer: S4 Package section
+
+    private func packagePartJSON(
+        name: String,
+        size: Int = 100,
+        kind: String = "other",
+        contentType: String? = nil,
+        textExcerpt: String? = nil,
+        exportPath: String? = nil,
+        mediaFormat: String? = nil,
+        nestedDepth: Int = 0
+    ) -> [String: Any] {
+        var json: [String: Any] = [
+            "name": name, "size": size, "kind": kind, "nested_depth": nestedDepth,
+            "sha256": "deadbeef", "zip": ["compress_type": 8],
+        ]
+        if let contentType { json["content_type"] = contentType }
+        if let textExcerpt { json["text_excerpt"] = textExcerpt }
+        if let exportPath { json["export_path"] = exportPath }
+        if let mediaFormat { json["media_format"] = mediaFormat }
+        return json
+    }
+
+    private func packageSideJSON(_ parts: [[String: Any]]) -> [String: Any] {
+        ["parts": parts, "part_count": parts.count, "total_bytes": 0, "nested_packages": []]
+    }
+
+    /// The tree is built by splitting each flat contract name on "/", and a nested
+    /// package's own parts (`outer!inner/path`) hang underneath the part that
+    /// contains them rather than appearing as siblings at the package root.
+    func testPackageTreeBuildsFoldersAndNestedPackages() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "[Content_Types].xml", kind: "content_types"),
+                packagePartJSON(name: "word/document.xml", kind: "document"),
+                packagePartJSON(name: "word/media/image1.png", kind: "media"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin", kind: "embedding"),
+                packagePartJSON(name: "word/embeddings/oleObject1.bin!word/document.xml", nestedDepth: 1),
+            ])]
+        )
+        let tree = PackageTreeBuilder.build(
+            package: inventory.package, diff: nil, observations: [], snapshot: .before
+        )
+
+        // Folders sort before files, each alphabetically -- a file browser's order,
+        // not the order the inventory happened to list its entries in.
+        XCTAssertEqual(tree.roots.map(\.name), ["word", "[Content_Types].xml"])
+
+        let word = try XCTUnwrap(tree.roots.first { $0.name == "word" })
+        XCTAssertTrue(word.isFolder)
+        XCTAssertEqual(word.children?.map(\.name), ["embeddings", "media", "document.xml"])
+
+        let ole = try XCTUnwrap(tree.node(forPart: "word/embeddings/oleObject1.bin"))
+        XCTAssertTrue(ole.isNestedPackage, "a part with parts inside it is drawn as a subtree")
+        let nestedDocument = try XCTUnwrap(ole.children?.first { $0.name == "word" }?.children?.first)
+        XCTAssertEqual(nestedDocument.partName, "word/embeddings/oleObject1.bin!word/document.xml")
+        XCTAssertEqual(nestedDocument.nestedDepth, 1)
+
+        XCTAssertEqual(
+            tree.ancestorIDs(ofPart: "word/media/image1.png"), ["word", "word/media"],
+            "selecting a part must be able to expand exactly the folders above it"
+        )
+    }
+
+    func testPackageTreeSplitsNestedNamesOnTheBangSeparator() {
+        let plain = PackageTreeBuilder.segments(of: "word/media/image1.png")
+        XCTAssertEqual(plain.segments, ["word", "media", "image1.png"])
+        XCTAssertTrue(plain.nestedPackageIndices.isEmpty)
+
+        let nested = PackageTreeBuilder.segments(of: "word/embeddings/o.bin!word/document.xml")
+        XCTAssertEqual(nested.segments, ["word", "embeddings", "o.bin", "word", "document.xml"])
+        XCTAssertEqual(nested.nestedPackageIndices, [2], "the entry before the ! is the nested package")
+    }
+
+    /// Each part carries what the contract's `diff` says the scrub did to it.
+    func testPackageTreeDiffBadges() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml", size: 1000),
+                    packagePartJSON(name: "docProps/thumbnail.jpeg", size: 500),
+                    packagePartJSON(name: "word/settings.xml", size: 300),
+                ]),
+                "post": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml", size: 800),
+                    packagePartJSON(name: "word/settings.xml", size: 300),
+                    packagePartJSON(name: "word/people.xml", size: 90),
+                ]),
+            ],
+            diff: [
+                "added": ["word/people.xml"],
+                "removed": ["docProps/thumbnail.jpeg"],
+                "changed": [["name": "word/document.xml", "size_before": 1000, "size_after": 800, "xml": [:]]],
+            ]
+        )
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .after
+        )
+
+        XCTAssertEqual(after.node(forPart: "word/people.xml")?.diff, .added)
+        XCTAssertEqual(after.node(forPart: "docProps/thumbnail.jpeg")?.diff, .removed)
+        XCTAssertEqual(after.node(forPart: "word/document.xml")?.diff, .changed(delta: -200))
+        XCTAssertEqual(after.node(forPart: "word/settings.xml")?.diff, .unchanged)
+
+        XCTAssertEqual(PackageTreeBuilder.Diff.added.badge, "+ added")
+        XCTAssertEqual(PackageTreeBuilder.Diff.removed.badge, "− removed")
+        XCTAssertEqual(PackageTreeBuilder.Diff.changed(delta: -200).badge, "Δ −200 B")
+        XCTAssertEqual(PackageTreeBuilder.Diff.changed(delta: 12).badge, "Δ +12 B")
+        XCTAssertNil(PackageTreeBuilder.Diff.unchanged.badge, "an unchanged part carries no badge")
+    }
+
+    /// Before is the input package: what the scrub removed is present and ordinary,
+    /// what it added does not exist yet. After is the output plus the removed parts,
+    /// which the view strikes through rather than the builder dropping.
+    func testPackageTreeBeforeAfterVisibility() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            package: [
+                "pre": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml"),
+                    packagePartJSON(name: "docProps/thumbnail.jpeg"),
+                ]),
+                "post": packageSideJSON([
+                    packagePartJSON(name: "word/document.xml"),
+                    packagePartJSON(name: "word/people.xml"),
+                ]),
+            ],
+            diff: ["added": ["word/people.xml"], "removed": ["docProps/thumbnail.jpeg"], "changed": []]
+        )
+
+        let before = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .before
+        )
+        XCTAssertEqual(
+            Set(before.parts.keys), ["word/document.xml", "docProps/thumbnail.jpeg"],
+            "Before shows the removed part and hides the added one"
+        )
+        XCTAssertEqual(before.node(forPart: "docProps/thumbnail.jpeg")?.diff, .removed)
+
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff, observations: [], snapshot: .after
+        )
+        XCTAssertEqual(
+            Set(after.parts.keys),
+            ["word/document.xml", "word/people.xml", "docProps/thumbnail.jpeg"],
+            "After shows the added part and keeps the removed one visible, struck through"
+        )
+    }
+
+    /// A row's severity dot is the most severe observation on that part in the
+    /// current snapshot, and a folder carries the worst of its descendants.
+    func testPackageTreeSeverityJoinFollowsTheSnapshot() throws {
+        let inventory = try makeInventoryJSON(
+            mode: "scrub",
+            observations: [
+                [
+                    "id": "obs_medium", "probe_id": "p", "surface": "s", "category": "identity",
+                    "severity": "medium", "part": "word/document.xml", "action": "preserved",
+                    "identity_refs": [], "timeline_refs": [], "location_refs": [],
+                ],
+                [
+                    "id": "obs_critical", "probe_id": "p", "surface": "s", "category": "identity",
+                    "severity": "critical", "part": "word/document.xml", "action": "removed",
+                    "identity_refs": [], "timeline_refs": [], "location_refs": [],
+                ],
+            ],
+            package: [
+                "pre": packageSideJSON([packagePartJSON(name: "word/document.xml")]),
+                "post": packageSideJSON([packagePartJSON(name: "word/document.xml")]),
+            ]
+        )
+
+        let before = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff,
+            observations: inventory.observations, snapshot: .before
+        )
+        XCTAssertEqual(before.node(forPart: "word/document.xml")?.severity, .critical)
+        XCTAssertEqual(
+            before.roots.first { $0.name == "word" }?.severity, .critical,
+            "a folder shows the worst severity underneath it"
+        )
+
+        let after = PackageTreeBuilder.build(
+            package: inventory.package, diff: inventory.diff,
+            observations: inventory.observations, snapshot: .after
+        )
+        XCTAssertEqual(
+            after.node(forPart: "word/document.xml")?.severity, .medium,
+            "the critical observation was removed by the scrub, so it does not colour the After row"
+        )
+    }
+
+    // MARK: Part preview decision
+
+    /// PNG magic bytes with a name and a declared media format that both lie.
+    func testPartPreviewAcceptsRasterByMagicBytesNotByName() throws {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00])
+        XCTAssertEqual(PartPreviewDecider.rasterFormat(of: png), .png)
+
+        let part = try decodePackagePart(packagePartJSON(
+            name: "word/media/oleObject1.bin", kind: "media", mediaFormat: "emf"
+        ))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: part, data: png), .image(.png),
+            "the bytes decide, not the extension and not the contract's declared media_format"
+        )
+    }
+
+    func testPartPreviewRefusesSVGAndMetafilesAsImages() throws {
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><script/></svg>".utf8)
+        let emf = Data([0x01, 0x00, 0x00, 0x00, 0x6C, 0x00, 0x00, 0x00])
+        let wmf = Data([0xD7, 0xCD, 0xC6, 0x9A, 0x00, 0x00])
+
+        for bytes in [svg, emf, wmf] {
+            XCTAssertNil(PartPreviewDecider.rasterFormat(of: bytes), "not a raster format the explorer renders")
+        }
+
+        // An SVG is XML, so it is shown as text; a metafile is an instruction stream
+        // and is shown as hex. Neither is ever handed to an image decoder.
+        let svgPart = try decodePackagePart(packagePartJSON(
+            name: "word/media/image1.svg", kind: "media", contentType: "image/svg+xml", mediaFormat: "svg"
+        ))
+        XCTAssertEqual(PartPreviewDecider.mode(for: svgPart, data: svg), .text)
+
+        let emfPart = try decodePackagePart(packagePartJSON(
+            name: "word/media/image2.emf", kind: "media", mediaFormat: "emf"
+        ))
+        XCTAssertEqual(PartPreviewDecider.mode(for: emfPart, data: emf), .hex)
+    }
+
+    func testPartPreviewRefusesAnOversizedImage() throws {
+        let part = try decodePackagePart(packagePartJSON(name: "word/media/huge.png", kind: "media"))
+        var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        data.append(Data(count: PartPreviewDecider.maximumImageBytes))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: part, data: data), .hex,
+            "past the size cap the explorer summarizes the bytes rather than decoding them"
+        )
+    }
+
+    /// With no exported bytes -- the common case today, since the engine does not
+    /// write `export_path` yet -- the decision falls back to what the inventory says
+    /// the part is.
+    func testPartPreviewFallsBackToTheInventoryWhenNothingWasExported() throws {
+        let xml = try decodePackagePart(packagePartJSON(name: "word/settings.xml", kind: "settings"))
+        XCTAssertEqual(PartPreviewDecider.mode(for: xml, data: nil), .text)
+
+        let media = try decodePackagePart(packagePartJSON(name: "word/media/image1.png", kind: "media"))
+        XCTAssertEqual(PartPreviewDecider.mode(for: media, data: nil), .hex)
+
+        let excerpted = try decodePackagePart(packagePartJSON(
+            name: "word/oddity.dat", kind: "other", textExcerpt: "hello"
+        ))
+        XCTAssertEqual(
+            PartPreviewDecider.mode(for: excerpted, data: nil), .text,
+            "the engine only excerpts parts it decoded as text"
+        )
+    }
+
+    // MARK: export_path containment
+
+    /// Every `export_path` is resolved through `ReportPathContainment` against the
+    /// report's own directory. A path that escapes it is not read, and neither is an
+    /// absolute one.
+    func testPackageExportPathMustStayInsideTheReportDirectory() throws {
+        let reportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: reportDirectory) }
+        let exported = reportDirectory.appendingPathComponent("part.xml")
+        try Data("<x>hello</x>".utf8).write(to: exported)
+
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/ok.xml", kind: "settings", exportPath: "part.xml"),
+                packagePartJSON(name: "word/escape.xml", kind: "settings", exportPath: "../../../etc/passwd"),
+                packagePartJSON(name: "word/absolute.xml", kind: "settings", exportPath: "/etc/passwd"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(reportDirectory: { reportDirectory }))
+        viewModel.apply(inventory)
+
+        let tree = viewModel.packageTree
+        let ok = try XCTUnwrap(tree.parts["word/ok.xml"])
+        XCTAssertEqual(viewModel.exportURL(forPart: ok)?.lastPathComponent, "part.xml")
+
+        for name in ["word/escape.xml", "word/absolute.xml"] {
+            let part = try XCTUnwrap(tree.parts[name])
+            XCTAssertNil(viewModel.exportURL(forPart: part), "\(name) escapes the report directory")
+            if case let .failure(message) = viewModel.loadExportedText(forPart: part) {
+                XCTAssertFalse(message.isEmpty)
+            } else {
+                XCTFail("\(name) must not be readable")
+            }
+        }
+
+        if case let .success(text) = viewModel.loadExportedText(forPart: ok) {
+            XCTAssertEqual(text, "<x>hello</x>")
+        } else {
+            XCTFail("the contained export must load")
+        }
+    }
+
+    /// With no report directory at all there is nothing to resolve against, so no
+    /// export is readable -- the inspector falls back to the inventory's excerpt.
+    func testPackageExportPathIsUnreadableWithoutAReportDirectory() throws {
+        let inventory = try makeInventoryJSON(
+            package: ["pre": packageSideJSON([
+                packagePartJSON(name: "word/ok.xml", kind: "settings", exportPath: "part.xml"),
+            ])]
+        )
+        let viewModel = makeExplorerViewModel()
+        viewModel.apply(inventory)
+        let part = try XCTUnwrap(viewModel.packageTree.parts["word/ok.xml"])
+        XCTAssertNil(viewModel.exportURL(forPart: part))
+        XCTAssertFalse(viewModel.canRevealPartInFinder)
+    }
+
+    // MARK: Scrubbed-output actions
+
+    func testScrubbedOutputActionsAreGatedOnHavingOne() throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+
+        let withoutOutput = makeExplorerViewModel()
+        withoutOutput.apply(inventory)
+        XCTAssertFalse(withoutOutput.canOpenScrubbedOutput)
+        XCTAssertFalse(withoutOutput.canReinspectScrubbedOutput)
+        withoutOutput.openScrubbedOutput()
+        XCTAssertNotNil(
+            withoutOutput.packageActionMessage,
+            "the action explains itself rather than silently doing nothing"
+        )
+
+        let url = URL(fileURLWithPath: "/tmp/scrubbed.docx")
+        var revealed: [URL] = []
+        let withOutput = makeExplorerViewModel(actions: ExplorerActions(
+            revealInFinder: { revealed.append($0) },
+            scrubbedOutputURL: { url },
+            reinspectScrubbedOutput: { true }
+        ))
+        withOutput.apply(inventory)
+        XCTAssertTrue(withOutput.canOpenScrubbedOutput)
+        XCTAssertTrue(withOutput.canReinspectScrubbedOutput)
+        withOutput.openScrubbedOutput()
+        XCTAssertEqual(revealed, [url])
+        XCTAssertNil(withOutput.packageActionMessage)
+    }
+
+    func testReinspectReportsFailureRatherThanSilentlyDoingNothing() async throws {
+        let inventory = try makeInventoryJSON(mode: "scrub")
+        let viewModel = makeExplorerViewModel(actions: ExplorerActions(
+            scrubbedOutputURL: { URL(fileURLWithPath: "/tmp/scrubbed.docx") },
+            reinspectScrubbedOutput: { false }
+        ))
+        viewModel.apply(inventory)
+
+        await viewModel.reinspectScrubbedOutput()
+
+        XCTAssertFalse(viewModel.isReinspecting)
+        XCTAssertNotNil(viewModel.packageActionMessage)
+    }
+
+    /// The re-inspect path runs the inspect bridge call over an arbitrary file and
+    /// registers the result as a `.postScrubInspect` ("Verification") record,
+    /// leaving the document's own inspect/scrub records and report URLs alone.
+    func testReinspectRegistersAPostScrubInspectRecord() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let scrubbed = tempDir.appendingPathComponent("Scrubbed.docx")
+        try Data("not really a docx".utf8).write(to: scrubbed)
+
+        let defaults = RedactionCharacterizationHarness.makeDefaults()
+        let viewModel = RedactionCharacterizationHarness.makeViewModel(defaults: defaults)
+        let runner = RecordingRedactionRunner()
+        runner.reportScript = .init(report: try inventoryFixtureJSON("inventory_v2_inspect"))
+        viewModel.runnerProvider = { runner }
+
+        let item = createTestDocumentItem()
+        viewModel.items = [item]
+        item.metadataReportOutputURL = URL(fileURLWithPath: "/tmp/original-report.json")
+
+        let ok = await viewModel.processRunner.generateMetadataReport(
+            forFileAt: scrubbed,
+            item: item,
+            kind: .postScrubInspect,
+            runner: runner
+        )
+        defer { FileAccessCoordinator.shared.clearMetadataReportCache() }
+
+        XCTAssertTrue(ok)
+        let record = try XCTUnwrap(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .postScrubInspect),
+            "the verification run must be recorded under its own kind"
+        )
+        XCTAssertEqual(record.scrubbedOutputURL, scrubbed)
+        XCTAssertNil(
+            viewModel.metadataInventoryStore.record(for: item.id, kind: .inspect),
+            "a verification pass must not masquerade as the document's own inspection"
+        )
+        XCTAssertEqual(
+            item.metadataReportOutputURL?.lastPathComponent, "original-report.json",
+            "the row still points at the report the user asked for"
+        )
+        XCTAssertEqual(MetadataInventoryStore.Kind.postScrubInspect.title, "Verification")
+        XCTAssertEqual(
+            runner.recorder.events.filter { $0.method == "inspectMetadataAsync" }.first?.args.first,
+            scrubbed.path,
+            "the bridge call must target the scrubbed file, not the original input"
+        )
     }
 }
 
