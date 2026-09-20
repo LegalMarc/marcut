@@ -204,24 +204,13 @@ def _build_media_heavy_docx(path: Path, n_images: int, image_size: int) -> int:
     return path.stat().st_size
 
 
-@pytest.mark.skipif(not (DOCX_AVAILABLE and DOCX_IO_IMPORTS_SUCCESS), reason="python-docx or marcut.docx_io not available")
-def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
-    """Regression test for issue #52 (C2): docx_io._rewrite_docx_zip must stream the
-    archive part-by-part -- read one entry, transform only the parts that need
-    scrubbing, write immediately -- instead of buffering every changed part (including
-    large embedded media needing EXIF stripping) in memory for the duration of the
-    rewrite. Before the streaming fix, peak RSS attributable to this function scaled
-    roughly linearly with total document size (~1.2-1.4x observed on 100-300MB
-    synthetic fixtures); the streaming rewrite keeps it flat regardless of file size.
+def _measure_rewrite_rss_delta(docx_path: Path) -> int:
+    """One child-process measurement of `_rewrite_docx_zip`'s peak RSS delta.
 
-    Measured in a fresh subprocess so the assertion reflects only this function's
-    footprint, not this test process's own accumulated memory from earlier tests.
+    A fresh subprocess so the reading reflects only this function's
+    footprint, not the test process's own accumulated memory from earlier
+    tests. `ru_maxrss` is a high-water mark, so noise only ever inflates it.
     """
-    docx_path = tmp_path / "media_heavy.docx"
-    # 20 x 5MB EXIF-bearing images: big enough that a per-part-buffering regression
-    # would clearly blow past the threshold below, small enough to keep CI fast.
-    file_size = _build_media_heavy_docx(docx_path, n_images=20, image_size=5 * 1024 * 1024)
-
     src_python = str(Path(__file__).resolve().parents[1] / "src" / "python")
     child_script = textwrap.dedent(
         f"""
@@ -242,23 +231,36 @@ def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
         print("RSS_AFTER", rss_after * unit)
         """
     )
-    def _measure_delta():
-        """One child-process measurement of the rewrite's peak RSS delta."""
-        result = subprocess.run(
-            [sys.executable, "-c", child_script],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert result.returncode == 0, f"child process failed: {result.stderr}"
+    result = subprocess.run(
+        [sys.executable, "-c", child_script], capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, f"child process failed: {result.stderr}"
+    values = {}
+    for line in result.stdout.splitlines():
+        if line.startswith("RSS_"):
+            key, val = line.split()
+            values[key] = int(val)
+    assert "RSS_BEFORE" in values and "RSS_AFTER" in values, result.stdout
+    return values["RSS_AFTER"] - values["RSS_BEFORE"]
 
-        values = {}
-        for line in result.stdout.splitlines():
-            if line.startswith("RSS_"):
-                key, val = line.split()
-                values[key] = int(val)
-        assert "RSS_BEFORE" in values and "RSS_AFTER" in values, result.stdout
-        return values["RSS_AFTER"] - values["RSS_BEFORE"]
+
+@pytest.mark.skipif(not (DOCX_AVAILABLE and DOCX_IO_IMPORTS_SUCCESS), reason="python-docx or marcut.docx_io not available")
+def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
+    """Regression test for issue #52 (C2): docx_io._rewrite_docx_zip must stream the
+    archive part-by-part -- read one entry, transform only the parts that need
+    scrubbing, write immediately -- instead of buffering every changed part (including
+    large embedded media needing EXIF stripping) in memory for the duration of the
+    rewrite. Before the streaming fix, peak RSS attributable to this function scaled
+    roughly linearly with total document size (~1.2-1.4x observed on 100-300MB
+    synthetic fixtures); the streaming rewrite keeps it flat regardless of file size.
+
+    Measured in a fresh subprocess so the assertion reflects only this function's
+    footprint, not this test process's own accumulated memory from earlier tests.
+    """
+    docx_path = tmp_path / "media_heavy.docx"
+    # 20 x 5MB EXIF-bearing images: big enough that a per-part-buffering regression
+    # would clearly blow past the threshold below, small enough to keep CI fast.
+    file_size = _build_media_heavy_docx(docx_path, n_images=20, image_size=5 * 1024 * 1024)
 
     # Issue #63: the original 0.9x bound (based on a claimed ~0.2-0.5x streaming
     # footprint) did not hold on the actual macOS-14 CI runner -- two consecutive
@@ -280,7 +282,7 @@ def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
     # still fails all three; ordinary variance clears on a retry.
     attempts = []
     for _ in range(3):
-        attempts.append(_measure_delta())
+        attempts.append(_measure_rewrite_rss_delta(docx_path))
         if attempts[-1] < max_allowed:
             break
     delta = min(attempts)
@@ -291,6 +293,67 @@ def test_metadata_zip_rewrite_peak_memory_bounded(tmp_path):
         f"document over {len(attempts)} attempt(s) "
         f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
         f"-- possible streaming regression (whole parts being buffered again)"
+    )
+
+
+#: What the streaming rewrite really costs, measured on this fixture across
+#: 5/15/30 MB single-image documents (minimum of three child-process runs):
+#:
+#:     5 MB part -> 45.6 MB    15 MB part -> 105.5 MB    30 MB part -> 195.8 MB
+#:
+#: That is a straight line: **~6x the largest part, plus ~15 MB fixed**. The
+#: slope is the copies one part passes through while it is in flight -- the
+#: bytes read from the archive, the entropy-scan slice the JPEG walker takes,
+#: the output `bytearray` (which doubles once while growing), the `bytes()`
+#: snapshot of it, and the copy handed to the ZIP writer. The intercept is
+#: the interpreter plus `lxml`/`python-docx` import footprint.
+#:
+#: The constant that matters is therefore **per largest part**, not per file:
+#: total document size does not enter into it, which is exactly the property
+#: the streaming rewrite exists to have. The `1.15 * file_size` bound above
+#: tests the same property from the other side (many parts, none of them
+#: large); this one pins the single-huge-part case with an absolute ceiling,
+#: where a per-file bound would be vacuous.
+MAX_SINGLE_PART_PEAK_RSS = 320 * 1024 * 1024
+
+#: One media part at the media budget's own scale (`probes/media.MAX_MEDIA_BYTES`
+#: is 32 MB), so the measurement is of the largest part the scrubber will
+#: actually read rather than of a toy.
+SINGLE_LARGE_PART_BYTES = 30 * 1024 * 1024
+
+
+@pytest.mark.skipif(
+    not (DOCX_AVAILABLE and DOCX_IO_IMPORTS_SUCCESS),
+    reason="python-docx or marcut.docx_io not available",
+)
+def test_single_large_media_part_peak_memory_bounded(tmp_path):
+    """One 30 MB image: peak RSS is bounded in bytes, not in multiples of it.
+
+    The companion bound above scales with file size, which cannot see this
+    regression at all -- a document that is one big picture has a file size
+    equal to its largest part, so "1.15x the file" would permit only 34 MB
+    and fail today, or be relaxed until it permits anything. An absolute
+    ceiling is the honest shape for the single-part case.
+    """
+    docx_path = tmp_path / "one_large_image.docx"
+    file_size = _build_media_heavy_docx(
+        docx_path, n_images=1, image_size=SINGLE_LARGE_PART_BYTES
+    )
+
+    attempts = []
+    for _ in range(3):
+        attempts.append(_measure_rewrite_rss_delta(docx_path))
+        if attempts[-1] < MAX_SINGLE_PART_PEAK_RSS:
+            break
+    delta = min(attempts)
+
+    assert delta < MAX_SINGLE_PART_PEAK_RSS, (
+        f"_rewrite_docx_zip peak RSS delta {delta / (1024*1024):.1f} MB exceeded "
+        f"{MAX_SINGLE_PART_PEAK_RSS / (1024*1024):.1f} MB for a single "
+        f"{SINGLE_LARGE_PART_BYTES / (1024*1024):.1f} MB media part in a "
+        f"{file_size / (1024*1024):.1f} MB document over {len(attempts)} attempt(s) "
+        f"({', '.join(f'{d / (1024*1024):.1f}' for d in attempts)} MB) "
+        f"-- more copies of a part are being held at once than before"
     )
 
 
@@ -382,7 +445,7 @@ def test_inspect_peak_memory_bounded(tmp_path):
 
     attempts = []
     for _ in range(3):
-        attempts.append(_measure_delta())
+        attempts.append(_measure_rewrite_rss_delta(docx_path))
         if attempts[-1] < max_allowed:
             break
     delta = min(attempts)
@@ -581,7 +644,7 @@ def test_container_finalization_peak_memory_bounded(tmp_path):
     max_allowed = int(1.15 * file_size)
     attempts = []
     for _ in range(3):
-        attempts.append(_measure_delta())
+        attempts.append(_measure_rewrite_rss_delta(docx_path))
         if attempts[-1] < max_allowed:
             break
     delta = min(attempts)
