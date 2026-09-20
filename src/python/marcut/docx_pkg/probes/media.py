@@ -186,9 +186,12 @@ def _image_metadata_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
 def _unparseable_entries(zin, items) -> Set[str]:
     """Names of recognized-but-unparseable media entries.
 
-    Only formats :mod:`marcut.docx_pkg.binary` claims to handle qualify: an
-    EMF or SVG part is not "unparseable", it is simply not this phase's
-    business, and quarantining it would destroy content for no privacy gain.
+    Only formats :mod:`marcut.docx_pkg.binary` claims to handle qualify --
+    which since P4 includes the vector ones: SVG, EMF and WMF all parse, so
+    a broken one is quarantined like a broken JPEG rather than waved
+    through (ADR 0003's vector carve-out is retired). A format the package
+    does not recognize at all still is not "unparseable", and quarantining
+    it would destroy content for no privacy gain.
     """
     quarantined: Set[str] = set()
     for item in items:
