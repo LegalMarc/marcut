@@ -918,6 +918,19 @@ W16CEX_NS = "http://schemas.microsoft.com/office/word/2018/wordml/cex"
 THM15_NS = "http://schemas.microsoft.com/office/thememl/2012/main"
 C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 CX_NS = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+
+#: Coverage gap D: every text-bearing chartEx shape, one value each, so a
+#: test can name the one it is looking at.
+V2_D_VALUES = {
+    "chartex_level_name": "Office (Acme LLP)",
+    "chartex_value_level_name": "Headcount",
+    "chartex_title": "Headcount by office, prepared by Priya Raman",
+    "chartex_series_name": "Acme LLP staff",
+    "chartex_data_label": "Dana Reviewer's team",
+    "chartex_axis_title": "Acme office",
+    "chartex_print_header": "Confidential - Acme LLP - P. Raman",
+    "chartex_series_id": "{4B2E7C10-9D3F-4A61-B5E2-1C0D7A8F9E33}",
+}
 WE_NS = "http://schemas.microsoft.com/office/webextensions/webextension/2010/11"
 CUSTOM_PROPS_NS = "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties"
 VT_NS = "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes"
@@ -1285,13 +1298,33 @@ def _inject_charts(path: str) -> None:
     )
     chart_ex = (
         b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        b'<cx:chartSpace xmlns:cx="' + CX_NS.encode() + b'"><cx:chartData>'
+        b'<cx:chartSpace xmlns:cx="' + CX_NS.encode() + b'" xmlns:a="' + A_NS.encode() + b'">'
+        b'<cx:chartData>'
         b'<cx:data cx:id="0"><cx:strDim cx:type="cat"><cx:f>'
         + V2_P6_VALUES["chartex_formula"].encode() +
-        b'</cx:f><cx:lvl cx:ptCount="2">'
+        b'</cx:f><cx:lvl cx:ptCount="2" cx:name="' + V2_D_VALUES["chartex_level_name"].encode() + b'">'
         b'<cx:pt cx:idx="0">London</cx:pt><cx:pt cx:idx="1">New York</cx:pt>'
-        b'</cx:lvl></cx:strDim></cx:data></cx:chartData>'
-        b'<cx:chart><cx:plotArea><cx:plotAreaRegion/></cx:plotArea></cx:chart>'
+        b'</cx:lvl></cx:strDim>'
+        b'<cx:numDim cx:type="val"><cx:lvl cx:ptCount="2" cx:name="' + V2_D_VALUES["chartex_value_level_name"].encode() + b'">'
+        b'<cx:pt cx:idx="0">41</cx:pt><cx:pt cx:idx="1">17</cx:pt></cx:lvl></cx:numDim>'
+        b'</cx:data></cx:chartData>'
+        b'<cx:chart>'
+        b'<cx:title><cx:tx><cx:txData><cx:v>' + V2_D_VALUES["chartex_title"].encode() + b'</cx:v></cx:txData></cx:tx>'
+        b'<cx:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="1400"/></a:pPr></a:p></cx:txPr></cx:title>'
+        b'<cx:plotArea><cx:plotAreaRegion>'
+        b'<cx:series layoutId="waterfall" uniqueId="' + V2_D_VALUES["chartex_series_id"].encode() + b'">'
+        b'<cx:tx><cx:txData><cx:v>' + V2_D_VALUES["chartex_series_name"].encode() + b'</cx:v></cx:txData></cx:tx>'
+        b'<cx:dataLabels pos="outEnd"><cx:numFmt formatCode="#,##0" sourceLinked="0"/>'
+        b'<cx:dataLabel idx="0"><cx:tx><cx:rich><a:bodyPr/><a:p><a:r><a:t>'
+        + V2_D_VALUES["chartex_data_label"].encode() + b'</a:t></a:r></a:p></cx:rich></cx:tx></cx:dataLabel>'
+        b'</cx:dataLabels><cx:dataId val="0"/></cx:series>'
+        b'</cx:plotAreaRegion>'
+        b'<cx:axis id="0"><cx:catScaling gapWidth="0.5"/>'
+        b'<cx:title><cx:tx><cx:txData><cx:v>' + V2_D_VALUES["chartex_axis_title"].encode() + b'</cx:v></cx:txData></cx:tx></cx:title>'
+        b'</cx:axis></cx:plotArea>'
+        b'<cx:legend pos="t" align="ctr"/>'
+        b'</cx:chart>'
+        b'<cx:printSettings><cx:headerFooter><cx:oddHeader>' + V2_D_VALUES["chartex_print_header"].encode() + b'</cx:oddHeader></cx:headerFooter></cx:printSettings>'
         b'</cx:chartSpace>'
     )
     chart_rels = (

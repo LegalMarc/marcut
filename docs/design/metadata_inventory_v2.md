@@ -2728,6 +2728,37 @@ the scrub paths as `DOC_LOAD_FAILED` -- "corrupt", which it is not.
   descriptor, non-encryption OLE, detection/inventory/report-only/CLI/
   scrub-only/redaction paths, and the failure report's code and details.
 
+## Coverage gap D: chartEx label text (`clean_chart_labels`)
+
+Landed 2026-09-22, fourth of the `docs/BACKLOG.md` §4 gaps. P6-F3 taught
+`is_label_text` that a `cx:pt` under a `cx:strDim` is a category label
+and under a `cx:numDim` a plotted number; every other text-bearing shape
+of the 2014 chartex schema (`http://schemas.microsoft.com/office/drawing/2014/chartex`)
+was audited for this item. The decision table:
+
+| Shape | Carries | Under `clean_chart_labels` |
+|---|---|---|
+| `cx:strDim/cx:lvl/cx:pt` | category label text | blanked (P6-F3) |
+| `cx:numDim/cx:lvl/cx:pt` | a plotted number | kept |
+| `cx:pt` with no dimension ancestor | unknown | kept (conservative) |
+| `cx:lvl/@name`, either dimension | the level's heading ("Department") | blanked -- a new *attribute* rule, `label_attributes` |
+| `cx:strDim/cx:f`, `cx:numDim/cx:f`, `cx:tx/cx:txData/cx:f` | source formulas | `clean_chart_caches`' surface, untouched here |
+| `cx:series/cx:tx/cx:txData/cx:v` | series name (literal) | blanked -- the existing "`v` under `tx`" rule already fired |
+| `cx:chart/cx:title/cx:tx/cx:txData/cx:v`, `.../cx:rich//a:t` | chart title | blanked -- same two rules |
+| `cx:axis/cx:title/...` | axis title | blanked -- same |
+| `cx:dataLabels/cx:dataLabel/cx:tx/...` | a custom data label | blanked -- same |
+| `cx:dataLabels/cx:numFmt/@formatCode` | number format | kept (formatting) |
+| `cx:txPr`, `cx:legend`, `cx:plotArea` structure | formatting / layout, no text of its own | kept |
+| `cx:printSettings/cx:headerFooter/cx:*Header`, `cx:*Footer` | print header/footer prose | blanked -- new rule, only inside `headerFooter`; the classic `c:` part has the same shape and is covered by the same rule |
+| `cx:data/@id`, `cx:series/@dataId` | local ids | kept |
+| `cx:series/@uniqueId` | a GUID that survives copy/paste between documents | reported by `charts.chartex` as a `chartex_series_id` correlation id; under `clean_chart_caches` renumbered deterministically from the part name and position (the `w:nsid` treatment), so the leak corpus's guid scan is clean under `maximum` and the id is `expected_preserved` under `balanced` |
+| `cx:externalData` | workbook link | `clean_chart_caches`' surface |
+
+The kitchen-sink v2 fixture's chartEx part now carries one value per row
+(`fixtures.V2_D_VALUES`) and `tests/test_chartex_labels.py` pins each
+decision, plus the classifier unit by unit, idempotence and package
+validity. The three v2 goldens moved for the richer fixture only.
+
 ## Verification
 
 ```bash

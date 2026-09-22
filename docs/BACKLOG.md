@@ -43,10 +43,6 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **`chartEx` label coverage is narrower than the classic chart's.**
-  `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); the other
-  chartEx dimension shapes are reported, not rewritten. Needs a pass over
-  the 2014 chartex schema to decide which of them can carry authored text.
 - **Cross-document correlation is deferred, deliberately.** The inventory
   carries the correlation ids that would make it possible (rsid roots,
   tenant ids, theme GUIDs, SharePoint ids), but nothing compares two

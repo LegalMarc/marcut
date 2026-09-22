@@ -734,9 +734,6 @@ leak, the run raises the warning named.
 - **Review comment text is not scanned.** When a comment is retained, its
   text ships as written. Warned as `REVIEW_COMMENTS_NOT_SCANNED` with the
   count.
-- **`chartEx` label coverage is narrower than the classic chart's.**
-  `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); other
-  chartEx dimension shapes are reported, not rewritten.
 - **Raster formats with no metadata block** (BMP, and any format not in
   `docx_pkg/binary/`) are reported, never rewritten.
 - **Cross-document correlation** -- telling the user that two documents
