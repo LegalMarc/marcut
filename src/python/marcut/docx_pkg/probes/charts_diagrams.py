@@ -21,7 +21,7 @@ It now touches text labels only: ``c:tx`` (series and axis titles),
 
 from __future__ import annotations
 
-from typing import Any, List, Set
+from typing import Any, Dict, List, Set, Tuple
 
 from ..opc.package import PartKind
 from ._util import NS, local_name, xml_parts
@@ -49,6 +49,14 @@ STRING_CACHE_TAGS = frozenset({"strCache", "strLit", "strRef", "multiLvlStrCache
 #: ``cx:strDim``; the same element under ``cx:numDim`` is a plotted number.
 CHARTEX_STRING_DIM_TAGS = frozenset({"strDim"})
 CHARTEX_NUMERIC_DIM_TAGS = frozenset({"numDim"})
+#: Print header/footer text a chart part can carry (``c:printSettings`` /
+#: ``cx:printSettings`` > ``headerFooter``): prose a user typed, not data.
+HEADER_FOOTER_TEXT_TAGS = frozenset({
+    "oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter",
+})
+#: Attributes that carry authored label text: a chartEx dimension level's
+#: ``name`` (the heading of a category or value level, "Department").
+LABEL_ATTRIBUTES = {"lvl": ("name",)}
 
 CHART_PART_PREFIX = "word/charts/"
 
@@ -79,13 +87,19 @@ def is_label_text(element) -> bool:
     label text only inside a string cache; inside ``c:numCache`` it is one
     of the plotted numbers. A modern chartEx part uses neither: its
     category labels are ``cx:pt`` elements under a ``cx:strDim``, and the
-    same element under a ``cx:numDim`` is a plotted number.
+    same element under a ``cx:numDim`` is a plotted number. Its titles,
+    series names and custom data labels are ``cx:v`` under ``cx:txData``
+    (itself under ``cx:tx``) or ``a:t`` under ``cx:rich`` -- the same two
+    rules cover them. A print header/footer is prose (coverage gap D; the
+    decision table is in ``docs/design/metadata_inventory_v2.md``).
     """
     if not isinstance(element.tag, str):
         return False
     name = local_name(element.tag)
     if name == "t":
         return True
+    if name in HEADER_FOOTER_TEXT_TAGS:
+        return "headerFooter" in _ancestor_local_names(element)
     if name == "pt":
         ancestors = _ancestor_local_names(element)
         if ancestors & CHARTEX_NUMERIC_DIM_TAGS:
@@ -99,15 +113,27 @@ def is_label_text(element) -> bool:
     return bool(ancestors & STRING_CACHE_TAGS) or "tx" in ancestors
 
 
+def label_attributes(element) -> Tuple[str, ...]:
+    """The attributes of ``element`` that carry authored label text: a
+    chartEx ``cx:lvl/@name`` (in either dimension -- a level's heading is
+    prose whether the points under it are words or numbers)."""
+    if not isinstance(element.tag, str):
+        return ()
+    return LABEL_ATTRIBUTES.get(local_name(element.tag), ())
+
+
 def clean_chart_labels(root) -> bool:
     """Blank the cached *label* text in one chart part. Returns changed."""
     changed = False
     for element in root.iter():
-        if not is_label_text(element):
-            continue
-        if (element.text or "").strip():
+        if is_label_text(element) and (element.text or "").strip():
             element.text = BLANK_LABEL
             changed = True
+        for attribute in label_attributes(element):
+            for key in list(element.attrib):
+                if local_name(key) == attribute and element.get(key, "").strip():
+                    element.set(key, BLANK_LABEL)
+                    changed = True
     return changed
 
 
@@ -249,6 +275,23 @@ class ChartCachesProbe:
         return True
 
 
+def _sequential_series_id(state: Dict[str, Any], original: str) -> str:
+    """A deterministic replacement for one ``cx:series/@uniqueId``.
+
+    Sequential in first-encounter order through one shared map, keyed on
+    the original value, so a second part that carried the same id would
+    be rewritten to the same replacement -- the ``numbering._sequential_value``
+    precedent. Neither a hash of the original (still a correlation id) nor a
+    fixed per-tool GUID (a "scrubbed by Marcut" signature, review D-F7)
+    is used: ``{00000000-0000-0000-0000-00000000000N}`` is as bland as the
+    ``00000001`` a list nsid becomes.
+    """
+    mapping = state.setdefault("charts.chartex.series_ids", {})
+    if original not in mapping:
+        mapping[original] = f"{{00000000-0000-0000-0000-{len(mapping) + 1:012X}}}"
+    return mapping[original]
+
+
 class ChartExMetadataProbe:
     """Report-only: a chartEx part's own source metadata.
 
@@ -284,22 +327,35 @@ class ChartExMetadataProbe:
             root = pkg.xml_of(part.name)
             if root is None or not str(root.tag).startswith(f"{{{_CX}}}"):
                 continue
-            formulas = [
+            formulas = sorted({
                 (element.text or "").strip()
                 for element in root.iter(f"{{{_CX}}}f")
                 if (element.text or "").strip()
-            ]
+            })
             external = len(list(root.iter(f"{{{_CX}}}externalData")))
-            if not formulas and not external:
+            # A chartEx series carries a ``uniqueId`` GUID that survives
+            # copy/paste between documents (coverage gap D): a correlation
+            # id, reported here and renumbered by ``apply``.
+            unique_ids = sorted({
+                element.get("uniqueId") for element in root.iter(f"{{{_CX}}}series")
+                if element.get("uniqueId")
+            })
+            if not formulas and not external and not unique_ids:
                 continue
             findings.append(ProbeFinding(
                 part=part.name,
                 locator_kind=LocatorKind.XPATH,
-                locator_value="cx:f | cx:externalData",
-                before={"formulas": sorted(set(formulas)), "externalData": external},
-                count=len(formulas) + external,
-                samples=ctx.sample(sorted(set(formulas))),
-                location_values=sorted(set(formulas)),
+                locator_value="cx:f | cx:externalData | cx:series/@uniqueId",
+                before={
+                    "formulas": formulas,
+                    "externalData": external,
+                    "series_ids": unique_ids,
+                },
+                count=len(formulas) + external + len(unique_ids),
+                samples=ctx.sample(formulas),
+                location_values=formulas,
+                evidence=[f"{len(unique_ids)} chartEx series id(s)"] if unique_ids else [],
+                correlation_values=[("chartex_series_id", value) for value in unique_ids],
             ))
         return findings
 
@@ -313,21 +369,37 @@ class ChartExMetadataProbe:
         if root is None or not str(root.tag).startswith(f"{{{_CX}}}"):
             return False
         removed = 0
+        # Coverage gap D: a series ``uniqueId`` is a GUID that survives
+        # copy/paste between documents. Renumbered deterministically, the
+        # treatment a list's ``w:nsid`` gets, so two scrubs of the same
+        # input agree. Nothing else in the package references the id.
+        renumbered = 0
+        for element in root.iter(f"{{{_CX}}}series"):
+            current = element.get("uniqueId")
+            if not current:
+                continue
+            replacement = _sequential_series_id(ctx.state, current)
+            if current != replacement:
+                element.set("uniqueId", replacement)
+                renumbered += 1
         for tag in ("f", "externalData"):
             for element in list(root.iter(f"{{{_CX}}}{tag}")):
                 parent = element.getparent()
                 if parent is not None:
                     parent.remove(element)
                     removed += 1
-        if not removed:
+        if not removed and not renumbered:
             return False
         editor.write(root)
+        detail = f"{removed} chartEx source reference(s)"
+        if renumbered:
+            detail += f", {renumbered} series id(s) renumbered"
         ctx.record(
             self.id,
-            Action.REMOVED,
+            Action.REMOVED if removed else Action.REPLACED,
             part=editor.name,
-            detail=f"{removed} chartEx source reference(s)",
-            locator_value="cx:f | cx:externalData",
+            detail=detail,
+            locator_value="cx:f | cx:externalData | cx:series/@uniqueId",
         )
         return True
 
