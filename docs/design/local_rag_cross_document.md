@@ -375,3 +375,182 @@ building — after human sign-off on the retention-model change itself — is:
 Explicitly out of scope for the MVP: semantic/embedding-based matching, any
 form of automatic matter inference, cross-*matter* matching of any kind, and
 silent auto-redaction based solely on a cross-document match.
+
+## Batch-scoped identifier lineage (spike, 2026-09-22)
+
+This section answers the last of the `docs/BACKLOG.md` §4 metadata
+coverage gaps -- "cross-document correlation is deferred, deliberately" --
+with a design that keeps every constraint above intact by never storing
+anything. It is a spike: no code has been written, and none should be
+until the owner has answered the questions at the end.
+
+### What is proposed, and what is not
+
+The inventory already carries, per document, every identifier that could
+tie it to another one: `correlation_ids`, with kinds `document_guid`
+(`w14:docId`), `list_nsid` / `list_tmpl`, `tenant_id` / `account_id` (the
+Azure AD ids in `people.xml` and the MSIP label), `sensitivity_label_id`,
+`theme_family_id` / `theme_family_vid`, `doc_part_guid`,
+`custom_xml_schema` / `custom_xml_item_id`, `comment_durable_id`,
+`office_add_in`, `ole_clsid` / `ole_revision_number` (gap B),
+`chartex_series_id` (gap D), plus the `rsidRoot` the sessions probe reads
+from `word/settings.xml` (reported today as evidence, not yet as a
+correlation id -- adding it is a one-line change and the first
+prerequisite). The proposal is to *compare* those lists across the
+documents that are open together in one run, and nothing else:
+
+- **Scope is one batch.** The comparison set is exactly the documents the
+  user dropped into the same run of Extract Metadata or Scrub Metadata,
+  which already share a `BatchCoordinator` and a `MetadataInventoryStore`
+  for the life of the session. A document not in that batch is never
+  compared against, whatever it says, because there is nothing to compare
+  it *with*: no identifier outlives the session.
+- **Nothing is persisted.** The matrix is computed from the inventories the
+  store already holds in memory (the same records the explorer reads),
+  written into each document's *own* report as a new inventory section,
+  and discarded with the store. There is no index, no database, no file
+  under `~/.marcut` or the app container. The retention model in
+  `docs/SECURITY.md` is unchanged: what leaves the session is what the
+  user saved, and each saved report names only the documents that were in
+  the batch with it.
+- **The unit of comparison is an exact identifier**, never a name. Two
+  documents share an entry when the same `(kind, value)` appears in both
+  `correlation_ids` lists. There is no fuzzy matching, no threshold and no
+  normalization beyond the case-folding the collector already applies, so
+  the collision analysis above does not apply: two documents that share a
+  `w14:docId` came from the same file, full stop.
+
+### The matrix
+
+Each document's inventory gains an optional `lineage` section (a new
+schema field is additive; `MetadataInventory` is `extra="allow"` and the
+Swift mirror defaults missing lists to empty, so a report without it keeps
+decoding):
+
+```
+lineage:
+  batch_id: <uuid, minted per run, never reused>
+  compared_with: [<file_name + sha256 of every other document in the batch>]
+  shared:
+    - kind: document_guid
+      value: "{7B3A...}"
+      documents: [<file_name>, <file_name>]
+      meaning: "same_origin"       # see below
+    - kind: tenant_id
+      value: "4c1d..."
+      documents: [...]
+      meaning: "same_organization"
+  skipped: [<file_name>]           # documents whose inventory did not build
+```
+
+`meaning` is a fixed vocabulary, one per kind, decided once and documented
+in the inventory contract rather than inferred per run:
+
+| kind | shared value means | strength |
+|---|---|---|
+| `document_guid`, `rsid_root` | the documents descend from the same saved file (one was copied or Save-As'd from the other, or both from a common ancestor) | strong |
+| `list_nsid`, `list_tmpl`, `doc_part_guid`, `chartex_series_id` | content was pasted or a building block reused between them | moderate |
+| `theme_family_id`, `custom_xml_schema`, `office_add_in`, `ole_clsid` | the same template, add-in or application family was used | weak (many unrelated documents share these) |
+| `tenant_id`, `account_id`, `sensitivity_label_id` | the same organization, tenant or label policy | organizational |
+| `comment_durable_id`, `custom_xml_item_id`, `ole_revision_number` | the same reviewer session or the same embedded object | moderate |
+
+A shared `ole_clsid` on its own, for example, must never read as "these
+documents are related": the strength column exists so the view can say so.
+
+### Where it runs
+
+- Python owns the comparison, in one new function
+  (`docx_pkg/lineage.py`, say `compare_inventories(inventories, batch_id)`)
+  that takes already-built `MetadataInventory` objects and returns one
+  `lineage` section per input. It is pure: no I/O, no settings, no
+  environment. That keeps it trivially testable and keeps the isolation
+  argument inspectable in one place.
+- The batch entry points are the only callers. `BatchCoordinator`'s
+  `generateMetadataReportsInPlace` and `scrubMetadataOnly` already run
+  every document and register each inventory with `MetadataInventoryStore`;
+  after the last document, one bridge call hands the batch's inventories
+  to the comparison and writes each result back into that document's
+  report (a second, small rewrite of a file the run just wrote, inside the
+  same owner-only permissions), then re-registers the header. The
+  single-document redaction path is not a caller: a batch of one has no
+  comparison to make and gains an empty section at most.
+- `marcut inspect` gains `--batch <dir-or-files>` only if the owner wants
+  the CLI parity; it is not required for the app.
+
+### Isolation constraints, stated as invariants
+
+1. The comparison function receives inventories and a batch id and nothing
+   else. It cannot open a file, read a store or see a previous batch, by
+   construction (no imports from `pipeline`, `MetadataInventoryStore` or
+   the filesystem), and a test asserts that import list.
+2. A batch is the documents the user selected together. The app never
+   widens it: no "also compare with documents from earlier today", no
+   recent-documents list, no auto-grouping by folder or by shared
+   identifier. If the user wants two documents compared they put them in
+   one run.
+3. The `lineage` section names other documents by file name and sha256
+   only (the `FileRef` rule the inventory already enforces, F1) and never
+   by path.
+4. Both documents get the entry. There is no asymmetric "A knows about B
+   but B does not" record, so nothing in one report reveals more than the
+   other already does.
+5. The section is emitted only when the batch has two or more documents
+   *and* something is shared; an empty section is still written (so a
+   reader can tell "compared, nothing shared" from "not compared").
+6. Nothing here feeds the redaction. A shared identifier changes no span,
+   no cluster and no setting; it is a fact the reader sees. (The earlier
+   part of this document is about the opposite feature -- letting one
+   document's names influence another's redaction -- and stays deferred.)
+
+Because the comparison never leaves the batch, the matter/client concept
+this document argues for is not needed for this feature: the user chose
+the batch, and a batch that mixes two clients' files is the user's own
+act, visible in the file list at the moment they make it. The one residual
+risk worth naming is exactly that act: a firm that drops files from two
+matters into one Scrub Metadata run will get a report that says, truthfully,
+that they share a tenant id. The mitigations are (a) the batch id and the
+`compared_with` list in every report, so the provenance of the comparison
+is auditable, and (b) an opt-in toggle in the batch action ("Compare
+identifiers across these N documents"), off by default, so nothing is
+compared unless asked.
+
+### The Swift "Lineage" view
+
+A thirteenth explorer section, `LineageSectionView`, shown only when the
+loaded inventory carries a `lineage` section:
+
+- A header line: "Compared with N documents in this run" and the batch id,
+  with the `compared_with` list expandable (name and short sha).
+- A matrix: rows are identifier kinds grouped by strength (strong first),
+  columns are the other documents; a filled cell means the value is shared
+  and its tooltip shows the value. A row's strength is rendered as a word
+  ("same origin", "pasted content", "same organization", "same tools"),
+  never as a score.
+- A per-row "jump to" that opens the Correlation IDs section filtered to
+  that kind, and a per-column "open" that loads the other document's own
+  explorer window if its report is still in the store.
+- A footer that says, in one sentence, what the section is not: names were
+  not compared, nothing was stored, and the comparison covers only the
+  documents listed.
+
+No new reducer is needed beyond a `LineageModel` that groups `shared` by
+strength; the existing `RecommendedSettingsDeriver` could later add "these
+ids are shared, consider `clean_numbering_ids` / `clean_theme_identity`"
+but that is a follow-up, not part of this spike.
+
+### Questions for the owner (no code until answered)
+
+- **Q-E1.** Is an in-batch comparison with no persistence acceptable under
+  the retention posture in `docs/SECURITY.md`, given that each saved report
+  will name the other documents (file name and sha256) it was compared
+  with?
+- **Q-E2.** Opt-in per batch (a toggle in the Scrub/Extract action, off by
+  default) or always-on for batches of two or more? The spike proposes
+  opt-in.
+- **Q-E3.** Should the redaction path (Redact All) also compare, or only
+  the two metadata batch actions? The spike proposes metadata only.
+- **Q-E4.** Is the `meaning`/strength vocabulary above the right shape for
+  the contract, and should it live in `inventory_schema.py` as an enum
+  (frozen, additive) from the first version?
+- **Q-E5.** Prerequisite: promote `rsidRoot` to a `correlation_id` (kind
+  `rsid_root`) in the sessions probe now, independent of the rest?

@@ -43,12 +43,13 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **Cross-document correlation is deferred, deliberately.** The inventory
-  carries the correlation ids that would make it possible (rsid roots,
-  tenant ids, theme GUIDs, SharePoint ids), but nothing compares two
-  documents. Doing so means holding identifiers from one matter while
-  looking at another, which is the same isolation problem
-  `docs/design/local_rag_cross_document.md` analyses -- read it first.
+- **Cross-document correlation: design spike written, awaiting the owner.**
+  The inventory carries the correlation ids that would make it possible
+  (rsid roots, tenant ids, theme GUIDs, SharePoint ids), but nothing
+  compares two documents. `docs/design/local_rag_cross_document.md`
+  ("Batch-scoped identifier lineage") proposes an in-session, batch-only
+  comparison that stores nothing and a Swift "Lineage" view, with five
+  questions (Q-E1..Q-E5) that must be answered before any code.
 
 ## 5. CI / Infrastructure
 
