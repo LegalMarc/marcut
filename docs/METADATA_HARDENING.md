@@ -200,8 +200,9 @@ some are on in that preset.
 | `story.paste_provenance` | Paste provenance: HTML divs, smart tags, custom XML wrappers, content-control tags, web-video embeds | content_leakage | medium | `clean_hidden_paste_provenance` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/webSettings.xml` |
 | `story.proof_errors` | Spelling/grammar proofing marks in the text | software_device | low | `clean_spell_grammar_state` | ON | off | off | `zip_stream` | `word/document.xml` |
 | `story.rendered_page_breaks` | Rendered page breaks from the authoring machine's layout | software_device | info | -- | -- | -- | -- | `report_only` | `word/document.xml` |
+| `story.rsid_attributes` | Revision-session (rsid) attributes on story elements | correlation_ids | low | `clean_rsids` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
 | `story.smartart_text` | Text inside SmartArt diagrams | content_leakage | high | -- | -- | -- | -- | `report_only` | `word/diagrams/data1.xml` |
-| `story.sub_documents` | Master-document sub-document links (w:subDoc) | locations_paths | medium | `clean_sub_documents` | ON | ON | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
+| `story.sub_documents` | Master-document sub-document links (w:subDoc) | locations_paths | medium | `clean_sub_documents` | ON | off | off | `zip_stream` | `word/document.xml`, `word/header*.xml`, `word/footer*.xml` |
 | `story.track_changes` | Tracked revisions and their authors/dates | identity | critical | `clean_track_changes` | ON | off | off | `object_graph` | `word/document.xml` |
 | `story.watermarks` | Watermark shapes | content_leakage | low | `clean_watermarks` | ON | off | off | `object_graph` | `word/document.xml` |
 | `styles.chart_labels` | word/charts/*.xml cached label text | content_leakage | medium | `clean_chart_labels` | ON | off | off | `zip_stream` | `word/charts/` |
@@ -212,7 +213,7 @@ some are on in that preset.
 | `styles.theme_identity` | word/theme/*.xml theme, scheme and theme-family names | organization | medium | `clean_theme_identity` | ON | ON | off | `zip_stream` | `word/theme/` |
 | `webextensions.parts` | word/webextensions/*, word/documentTasks*, word/intelligence* | content_leakage | medium | `clean_web_extensions` | ON | ON | off | `package_plan` | `word/webextensions/`, `word/documenttasks`, `word/intelligence` |
 
-111 probes covering 94 settings. **Generated** by `scripts/gen_metadata_inventory_doc.py`; edit the `ProbeSpec`, not this table.
+112 probes covering 94 settings. **Generated** by `scripts/gen_metadata_inventory_doc.py`; edit the `ProbeSpec`, not this table.
 <!-- probe-table:end -->
 
 The per-setting prose below says what each surface *is* and what removing
@@ -285,12 +286,6 @@ Cleans identifying metadata while preserving document formatting and functionali
 - Digital signatures, VBA macros
 - Image metadata, all formats (Exif, XMP, IPTC, GPS, ICC identity)
 - External paths, UNC paths, user paths
-- Sub-document links (`w:subDoc`): the link and its relationship go, and an
-  internal sub-document part nothing else references goes with them, so
-  the master no longer opens that chapter. Like the embedded-object
-  removal `balanced` already does, this deletes something a reader could
-  see; the link is an address on the author's file server, and the
-  chapter's text never travelled with the master
 
 **Preserved (OFF):**
 - Statistics (word/page counts)
@@ -303,6 +298,9 @@ Cleans identifying metadata while preserving document formatting and functionali
 - Hyperlink URLs (navigation)
 - Language settings (spell-check)
 - Glossary (building blocks)
+- Sub-document links (`w:subDoc`): the master keeps showing its chapters;
+  an External address is still sanitized by the path rules, and `maximum`
+  removes the link and any internal chapter part
 
 ### None
 No metadata cleaning. Document preserved as-is. Note that the output

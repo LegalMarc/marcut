@@ -1585,7 +1585,7 @@ class TestSubDocuments:
 
     def test_presets(self):
         assert MetadataCleaningSettings.from_preset("maximum").clean_sub_documents is True
-        assert MetadataCleaningSettings.from_preset("balanced").clean_sub_documents is True
+        assert MetadataCleaningSettings.from_preset("balanced").clean_sub_documents is False
         assert MetadataCleaningSettings.from_preset("none").clean_sub_documents is False
 
 

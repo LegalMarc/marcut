@@ -53,6 +53,7 @@ BALANCED_SURVIVORS = {
     "partner": "clean_glossary is off, so the building block's description stays",
     "workbook": "clean_chart_labels/glossary are off, so the chart's source formula stays",
     "hyperlink": "clean_hyperlink_urls is off, so the hyperlink relationship keeps its target",
+    "sub_doc": "clean_sub_documents is off, so the internal sub-document part and its text stay",
 }
 
 

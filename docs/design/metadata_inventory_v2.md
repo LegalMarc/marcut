@@ -2627,8 +2627,14 @@ belongs with `balanced`'s other address removals rather than with
   an External target would be sanitized by `clean_external_links` in both
   presets and prove nothing -- and the independent grep proves it gone
   under both presets.
-- **Preset (owner decision, Q1 in the handoff).** On in `balanced` as the
-  handoff specified. The review argued that `balanced`'s contract avoids
+- **Preset (owner decision, Q1 in the handoff).** *Resolved 2026-09-22:
+  off in `balanced`, on in `maximum`.* The first landing had it on in
+  `balanced` as the handoff specified. Flipping it exposed a real gap:
+  the retained internal sub-document part is a nested package, and the
+  nested scrub (a bare stream rewrite) had never stripped body rsid
+  attributes -- only the object-graph hardener did, on the outer document.
+  `story.rsid_attributes` (stream, under `clean_rsids`) now does, for
+  every streamed story part, idempotently with the hardener. The review argued that `balanced`'s contract avoids
   deleting anything a reader sees and that an External target is already
   neutered there by `clean_external_links`, leaving only the internal
   target as a gain; the counter-argument is that an internal sub-document
