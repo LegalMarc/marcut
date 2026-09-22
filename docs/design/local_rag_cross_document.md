@@ -397,12 +397,12 @@ names are the ones in the code today):
 | `rsid_root`, `rsid` | `w:rsidRoot` and every listed rsid | `sessions.rsid_map` (via `inventory.py`'s session loop) |
 | `document_guid` | `w14:docId` | settings probe |
 | `sharepoint_document_id` (`_dlc_DocId`), `sharepoint_content_type`, `sharepoint_activity` | `docProps/custom.xml` | `docprops` |
-| `tenant_id` | the MSIP label's `_SiteId`/tenant guid, `people.xml` presence | `docprops`, `container.sensitivity_labels`, `comments` -- note that the brief's "site id" is this kind |
+| `tenant_id` | the MSIP label's `_SiteId` custom property and the label part's site id | `docprops`, `container.sensitivity_labels` -- note that the brief's "site id" is this kind |
 | `sensitivity_label_id` | the MSIP label id | `container.sensitivity_labels` |
 | `list_nsid`, `list_tmpl` | `w:nsid`/`w:tmpl` | `numbering` |
 | `theme_family_id`, `theme_family_vid` | `thm15:themeFamily` | `styles_fonts_theme` |
-| `doc_part_guid` | glossary building blocks | glossary probe |
-| `custom_xml_schema`, `custom_xml_item_id` | `customXml/itemProps*.xml` | story/paste probes |
+| `doc_part_guid`, `custom_xml_schema` | glossary building-block guids, custom-XML schema URIs | `container.embedded_identifiers` |
+| `custom_xml_item_id` | `customXml/itemProps*.xml` item ids | `settings.doc_id_deep` |
 | `comment_durable_id` | `w16cid:durableId` | `revisions` |
 | `ole_clsid` (gap B), `chartex_series_id` (gap D) | embeddings, chartEx parts | `embeddings`, `charts.chartex` |
 
@@ -432,16 +432,24 @@ processed together in one run, and nothing else:
 - **Nothing is persisted.** The comparison is computed after the last
   document of the run, from each document's own report JSON re-read from
   the path the run just wrote it to. `MetadataInventoryStore` holds one
-  header-only record per (document, kind) and an LRU of at most four
-  decoded bodies (64 MB), so "the inventories are already in memory" is
-  false for any real batch; the step re-loads them, one at a time, under
-  the same per-inventory size budget the explorer uses, and holds only
-  the `correlation_ids` lists (kind, value, and the document they came
-  from) while it compares. Nothing is written anywhere except back into
-  each document's own report, and nothing outlives the run.
+  header-only record per (document, kind) and an `NSCache` of decoded
+  bodies bounded to four entries / 64 MB (advisory limits; the count is
+  what governs in practice), so "the inventories are already in memory"
+  is false for any real batch; the step re-loads them, one at a time,
+  under the same per-inventory size budget the explorer uses, and holds
+  only the `correlation_ids` lists (kind, value, and the document they
+  came from) while it compares. Nothing is written anywhere except back
+  into each document's own report, and nothing outlives the run.
+- **Truncation is recorded, not hidden.** `add_correlation` stops at
+  `MARCUT_INVENTORY_MAX_CORRELATION_IDS` and sets
+  `correlations_truncated`, and rsids are capped at half that budget. A
+  truncated list means a possible false negative, so each document's
+  `lineage` entry carries `truncated: true|false` for itself and names
+  the other documents whose lists were truncated, and the view says so.
 - **The unit of comparison is an exact identifier**, never a name. Two
   documents share an entry when the same `(kind, value)` appears in both
-  lists (case-folded, as the collector already stores them). There is no
+  lists. The collector de-duplicates on `(kind, value.lower())` but stores
+  the original case, so the comparison folds case explicitly. There is no
   fuzzy matching, no threshold and no normalization, so the collision
   analysis above does not apply: two documents that share a
   `w14:docId` came from the same file, full stop.
@@ -462,9 +470,9 @@ that the scrub report already carries every `before` value.
 Each document's inventory gains an optional top-level `lineage` section.
 `MetadataInventory` is `extra="allow"`, and the Swift mirror decodes
 through explicit `CodingKeys`, so an older reader on either side ignores
-the key. Every nested model in the schema is `_Strict` (`extra="forbid"`),
-so forward compatibility applies to the one new key only: a field added
-*inside* `lineage` later is a contract bump. `FileRef.sha256` is optional,
+the key. The nested models are `_Strict` (`extra="forbid"`) apart from
+`PackagePart`, so forward compatibility applies to the one new key only:
+a field added *inside* `lineage` later is a contract bump. `FileRef.sha256` is optional,
 so "name and sha256" below means "name and, when the run computed it,
 sha256".
 
@@ -473,6 +481,8 @@ lineage:
   batch_id: <uuid, minted per run, never reused>
   compared_with: [<FileRef of every other document in the executed batch>]
   same_file: [<FileRef>]            # identical sha256: not compared, named
+  truncated: false                  # this document's correlation_ids list
+  truncated_elsewhere: [<FileRef>]  # documents whose lists were truncated
   shared:
     - kind: document_guid
       value: "{7B3A...}"
@@ -490,8 +500,8 @@ except where a *value* decides it:
 | `document_guid`, `rsid_root`, `sharepoint_document_id` | the documents descend from the same saved file or the same library item | strong |
 | `comment_durable_id`, `chartex_series_id` | a comment or a chart was copied between them (both are per-object GUIDs) | strong |
 | `rsid` (non-root), `doc_part_guid`, `custom_xml_item_id` | an editing session, a building block or a bound data item is shared | moderate |
-| `list_nsid`, `list_tmpl` | a list definition was pasted between them -- **only after excluding Word's built-in gallery ids**, which countless unrelated documents share; a stock id is not reported | moderate |
-| `theme_family_id`, `theme_family_vid` | a *custom* theme family is the same (strong, an organization's own template); a stock Office family is not reported at all -- `styles_fonts_theme` already tells the two apart | strong / not reported |
+| `list_nsid`, `list_tmpl` | a list definition was pasted between them -- **only after excluding Word's built-in gallery ids**, which countless unrelated documents share. *Prerequisite:* nothing in the code identifies a stock nsid today (`numbering` emits every distinct id); a corpus-derived allowlist is the likely route, and until it exists these two kinds are out of v1 | moderate (v2) |
+| `theme_family_id`, `theme_family_vid` | a *custom* theme family is the same (strong, an organization's own template); a stock Office family should not be reported. *Prerequisite:* `styles_fonts_theme` filters stock theme *names* (`DEFAULT_THEME_NAME`) for identities but emits every family id and vid unfiltered; a stock-family allowlist, or deriving "stock" from the theme name, is needed before this row is live | strong (v2) |
 | `custom_xml_schema`, `ole_clsid` | the same schema family or application class was used | weak (many unrelated documents share these) |
 | `tenant_id`, `sensitivity_label_id`, `sharepoint_content_type`, `sharepoint_activity` | the same organization, tenant or label policy | organizational |
 
@@ -610,3 +620,6 @@ strength. A later follow-up could let `RecommendedSettingsDeriver` say
   scrub removed) or the post-scrub ones (almost always empty)?
 - **Q-E7.** Write each report once, after the batch's comparison (holding
   N reports in memory), or write twice through the validated atomic path?
+- **Q-E8.** Ship v1 without `list_nsid`/`list_tmpl` and the theme family
+  ids (their stock-value allowlists are prerequisites), or build the
+  allowlists first?

@@ -49,7 +49,7 @@ scheduling. None of them is silent in a run.
   compares two documents. `docs/design/local_rag_cross_document.md`
   ("Batch-scoped identifier lineage") proposes an in-session, batch-only
   comparison that stores nothing and a Swift "Lineage" view, with seven
-  questions (Q-E1..Q-E7) that must be answered before any code.
+  questions (Q-E1..Q-E8) that must be answered before any code.
 
 ## 5. CI / Infrastructure
 
