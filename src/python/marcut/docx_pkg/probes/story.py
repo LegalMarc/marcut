@@ -2094,6 +2094,8 @@ def _non_sub_document_targets(zin, items) -> set:
     resolves to, read once in the plan phase. Decides whether an internal
     sub-document part can go with its link, or is shared with something
     that still needs it (a chapter file that is also an embedded package)."""
+    from urllib.parse import unquote
+
     from ..opc.names import part_key, resolve_target
     from ..opc.reltypes import relationship_name
 
@@ -2111,7 +2113,11 @@ def _non_sub_document_targets(zin, items) -> set:
                 continue
             if (rel.get("TargetMode") or "") == "External":
                 continue
-            targets.add(part_key(resolve_target(name, rel.get("Target") or "")))
+            key = part_key(resolve_target(name, rel.get("Target") or ""))
+            # Both spellings, so a referrer using ``sub%20doc1.docx`` still
+            # protects the part a sub-document link names as ``sub doc1.docx``.
+            targets.add(key)
+            targets.add(part_key(unquote(key)))
     return targets
 
 
@@ -2178,7 +2184,7 @@ class SubDocumentsProbe:
         settings=("clean_sub_documents",),
         scope=Scope.ZIP_STREAM,
         glossary_key="Sub-document Links",
-        parts=("word/document.xml",),
+        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
         scanned_by_redaction=False,
         explanation=(
             "This document includes a subdocument by reference: the text lives "
