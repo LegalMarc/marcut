@@ -1441,6 +1441,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             .sessions: sessionCount,
             .contentLeakage: leakCount,
             .correlation: correlationCount,
+            .lineage: inventory.lineage?.shared.count ?? 0,
             .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),
             .package: inventory.package?.pre?.partCount ?? 0,
             .warnings: inventory.warnings.count,

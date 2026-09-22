@@ -26,7 +26,8 @@ All paths under `src/swift/MarcutApp/Sources/MarcutApp/`.
 | `MetadataInventory.swift` | The `Decodable` mirror of `inventory_schema.py`: `TolerantStringEnum` for every closed vocabulary, `decodeIfPresent ?? []` for every list, timestamps as strings with a lazy `Date?`, `MetadataInventory.decode(_:)` returning `nil` for a pre-v2 report |
 | `MetadataInventoryStore.swift` | `@MainActor ObservableObject`: one header-only `Record` per `(documentID, kind)`, the `NSCache` LRU (4 inventories / 64 MB, costed by JSON bytes), off-main reload from `jsonURL`, `evict`/`clearAll` wired to `FileAccessCoordinator.clearMetadataReportCache()`'s notification |
 | `MetadataExplorer/MetadataExplorerViewModel.swift` | All UI state and every derivation, memoized on a generation counter; `reveal(observationID:)`/`reveal(part:)`/`reveal(identityID:)`/`reveal(category:)`; the injected `ExplorerActions` closures |
-| `MetadataExplorer/ExplorerSection.swift` | The twelve sections and their five sidebar groups (Summary, Who/When/Where, How, What Leaks, Container) |
+| `MetadataExplorer/ExplorerSection.swift` | The thirteen sections and their five sidebar groups (Summary, Who/When/Where, How, What Leaks, Container) |
+| `MetadataExplorer/Sections/LineageSectionView.swift` | The Lineage section (coverage gap E) and `LineageModel`, the pure grouping by strength |
 | `MetadataExplorer/MetadataExplorerView.swift` | The `NavigationSplitView`, the toolbar (search, four facet menus, Before/After, Actions) |
 | `MetadataExplorer/MetadataExplorerWindow.swift` | `LifecycleUtils.openMetadataExplorerWindow`, deduped on `RecordID.representedURL` |
 | `MetadataExplorer/MetadataExplorerLauncher.swift` | The `DocumentRedactionViewModel` extension: every outward action, the auto-open rule, `startMetadataScrub(for:overridingSettings:)`, `jumpToSetting` |
@@ -183,8 +184,10 @@ rediscovered.
   a source containing `exif`/`datetimeoriginal` because `TimelineKind` has no
   `capture` member. A contract addition replaces that predicate's body, not its
   callers.
-- **Cross-document correlation.** The Correlation IDs section lists identifiers;
-  comparing them between documents is not implemented, and the section says so.
+- **Cross-document correlation, beyond one run.** The Lineage section (coverage
+  gap E, 2026-09-22) compares identifiers across the documents of one batch;
+  anything that outlives a run stays the deferred design in
+  `local_rag_cross_document.md`.
 - **A record picker.** One window shows one record kind (its subtitle names it).
   Switching kinds inside a window, rather than reopening, is unbuilt.
 - **A stale docstring in `src/python/marcut/docx_pkg/inventory.py:10`** still

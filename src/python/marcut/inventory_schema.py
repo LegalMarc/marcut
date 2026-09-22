@@ -460,6 +460,54 @@ class DocumentInfo(_Strict):
     marcut_version: Optional[str] = None
 
 
+class LineageMeaning(str, Enum):
+    """What a shared identifier says about two documents (coverage gap E).
+
+    Frozen, additive: a reader that meets a value it does not know keeps
+    the entry and shows the raw word.
+    """
+
+    SAME_ORIGIN = "same_origin"
+    COPIED_OBJECT = "copied_object"
+    SHARED_SESSION = "shared_session"
+    SAME_ORGANIZATION = "same_organization"
+    SAME_TOOLS = "same_tools"
+
+
+class LineageStrength(str, Enum):
+    STRONG = "strong"
+    MODERATE = "moderate"
+    WEAK = "weak"
+    ORGANIZATIONAL = "organizational"
+
+
+class LineageShared(_Strict):
+    """One identifier this document shares with at least one other in the batch."""
+
+    kind: str
+    value: str
+    documents: List[FileRef] = Field(default_factory=list)
+    meaning: LineageMeaning
+    strength: LineageStrength
+
+
+class Lineage(_Strict):
+    """The batch-scoped identifier comparison (coverage gap E).
+
+    Exact ``(kind, value)`` matches of ``correlation_ids`` across the
+    documents processed together in one run; nothing is stored beyond
+    the run, and every document in the batch carries the same entries.
+    """
+
+    batch_id: str
+    compared_with: List[FileRef] = Field(default_factory=list)
+    same_file: List[FileRef] = Field(default_factory=list)
+    truncated: bool = False
+    truncated_elsewhere: List[FileRef] = Field(default_factory=list)
+    shared: List[LineageShared] = Field(default_factory=list)
+    skipped: List[FileRef] = Field(default_factory=list)
+
+
 class MetadataInventory(BaseModel):
     """The whole v2 inventory. ``extra="allow"`` for forward compatibility."""
 
@@ -485,6 +533,9 @@ class MetadataInventory(BaseModel):
     warnings: List[Dict[str, Any]] = Field(default_factory=list)
     forensic_findings: List[ForensicFinding] = Field(default_factory=list)
     budgets: Dict[str, Any] = Field(default_factory=dict)
+    #: Coverage gap E: present only on a report written by a batch of two
+    #: or more documents; ``None`` means "not compared".
+    lineage: Optional[Lineage] = None
 
 
 def observation_id(index: int) -> str:

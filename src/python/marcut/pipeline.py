@@ -3934,6 +3934,105 @@ def _build_scrub_report(
 
 
 
+# ========== BATCH LINEAGE (coverage gap E) ==========
+
+LINEAGE_TRUNCATION_CODE = "INVENTORY_CORRELATION_IDS_TRUNCATED"
+
+
+def apply_batch_lineage(
+    report_paths: List[str],
+    *,
+    batch_id: Optional[str] = None,
+) -> Tuple[bool, str, dict]:
+    """Compare the correlation ids of the reports of one batch and write a
+    ``lineage`` section into each report's inventory.
+
+    ``report_paths`` are the JSON reports the batch just wrote (inspect or
+    scrub); each is re-read, its inventory's ``correlation_ids`` and
+    ``document.input`` extracted, and -- with two or more readable
+    documents -- every report is rewritten through the same validated,
+    owner-only, atomic path the run used, with its HTML twin regenerated
+    when one exists. Nothing is stored anywhere else and nothing outlives
+    the call (``docs/design/local_rag_cross_document.md``, "Batch-scoped
+    identifier lineage").
+
+    Returns ``(ok, error, summary)``; ``summary`` names the batch id, the
+    reports rewritten, those skipped (unreadable or without an inventory)
+    and the number of shared identifiers found. A batch of fewer than two
+    readable reports is not an error: nothing is written and ``summary``
+    says so.
+    """
+    import json
+    import uuid
+
+    from .docx_pkg.lineage import LineageEntry, compare_correlation_ids
+    from .inventory_schema import FileRef
+    from .report_schema import ScrubReport
+
+    batch = batch_id or str(uuid.uuid4())
+    loaded: List[Tuple[str, dict, LineageEntry]] = []
+    skipped: List[Dict[str, str]] = []
+    for path in report_paths:
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                report = json.load(handle)
+            inventory = report.get("inventory") or {}
+            document = (inventory.get("document") or {}).get("input") or {}
+            ref = FileRef(
+                file_name=str(document.get("file_name") or os.path.basename(path)),
+                sha256=document.get("sha256"),
+            )
+            if not inventory:
+                raise ValueError("report carries no inventory")
+            pairs = [
+                (str(entry.get("kind") or ""), str(entry.get("value") or ""))
+                for entry in inventory.get("correlation_ids") or []
+            ]
+            warnings = list(report.get("warnings") or []) + list(inventory.get("warnings") or [])
+            truncated = any(w.get("code") == LINEAGE_TRUNCATION_CODE for w in warnings)
+            loaded.append((path, report, LineageEntry(ref, pairs, truncated)))
+        except Exception as exc:
+            skipped.append({"path": os.path.basename(path), "reason": str(exc)})
+    summary: Dict[str, Any] = {
+        "batch_id": batch,
+        "compared": len(loaded),
+        "skipped": skipped,
+        "rewritten": [],
+        "shared_identifiers": 0,
+    }
+    if len(loaded) < 2:
+        summary["reason"] = "fewer than two readable reports; nothing compared"
+        return True, "", summary
+
+    entries = [entry for _path, _report, entry in loaded]
+    lineages = compare_correlation_ids(entries, batch)
+    skipped_refs = [FileRef(file_name=item["path"]) for item in skipped]
+    errors: List[str] = []
+    for (path, report, _entry), lineage in zip(loaded, lineages):
+        lineage.skipped = list(skipped_refs)
+        report["inventory"]["lineage"] = lineage.model_dump(mode="json")
+        try:
+            ScrubReport.model_validate(report)
+            temp_path = _sibling_temp_path(path)
+            write_json_file(temp_path, report)
+            os.replace(temp_path, path)
+            make_private_file(path)
+            html_path = os.path.splitext(path)[0] + ".html"
+            if os.path.exists(html_path):
+                from .report_html import generate_report_from_json_file
+
+                regenerated = generate_report_from_json_file(path)
+                if regenerated:
+                    make_private_file(regenerated)
+            summary["rewritten"].append(os.path.basename(path))
+            summary["shared_identifiers"] = max(summary["shared_identifiers"], len(lineage.shared))
+        except Exception as exc:
+            errors.append(f"{os.path.basename(path)}: {exc}")
+    if errors:
+        return False, "Lineage could not be written: " + "; ".join(errors), summary
+    return True, "", summary
+
+
 def scrub_metadata_only(
     input_path: str,
     output_path: str,

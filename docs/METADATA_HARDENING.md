@@ -568,7 +568,11 @@ document one). A scrub produces two artifacts, both built by
   before every on-disk write): `summary`, six `groups` of
   `{field, before, after, status}` rows, `file_info`, `warnings`,
   `forensic_findings`, and -- when forensic exports are enabled --
-  `binary_exports` and `deep_explorer`. The groups and totals are derived
+  `binary_exports` and `deep_explorer`. After a batch of two or more
+  documents the app hands every report of the run to
+  `pipeline.apply_batch_lineage`, which rewrites each one (validated,
+  owner-only, atomic, HTML twin regenerated) with an `inventory.lineage`
+  section: the identifiers the documents of that run share (coverage gap E). The groups and totals are derived
   from the inventory's observations (`marcut/legacy_report.py`), so a row
   appears only for a surface the document actually has.
 - **The v2 metadata inventory** (`inventory_schema.MetadataInventory`,

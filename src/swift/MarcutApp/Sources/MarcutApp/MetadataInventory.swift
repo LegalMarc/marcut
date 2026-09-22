@@ -1091,6 +1091,68 @@ struct InventoryForensicFinding: Decodable, Identifiable {
     }
 }
 
+/// One identifier this document shares with at least one other document of the
+/// batch it was processed in (coverage gap E). `meaning`/`strength` are the
+/// engine's fixed vocabulary, kept as strings so a value this build does not know
+/// still decodes and renders as its raw word.
+struct InventoryLineageShared: Decodable, Identifiable, Hashable {
+    let kind: String
+    let value: String
+    let documents: [InventoryDocumentRef]
+    let meaning: String
+    let strength: String
+
+    var id: String { "\(kind)|\(value)" }
+
+    enum CodingKeys: String, CodingKey {
+        case kind, value, documents, meaning, strength
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
+        value = try container.decodeIfPresent(String.self, forKey: .value) ?? ""
+        documents = try container.decodeIfPresent([InventoryDocumentRef].self, forKey: .documents) ?? []
+        meaning = try container.decodeIfPresent(String.self, forKey: .meaning) ?? ""
+        strength = try container.decodeIfPresent(String.self, forKey: .strength) ?? ""
+    }
+}
+
+/// The batch-scoped identifier comparison the engine wrote into this report:
+/// which other documents of the same run it was compared with, which were the
+/// same bytes (listed, not compared), and every `(kind, value)` they share.
+/// Present only on a report written by a batch of two or more.
+struct InventoryLineage: Decodable {
+    let batchID: String
+    let comparedWith: [InventoryDocumentRef]
+    let sameFile: [InventoryDocumentRef]
+    let truncated: Bool
+    let truncatedElsewhere: [InventoryDocumentRef]
+    let shared: [InventoryLineageShared]
+    let skipped: [InventoryDocumentRef]
+
+    enum CodingKeys: String, CodingKey {
+        case batchID = "batch_id"
+        case comparedWith = "compared_with"
+        case sameFile = "same_file"
+        case truncated
+        case truncatedElsewhere = "truncated_elsewhere"
+        case shared
+        case skipped
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        batchID = try container.decodeIfPresent(String.self, forKey: .batchID) ?? ""
+        comparedWith = try container.decodeIfPresent([InventoryDocumentRef].self, forKey: .comparedWith) ?? []
+        sameFile = try container.decodeIfPresent([InventoryDocumentRef].self, forKey: .sameFile) ?? []
+        truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        truncatedElsewhere = try container.decodeIfPresent([InventoryDocumentRef].self, forKey: .truncatedElsewhere) ?? []
+        shared = try container.decodeIfPresent([InventoryLineageShared].self, forKey: .shared) ?? []
+        skipped = try container.decodeIfPresent([InventoryDocumentRef].self, forKey: .skipped) ?? []
+    }
+}
+
 struct InventoryDocumentInfo: Decodable {
     let input: InventoryDocumentRef?
     let output: InventoryDocumentRef?
@@ -1142,6 +1204,9 @@ struct MetadataInventory: Decodable {
     let warnings: [[String: JSONValue]]
     let forensicFindings: [InventoryForensicFinding]
     let budgets: [String: JSONValue]
+    /// Coverage gap E; `nil` means "not compared" (a single-document run or an
+    /// older engine).
+    let lineage: InventoryLineage?
 
     enum CodingKeys: String, CodingKey {
         case inventoryVersion = "inventory_version"
@@ -1164,6 +1229,7 @@ struct MetadataInventory: Decodable {
         case warnings
         case forensicFindings = "forensic_findings"
         case budgets
+        case lineage
     }
 
     init(from decoder: Decoder) throws {
@@ -1192,6 +1258,7 @@ struct MetadataInventory: Decodable {
             [InventoryForensicFinding].self, forKey: .forensicFindings
         ) ?? []
         budgets = try container.decodeIfPresent([String: JSONValue].self, forKey: .budgets) ?? [:]
+        lineage = try container.decodeIfPresent(InventoryLineage.self, forKey: .lineage)
     }
 
     // MARK: Derived

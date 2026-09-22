@@ -47,6 +47,11 @@ protocol RedactionRunning: AnyObject {
 
     func generateScrubHTML(from jsonPath: String) async -> String?
 
+    /// Coverage gap E: after a metadata batch, compare the correlation ids of the
+    /// reports the batch wrote and write a `lineage` section into each. A fake
+    /// gets the no-op default below.
+    func applyBatchLineageAsync(reportPaths: [String]) async -> BatchLineageResult
+
     func clearCancellationRequest()
 
     func cancelCurrentOperation(source: String)
@@ -55,3 +60,22 @@ protocol RedactionRunning: AnyObject {
 }
 
 extension PythonKitRunner: RedactionRunning {}
+
+
+/// What `pipeline.apply_batch_lineage` reported: the reports it rewrote and the
+/// ones it could not read. `success == false` names a write failure.
+struct BatchLineageResult: Equatable {
+    let success: Bool
+    let error: String?
+    let batchID: String?
+    let rewritten: [String]
+    let skipped: [String]
+
+    static let notRun = BatchLineageResult(success: true, error: nil, batchID: nil, rewritten: [], skipped: [])
+}
+
+extension RedactionRunning {
+    func applyBatchLineageAsync(reportPaths: [String]) async -> BatchLineageResult {
+        .notRun
+    }
+}

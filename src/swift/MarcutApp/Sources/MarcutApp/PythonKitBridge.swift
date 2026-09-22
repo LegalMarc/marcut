@@ -2357,6 +2357,54 @@ public final class PythonKitRunner {
     /// (`ProcessRunner.generateMetadataReport`) and it always wants the v2 inventory and its
     /// deep-explorer part exports, so unlike `scrubMetadataOnlyAsync` there is no call site
     /// that needs to opt out.
+    /// Coverage gap E: `pipeline.apply_batch_lineage(report_paths)`. Re-reads the
+    /// reports a batch just wrote, compares their correlation ids, and rewrites each
+    /// report (and its HTML twin) with a `lineage` section. Nothing is stored
+    /// anywhere else. Never throws: a failure comes back in the result.
+    func applyBatchLineageAsync(reportPaths: [String]) async -> BatchLineageResult {
+        guard reportPaths.count >= 2 else { return .notRun }
+        logger("PK_BATCH_LINEAGE_START: \(reportPaths.count) report(s)")
+        let timeout = Self.watchdogTimeout(for: "BATCH_LINEAGE", default: 120.0)
+        do {
+            let raw: (success: Bool, error: String?, batchID: String, rewritten: [String], skipped: [String]) =
+                try worker.performWithWatchdog(timeout: timeout, operation: "batch_lineage") { [logger] in
+                    guard let state = PyGILState_Ensure() else {
+                        throw PythonInitError.loadFailed("Missing CPython symbols")
+                    }
+                    defer { PyGILState_Release(state) }
+                    PyErr_Clear()
+                    do {
+                        let pipeline = try Python.attemptImport("marcut.pipeline")
+                        let rawResult = try pipeline.apply_batch_lineage.throwing.dynamicallyCall(
+                            withArguments: [PythonObject(reportPaths)]
+                        )
+                        guard Bool(Python.isinstance(rawResult, Python.tuple)) == true else {
+                            return (false, "Unexpected result from Python", "", [], [])
+                        }
+                        let success = Bool(rawResult[0]) == true
+                        let errorMsg = String(rawResult[1]) ?? ""
+                        let summary = rawResult[2]
+                        let batchID = String(summary["batch_id"]) ?? ""
+                        let rewritten = (Array(summary["rewritten"]) ?? []).compactMap { String($0) }
+                        let skipped = (Array(summary["skipped"]) ?? []).compactMap { String($0["path"]) }
+                        return (success, errorMsg.isEmpty ? nil : errorMsg, batchID, rewritten, skipped)
+                    } catch {
+                        logger("PK_BATCH_LINEAGE_PYTHON_ERROR: \(error)")
+                        return (false, "Python error: \(error)", "", [], [])
+                    }
+                }
+            logger("PK_BATCH_LINEAGE_DONE success=\(raw.success) rewritten=\(raw.rewritten.count) skipped=\(raw.skipped.count)")
+            return BatchLineageResult(
+                success: raw.success, error: raw.error,
+                batchID: raw.batchID.isEmpty ? nil : raw.batchID,
+                rewritten: raw.rewritten, skipped: raw.skipped
+            )
+        } catch {
+            logger("PK_BATCH_LINEAGE_ERROR: \(error)")
+            return BatchLineageResult(success: false, error: "\(error)", batchID: nil, rewritten: [], skipped: [])
+        }
+    }
+
     func inspectMetadataAsync(
         inputPath: String,
         reportPath: String

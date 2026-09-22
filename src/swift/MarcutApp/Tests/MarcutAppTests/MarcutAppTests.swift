@@ -4705,6 +4705,80 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(viewModel.filteredObservations.count, card.count)
     }
 
+    // MARK: - Metadata Explorer: lineage (coverage gap E)
+
+    private static let lineageJSON = """
+    {
+      "inventory_version": 2, "mode": "inspect",
+      "document": {"input": {"file_name": "a.docx", "sha256": "aa"}, "settings": {}, "generated_at": "2026-09-22T00:00:00Z"},
+      "package": {"pre": {"parts": [], "part_count": 0, "total_bytes": 0}},
+      "lineage": {
+        "batch_id": "batch-1",
+        "compared_with": [{"file_name": "b.docx", "sha256": "bb"}],
+        "same_file": [{"file_name": "copy.docx", "sha256": "aa"}],
+        "truncated": false,
+        "truncated_elsewhere": [{"file_name": "b.docx", "sha256": "bb"}],
+        "shared": [
+          {"kind": "ole_clsid", "value": "{C}", "documents": [{"file_name": "a.docx"}, {"file_name": "b.docx"}], "meaning": "same_tools", "strength": "weak"},
+          {"kind": "document_guid", "value": "{D}", "documents": [{"file_name": "a.docx"}, {"file_name": "b.docx"}], "meaning": "same_origin", "strength": "strong"},
+          {"kind": "future_kind", "value": "x", "documents": [], "meaning": "future_meaning", "strength": "future_strength"}
+        ],
+        "skipped": []
+      }
+    }
+    """
+
+    func testLineageDecodesAndGroupsStrongestFirst() throws {
+        let inventory = try JSONDecoder().decode(MetadataInventory.self, from: Data(Self.lineageJSON.utf8))
+        let lineage = try XCTUnwrap(inventory.lineage)
+        XCTAssertEqual(lineage.batchID, "batch-1")
+        XCTAssertEqual(lineage.comparedWith.map(\.fileName), ["b.docx"])
+        XCTAssertEqual(lineage.sameFile.map(\.fileName), ["copy.docx"])
+        XCTAssertEqual(lineage.truncatedElsewhere.count, 1)
+        let groups = LineageModel.groups(lineage)
+        XCTAssertEqual(groups.map(\.strength), ["strong", "weak", "future_strength"])
+        XCTAssertEqual(groups[0].entries.map(\.kind), ["document_guid"])
+        // An unknown vocabulary word renders as itself rather than vanishing.
+        XCTAssertEqual(LineageModel.meaningTitle("future_meaning"), "future_meaning")
+        XCTAssertEqual(LineageModel.strengthTitle("future_strength"), "future_strength")
+        XCTAssertTrue(LineageModel.truncationNote(lineage).contains("b.docx"))
+    }
+
+    func testAReportWithoutLineageDecodesAsNotCompared() throws {
+        let json = """
+        {"inventory_version": 2, "mode": "inspect", "package": {"pre": {"parts": [], "part_count": 0, "total_bytes": 0}}}
+        """
+        let inventory = try JSONDecoder().decode(MetadataInventory.self, from: Data(json.utf8))
+        XCTAssertNil(inventory.lineage)
+        XCTAssertEqual(ExplorerSection.lineage.group, .whatLeaks)
+        XCTAssertEqual(ExplorerSection.lineage.title, "Lineage")
+    }
+
+    func testLineageSectionCountIsTheSharedCount() throws {
+        let inventory = try JSONDecoder().decode(MetadataInventory.self, from: Data(Self.lineageJSON.utf8))
+        let counts = MetadataExplorerViewModel.makeSectionCounts(
+            inventory: inventory, filtered: [], identityCount: 0, timelineCount: 0,
+            locationCount: 0, correlationCount: 0, leakCount: 0, sessionCount: 0
+        )
+        XCTAssertEqual(counts[.lineage], 3)
+    }
+
+    func testBatchLineageResultDefaultsToNotRunOnAFake() async {
+        final class Fake: RedactionRunning {
+            func runEnhancedOllamaWithProgress(inputPath: String, outputPath: String, reportPath: String, model: String, debug: Bool, mode: String, llmSkipConfidence: Double, llmConcurrency: Int, chunkTokens: Int, overlap: Int, temperature: Double, seed: Int, processingStepTimeout: TimeInterval?, cancellationChecker: @escaping () -> Bool) -> (stream: AsyncStream<PythonRunnerProgressUpdate>, result: Task<PythonRunOutcome, Never>) {
+                fatalError("unused")
+            }
+            func scrubMetadataOnlyAsync(inputPath: String, outputPath: String, includeInventoryV2Flags: Bool) async throws -> MetadataInventoryBridgeResult { fatalError("unused") }
+            func inspectMetadataAsync(inputPath: String, reportPath: String) async throws -> MetadataInventoryBridgeResult { fatalError("unused") }
+            func generateScrubHTML(from jsonPath: String) async -> String? { nil }
+            func clearCancellationRequest() {}
+            func cancelCurrentOperation(source: String) {}
+            func updateRuleFilter(_ rules: Set<RedactionRule>) {}
+        }
+        let result = await Fake().applyBatchLineageAsync(reportPaths: ["a", "b"])
+        XCTAssertEqual(result, .notRun)
+    }
+
     /// Every sidebar section is reachable from exactly one group.
     func testExplorerSidebarCoversEverySection() {
         for group in ExplorerSectionGroup.allCases {

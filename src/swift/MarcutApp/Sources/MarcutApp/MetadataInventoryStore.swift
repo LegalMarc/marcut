@@ -367,6 +367,16 @@ final class MetadataInventoryStore: ObservableObject {
         }
     }
 
+    /// Drops a record's decoded body and bumps its generation, keeping the record
+    /// (its header and file URLs) so a later open re-reads the file on disk --
+    /// what a report rewritten in place (coverage gap E) needs.
+    func invalidateBody(documentID: UUID, kind: Kind) {
+        let id = RecordID(documentID: documentID, kind: kind)
+        guard records[id] != nil else { return }
+        cache.removeObject(forKey: Self.cacheKey(id))
+        bumpGeneration(id)
+    }
+
     func evict(_ id: RecordID) {
         records.removeValue(forKey: id)
         cache.removeObject(forKey: Self.cacheKey(id))

@@ -159,6 +159,8 @@ struct MetadataExplorerView: View {
             SoftwareSectionView(viewModel: viewModel)
         case .correlation:
             CorrelationSectionView(viewModel: viewModel)
+        case .lineage:
+            LineageSectionView(viewModel: viewModel)
         case .contentLeakage:
             ContentLeakageSectionView(viewModel: viewModel)
         case .package:

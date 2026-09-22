@@ -392,6 +392,13 @@ final class BatchCoordinator {
             await processRunner.scrubDocumentMetadataOnly(item, destination: resolvedDestination)
         }
 
+        // Coverage gap E: compare the identifiers of everything this run scrubbed.
+        if let runner = pythonRunner {
+            _ = await processRunner.applyBatchLineage(
+                for: validItems.filter { $0.status == .completed }, kind: .scrub, runner: runner
+            )
+        }
+
         updateState()
 
         // Send completion notification
@@ -469,6 +476,11 @@ final class BatchCoordinator {
                 updateState()
             }
         }
+
+        // Coverage gap E: compare the identifiers of everything this run inspected.
+        _ = await processRunner.applyBatchLineage(
+            for: validItems.filter { $0.metadataReportOutputURL != nil }, kind: .inspect, runner: runner
+        )
 
         updateState()
         didFinishMetadataReports(validItems)

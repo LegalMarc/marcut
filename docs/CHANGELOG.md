@@ -31,6 +31,9 @@ The dated entries below carry the detail for each change.
 
 ## 2026-09-22
 
+### Added
+- **Lineage: identifiers compared across the documents of one run** (metadata coverage gap E, owner decision: always on for two or more). After a Scrub Metadata or Extract Metadata run over several files, `pipeline.apply_batch_lineage` re-reads the run's reports, compares their correlation ids exactly (case-folded, no fuzzy matching, list and theme ids held back until stock-value allowlists exist), and rewrites each report through the validated, owner-only, atomic path with an `inventory.lineage` section: the batch id, the documents compared (file name and sha256), those that were the same bytes, truncation flags, and every shared identifier with a fixed meaning and strength. Nothing is stored past the run, every document gets the same entry, and a single-document run writes nothing. The Metadata Explorer gains a thirteenth section, Lineage, grouped by strength, that says in its footer what was not compared. Pure comparison in `docx_pkg/lineage.py` (its import list is pinned by a test); `Lineage`/`LineageShared`/`LineageMeaning`/`LineageStrength` in the inventory contract.
+
 ### Fixed
 - **A nested package kept its body rsids.** `clean_rsids` stripped the rsid attributes from paragraphs, runs and sections only on the object-graph pass over the document Marcut loads; a package that is only streamed -- an embedded `.docx` re-entered by `scrub_nested_packages`, a sub-document part kept in place, a bare `rewrite_docx_zip()` -- lost `word/settings.xml`'s rsid list and kept every session id in its body. The new stream probe `story.rsid_attributes` removes them wherever a story part is streamed; it is idempotent with the hardener. Surfaced by the leak corpus the moment `clean_sub_documents` left `balanced`.
 
