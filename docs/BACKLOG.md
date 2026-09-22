@@ -48,7 +48,7 @@ scheduling. None of them is silent in a run.
   (rsid roots, tenant ids, theme GUIDs, SharePoint ids), but nothing
   compares two documents. `docs/design/local_rag_cross_document.md`
   ("Batch-scoped identifier lineage") proposes an in-session, batch-only
-  comparison that stores nothing and a Swift "Lineage" view, with seven
+  comparison that stores nothing and a Swift "Lineage" view, with eight
   questions (Q-E1..Q-E8) that must be answered before any code.
 
 ## 5. CI / Infrastructure

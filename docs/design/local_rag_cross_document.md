@@ -512,8 +512,10 @@ related": the strength column exists so the view can say so.
 
 - Python owns the comparison, in one new pure function
   (`docx_pkg/lineage.py`, `compare_correlation_ids(entries, batch_id)`)
-  that takes `(FileRef, correlation_ids)` pairs and returns one `lineage`
-  section per input. No I/O, no settings, no environment, no import of
+  that takes `(FileRef, correlation_ids, truncated)` triples and returns
+  one `lineage` section per input. `truncated` is not an inventory field
+  today; the caller reads it off the inventory's
+  `INVENTORY_CORRELATION_IDS_TRUNCATED` warning code. No I/O, no settings, no environment, no import of
   `pipeline`, `inventory` or the filesystem -- and a test asserts that
   import list.
 - The batch entry points are the only callers, after their last document.
@@ -532,8 +534,8 @@ related": the strength column exists so the view can say so.
 
 ### Isolation constraints, stated as invariants
 
-1. The comparison function receives `(FileRef, correlation_ids)` pairs and
-   a batch id and nothing else. It cannot open a file, read a store or see
+1. The comparison function receives `(FileRef, correlation_ids, truncated)`
+   triples and a batch id and nothing else. It cannot open a file, read a store or see
    a previous run, by construction, and a test pins its imports.
 2. A batch is the executed item set of one run. The app never widens it:
    no "also compare with earlier runs", no recent-documents list, no
