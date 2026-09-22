@@ -73,6 +73,7 @@ Read this file first. Each line: `path` — one-sentence scope. anchors: heading
 
 ## docs/release/
 - `docs/release/entitlement_governance_verification.md` — Source-level verification that the app's entitlements match what it actually needs. anchors: entitlement-sources-reviewed, repeatable-final-artifact-check, final-artifact-verification-2026-07-03, governance-evidence, public-beta-blockers covers: build-scripts/*.entitlements
+- `docs/release/release_0_5_99_verification.md` — The evidence record for the 0.5.99 Developer ID artifact, superseding 0.5.98: preflight, signature, bundle verification, and the notarization block. anchors: artifact, preflight, signature-and-bundle-verification, notarization-blocked
 - `docs/release/release_0_5_98_verification.md` — The evidence record for the 0.5.98 Developer ID artifact: preflight, signature, bundle verification, and the notarization block Apple's agreement gate imposed. anchors: artifact, preflight, signature, bundle-verification, notarization-blocked, remaining-release-steps
 - `docs/release/public_beta_qualification.md` — The evidence record qualifying version 0.5.96 for public beta. anchors: scope, current-artifact-status, verification-results, docx-send-semantics, dependency-qualification, signing-and-notarization, remaining-release-blockers, acceptable-based-on-this-pass
 
