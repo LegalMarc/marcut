@@ -382,137 +382,187 @@ This section answers the last of the `docs/BACKLOG.md` §4 metadata
 coverage gaps -- "cross-document correlation is deferred, deliberately" --
 with a design that keeps every constraint above intact by never storing
 anything. It is a spike: no code has been written, and none should be
-until the owner has answered the questions at the end.
+until the owner has answered the questions at the end. A first draft was
+reviewed on 2026-09-22 and its claims about the current code corrected;
+what follows is the corrected version.
+
+### What the inventory already carries
+
+Every identifier that could tie one document to another is already a
+`correlation_ids` entry, emitted per document by the probes (the kind
+names are the ones in the code today):
+
+| kind | source | probe |
+|---|---|---|
+| `rsid_root`, `rsid` | `w:rsidRoot` and every listed rsid | `sessions.rsid_map` (via `inventory.py`'s session loop) |
+| `document_guid` | `w14:docId` | settings probe |
+| `sharepoint_document_id` (`_dlc_DocId`), `sharepoint_content_type`, `sharepoint_activity` | `docProps/custom.xml` | `docprops` |
+| `tenant_id` | the MSIP label's `_SiteId`/tenant guid, `people.xml` presence | `docprops`, `container.sensitivity_labels`, `comments` -- note that the brief's "site id" is this kind |
+| `sensitivity_label_id` | the MSIP label id | `container.sensitivity_labels` |
+| `list_nsid`, `list_tmpl` | `w:nsid`/`w:tmpl` | `numbering` |
+| `theme_family_id`, `theme_family_vid` | `thm15:themeFamily` | `styles_fonts_theme` |
+| `doc_part_guid` | glossary building blocks | glossary probe |
+| `custom_xml_schema`, `custom_xml_item_id` | `customXml/itemProps*.xml` | story/paste probes |
+| `comment_durable_id` | `w16cid:durableId` | `revisions` |
+| `ole_clsid` (gap B), `chartex_series_id` (gap D) | embeddings, chartEx parts | `embeddings`, `charts.chartex` |
+
+Not correlation ids today, and deliberately not proposed as ones here:
+an Office add-in id reaches `software_fingerprint.evidence`
+(`webextensions`), and an Azure AD `account_id` is an *identity*
+(`comments`). If the owner wants either compared, promoting it is a
+one-line change in its probe and a contract note; it is not a
+prerequisite for this feature.
 
 ### What is proposed, and what is not
 
-The inventory already carries, per document, every identifier that could
-tie it to another one: `correlation_ids`, with kinds `document_guid`
-(`w14:docId`), `list_nsid` / `list_tmpl`, `tenant_id` / `account_id` (the
-Azure AD ids in `people.xml` and the MSIP label), `sensitivity_label_id`,
-`theme_family_id` / `theme_family_vid`, `doc_part_guid`,
-`custom_xml_schema` / `custom_xml_item_id`, `comment_durable_id`,
-`office_add_in`, `ole_clsid` / `ole_revision_number` (gap B),
-`chartex_series_id` (gap D), plus the `rsidRoot` the sessions probe reads
-from `word/settings.xml` (reported today as evidence, not yet as a
-correlation id -- adding it is a one-line change and the first
-prerequisite). The proposal is to *compare* those lists across the
-documents that are open together in one run, and nothing else:
+The proposal is to *compare* those lists across the documents that were
+processed together in one run, and nothing else:
 
-- **Scope is one batch.** The comparison set is exactly the documents the
-  user dropped into the same run of Extract Metadata or Scrub Metadata,
-  which already share a `BatchCoordinator` and a `MetadataInventoryStore`
-  for the life of the session. A document not in that batch is never
-  compared against, whatever it says, because there is nothing to compare
-  it *with*: no identifier outlives the session.
-- **Nothing is persisted.** The matrix is computed from the inventories the
-  store already holds in memory (the same records the explorer reads),
-  written into each document's *own* report as a new inventory section,
-  and discarded with the store. There is no index, no database, no file
-  under `~/.marcut` or the app container. The retention model in
-  `docs/SECURITY.md` is unchanged: what leaves the session is what the
-  user saved, and each saved report names only the documents that were in
-  the batch with it.
+- **Scope is one executed batch.** `BatchCoordinator.generateMetadataReportsInPlace`
+  and `scrubMetadataOnly` do not process every file in the list: the first
+  skips items that already have a metadata report, the second skips items
+  that already have a scrub output. The batch for this feature is
+  therefore the *executed* set of one run -- the items the coordinator
+  actually processed -- and the report of every one of them names exactly
+  that set. Reports written by an earlier run are never retro-updated: if
+  the user adds a file and runs again, the new file's report names the
+  files processed with it (possibly only itself), and the earlier reports
+  stay as they were. The view says which run a comparison belongs to
+  (the batch id) so the two are never confused.
+- **Nothing is persisted.** The comparison is computed after the last
+  document of the run, from each document's own report JSON re-read from
+  the path the run just wrote it to. `MetadataInventoryStore` holds one
+  header-only record per (document, kind) and an LRU of at most four
+  decoded bodies (64 MB), so "the inventories are already in memory" is
+  false for any real batch; the step re-loads them, one at a time, under
+  the same per-inventory size budget the explorer uses, and holds only
+  the `correlation_ids` lists (kind, value, and the document they came
+  from) while it compares. Nothing is written anywhere except back into
+  each document's own report, and nothing outlives the run.
 - **The unit of comparison is an exact identifier**, never a name. Two
   documents share an entry when the same `(kind, value)` appears in both
-  `correlation_ids` lists. There is no fuzzy matching, no threshold and no
-  normalization beyond the case-folding the collector already applies, so
-  the collision analysis above does not apply: two documents that share a
+  lists (case-folded, as the collector already stores them). There is no
+  fuzzy matching, no threshold and no normalization, so the collision
+  analysis above does not apply: two documents that share a
   `w14:docId` came from the same file, full stop.
+
+### Which inventory is compared on a scrub run (owner question)
+
+A scrub run produces up to three inventories per document (`inspect`,
+`scrub`, `postScrubInspect`). Comparing the *post-scrub* inventories
+finds almost nothing, because removing these ids is what the scrub does.
+Comparing the *pre-scrub* inventories tells the truth about the inputs
+but puts, into the report of a document that has just been scrubbed, a
+list of identifiers the scrub removed from it. That is a privacy
+decision, Q-E6 below; the spike's default is pre-scrub, on the grounds
+that the scrub report already carries every `before` value.
 
 ### The matrix
 
-Each document's inventory gains an optional `lineage` section (a new
-schema field is additive; `MetadataInventory` is `extra="allow"` and the
-Swift mirror defaults missing lists to empty, so a report without it keeps
-decoding):
+Each document's inventory gains an optional top-level `lineage` section.
+`MetadataInventory` is `extra="allow"`, and the Swift mirror decodes
+through explicit `CodingKeys`, so an older reader on either side ignores
+the key. Every nested model in the schema is `_Strict` (`extra="forbid"`),
+so forward compatibility applies to the one new key only: a field added
+*inside* `lineage` later is a contract bump. `FileRef.sha256` is optional,
+so "name and sha256" below means "name and, when the run computed it,
+sha256".
 
 ```
 lineage:
   batch_id: <uuid, minted per run, never reused>
-  compared_with: [<file_name + sha256 of every other document in the batch>]
+  compared_with: [<FileRef of every other document in the executed batch>]
+  same_file: [<FileRef>]            # identical sha256: not compared, named
   shared:
     - kind: document_guid
       value: "{7B3A...}"
-      documents: [<file_name>, <file_name>]
-      meaning: "same_origin"       # see below
-    - kind: tenant_id
-      value: "4c1d..."
-      documents: [...]
-      meaning: "same_organization"
-  skipped: [<file_name>]           # documents whose inventory did not build
+      documents: [<FileRef>, <FileRef>]
+      meaning: same_origin
+  skipped: [<FileRef>]              # documents whose inventory did not build
 ```
 
-`meaning` is a fixed vocabulary, one per kind, decided once and documented
-in the inventory contract rather than inferred per run:
+`meaning` is a fixed, additive vocabulary (an enum in
+`inventory_schema.py` from the first version, Q-E4), decided per kind
+except where a *value* decides it:
 
 | kind | shared value means | strength |
 |---|---|---|
-| `document_guid`, `rsid_root` | the documents descend from the same saved file (one was copied or Save-As'd from the other, or both from a common ancestor) | strong |
-| `list_nsid`, `list_tmpl`, `doc_part_guid`, `chartex_series_id` | content was pasted or a building block reused between them | moderate |
-| `theme_family_id`, `custom_xml_schema`, `office_add_in`, `ole_clsid` | the same template, add-in or application family was used | weak (many unrelated documents share these) |
-| `tenant_id`, `account_id`, `sensitivity_label_id` | the same organization, tenant or label policy | organizational |
-| `comment_durable_id`, `custom_xml_item_id`, `ole_revision_number` | the same reviewer session or the same embedded object | moderate |
+| `document_guid`, `rsid_root`, `sharepoint_document_id` | the documents descend from the same saved file or the same library item | strong |
+| `comment_durable_id`, `chartex_series_id` | a comment or a chart was copied between them (both are per-object GUIDs) | strong |
+| `rsid` (non-root), `doc_part_guid`, `custom_xml_item_id` | an editing session, a building block or a bound data item is shared | moderate |
+| `list_nsid`, `list_tmpl` | a list definition was pasted between them -- **only after excluding Word's built-in gallery ids**, which countless unrelated documents share; a stock id is not reported | moderate |
+| `theme_family_id`, `theme_family_vid` | a *custom* theme family is the same (strong, an organization's own template); a stock Office family is not reported at all -- `styles_fonts_theme` already tells the two apart | strong / not reported |
+| `custom_xml_schema`, `ole_clsid` | the same schema family or application class was used | weak (many unrelated documents share these) |
+| `tenant_id`, `sensitivity_label_id`, `sharepoint_content_type`, `sharepoint_activity` | the same organization, tenant or label policy | organizational |
 
-A shared `ole_clsid` on its own, for example, must never read as "these
-documents are related": the strength column exists so the view can say so.
+A shared `ole_clsid` on its own must never read as "these documents are
+related": the strength column exists so the view can say so.
 
 ### Where it runs
 
-- Python owns the comparison, in one new function
-  (`docx_pkg/lineage.py`, say `compare_inventories(inventories, batch_id)`)
-  that takes already-built `MetadataInventory` objects and returns one
-  `lineage` section per input. It is pure: no I/O, no settings, no
-  environment. That keeps it trivially testable and keeps the isolation
-  argument inspectable in one place.
-- The batch entry points are the only callers. `BatchCoordinator`'s
-  `generateMetadataReportsInPlace` and `scrubMetadataOnly` already run
-  every document and register each inventory with `MetadataInventoryStore`;
-  after the last document, one bridge call hands the batch's inventories
-  to the comparison and writes each result back into that document's
-  report (a second, small rewrite of a file the run just wrote, inside the
-  same owner-only permissions), then re-registers the header. The
-  single-document redaction path is not a caller: a batch of one has no
-  comparison to make and gains an empty section at most.
-- `marcut inspect` gains `--batch <dir-or-files>` only if the owner wants
-  the CLI parity; it is not required for the app.
+- Python owns the comparison, in one new pure function
+  (`docx_pkg/lineage.py`, `compare_correlation_ids(entries, batch_id)`)
+  that takes `(FileRef, correlation_ids)` pairs and returns one `lineage`
+  section per input. No I/O, no settings, no environment, no import of
+  `pipeline`, `inventory` or the filesystem -- and a test asserts that
+  import list.
+- The batch entry points are the only callers, after their last document.
+  A bridge call loads each processed document's report, extracts the two
+  things above, runs the comparison, and writes the section into each
+  report through the *same* path the run used to write it: Pydantic
+  validation of the whole `ScrubReport`/`MetadataReportPayload`, then the
+  `tempfile.mkstemp` + `os.replace` staging under owner-only permissions,
+  and the HTML twin regenerated so the two artifacts agree. The
+  alternative -- buffering the batch's reports and writing each once,
+  after the comparison -- removes the rewrite entirely at the cost of
+  holding N reports; it is the better design if the owner accepts the
+  memory bound, and the spike prefers it.
+- The single-document redaction path is not a caller. `marcut inspect`
+  gains `--batch` only if the owner wants CLI parity.
 
 ### Isolation constraints, stated as invariants
 
-1. The comparison function receives inventories and a batch id and nothing
-   else. It cannot open a file, read a store or see a previous batch, by
-   construction (no imports from `pipeline`, `MetadataInventoryStore` or
-   the filesystem), and a test asserts that import list.
-2. A batch is the documents the user selected together. The app never
-   widens it: no "also compare with documents from earlier today", no
-   recent-documents list, no auto-grouping by folder or by shared
-   identifier. If the user wants two documents compared they put them in
-   one run.
-3. The `lineage` section names other documents by file name and sha256
-   only (the `FileRef` rule the inventory already enforces, F1) and never
-   by path.
-4. Both documents get the entry. There is no asymmetric "A knows about B
-   but B does not" record, so nothing in one report reveals more than the
-   other already does.
-5. The section is emitted only when the batch has two or more documents
-   *and* something is shared; an empty section is still written (so a
-   reader can tell "compared, nothing shared" from "not compared").
-6. Nothing here feeds the redaction. A shared identifier changes no span,
-   no cluster and no setting; it is a fact the reader sees. (The earlier
+1. The comparison function receives `(FileRef, correlation_ids)` pairs and
+   a batch id and nothing else. It cannot open a file, read a store or see
+   a previous run, by construction, and a test pins its imports.
+2. A batch is the executed item set of one run. The app never widens it:
+   no "also compare with earlier runs", no recent-documents list, no
+   grouping by folder or by shared identifier.
+3. Other documents are named by `FileRef` (file name and sha256 when
+   available), never by path -- the rule the inventory already enforces.
+4. Both documents get the same entry, so no report reveals more than the
+   other. (Reports from an earlier run are outside the batch and are not
+   touched; invariant 2 is what makes that consistent.)
+5. The section is written whenever the executed batch has two or more
+   documents; `shared` may be empty, and an empty list means "compared,
+   nothing shared", which a reader can tell from "not compared" (no
+   section).
+6. Two documents with the same sha256 (the same file added twice, or two
+   copies under different names) are not compared with each other -- every
+   kind would match and say nothing -- and are listed under `same_file`.
+7. Nothing here feeds the redaction. A shared identifier changes no span,
+   no cluster and no setting; it is a fact the reader sees. The earlier
    part of this document is about the opposite feature -- letting one
-   document's names influence another's redaction -- and stays deferred.)
+   document's names influence another's redaction -- and stays deferred.
 
-Because the comparison never leaves the batch, the matter/client concept
-this document argues for is not needed for this feature: the user chose
-the batch, and a batch that mixes two clients' files is the user's own
-act, visible in the file list at the moment they make it. The one residual
-risk worth naming is exactly that act: a firm that drops files from two
-matters into one Scrub Metadata run will get a report that says, truthfully,
+Because the comparison never leaves the executed batch, the matter concept
+this document argues for is not needed here: the earlier design needs
+`matter_id` because an index *outlives* a document and can be queried
+from an unrelated matter, and a batch-only comparison has no lookup at
+all. The residual risk is the batch itself: a firm that drops files from
+two matters into one Scrub Metadata run gets reports that say, truthfully,
 that they share a tenant id. The mitigations are (a) the batch id and the
-`compared_with` list in every report, so the provenance of the comparison
-is auditable, and (b) an opt-in toggle in the batch action ("Compare
-identifiers across these N documents"), off by default, so nothing is
-compared unless asked.
+`compared_with` list in every report, so the provenance of any comparison
+is auditable, and (b) -- conditional on the owner's answer to Q-E2 -- an
+opt-in toggle in the batch action, off by default, so nothing is compared
+unless asked. If Q-E2 is answered "always on", (a) is the only mitigation
+and the residual risk should be named in the user guide.
+
+A note on the earlier text: `docs/SECURITY.md` does not state a retention
+model; it says processing is local and lists unintended retention of PII
+as a threat category. The "zero-retention promise" this document cites
+above is the product's *practice*, not a sentence in that file. This
+spike changes neither.
 
 ### The Swift "Lineage" view
 
@@ -520,37 +570,43 @@ A thirteenth explorer section, `LineageSectionView`, shown only when the
 loaded inventory carries a `lineage` section:
 
 - A header line: "Compared with N documents in this run" and the batch id,
-  with the `compared_with` list expandable (name and short sha).
+  with the `compared_with` and `same_file` lists expandable (name and
+  short sha).
 - A matrix: rows are identifier kinds grouped by strength (strong first),
   columns are the other documents; a filled cell means the value is shared
-  and its tooltip shows the value. A row's strength is rendered as a word
-  ("same origin", "pasted content", "same organization", "same tools"),
-  never as a score.
+  and its tooltip shows the value. Strength is rendered as a word ("same
+  origin", "copied object", "pasted content", "same organization", "same
+  tools"), never as a score.
 - A per-row "jump to" that opens the Correlation IDs section filtered to
   that kind, and a per-column "open" that loads the other document's own
-  explorer window if its report is still in the store.
+  explorer window if its report is still registered in the store.
 - A footer that says, in one sentence, what the section is not: names were
   not compared, nothing was stored, and the comparison covers only the
   documents listed.
 
 No new reducer is needed beyond a `LineageModel` that groups `shared` by
-strength; the existing `RecommendedSettingsDeriver` could later add "these
-ids are shared, consider `clean_numbering_ids` / `clean_theme_identity`"
-but that is a follow-up, not part of this spike.
+strength. A later follow-up could let `RecommendedSettingsDeriver` say
+"these ids are shared, consider `clean_numbering_ids` /
+`clean_theme_identity`".
 
 ### Questions for the owner (no code until answered)
 
-- **Q-E1.** Is an in-batch comparison with no persistence acceptable under
-  the retention posture in `docs/SECURITY.md`, given that each saved report
-  will name the other documents (file name and sha256) it was compared
-  with?
+- **Q-E1.** Is an in-batch comparison with no persistence acceptable,
+  given that each saved report will name the other documents (file name
+  and, when computed, sha256) it was compared with?
 - **Q-E2.** Opt-in per batch (a toggle in the Scrub/Extract action, off by
-  default) or always-on for batches of two or more? The spike proposes
-  opt-in.
+  default) or always-on for executed batches of two or more? The spike
+  proposes opt-in; mitigation (b) above depends on that answer.
 - **Q-E3.** Should the redaction path (Redact All) also compare, or only
   the two metadata batch actions? The spike proposes metadata only.
-- **Q-E4.** Is the `meaning`/strength vocabulary above the right shape for
-  the contract, and should it live in `inventory_schema.py` as an enum
-  (frozen, additive) from the first version?
-- **Q-E5.** Prerequisite: promote `rsidRoot` to a `correlation_id` (kind
-  `rsid_root`) in the sessions probe now, independent of the rest?
+- **Q-E4.** Is the `meaning`/strength vocabulary above the right shape,
+  and should it be a frozen, additive enum in `inventory_schema.py` from
+  the first version?
+- **Q-E5.** Should an Office add-in id and an Azure AD account id be
+  promoted to correlation kinds so they take part, or stay where they are
+  (software evidence and identities)?
+- **Q-E6.** On a scrub run, compare the pre-scrub inventories (truthful
+  about the inputs, but the scrubbed document's report then lists ids the
+  scrub removed) or the post-scrub ones (almost always empty)?
+- **Q-E7.** Write each report once, after the batch's comparison (holding
+  N reports in memory), or write twice through the validated atomic path?
