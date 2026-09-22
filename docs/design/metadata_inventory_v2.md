@@ -2747,11 +2747,12 @@ was audited for this item. The decision table:
 | `cx:chart/cx:title/cx:tx/cx:txData/cx:v`, `.../cx:rich//a:t` | chart title | blanked -- same two rules |
 | `cx:axis/cx:title/...` | axis title | blanked -- same |
 | `cx:dataLabels/cx:dataLabel/cx:tx/...` | a custom data label | blanked -- same |
-| `cx:dataLabels/cx:numFmt/@formatCode` | number format | kept (formatting) |
+| `cx:dataLabels/cx:numFmt/@formatCode`, `cx:lvl/@formatCode` | number format | kept (formatting) -- a named residual limit: a format code can quote a literal (`"Acme "#,##0`), in the classic part too, and that literal stays |
+| `cx:lvl/@ptCount` | a count | kept |
 | `cx:txPr`, `cx:legend`, `cx:plotArea` structure | formatting / layout, no text of its own | kept |
 | `cx:printSettings/cx:headerFooter/cx:*Header`, `cx:*Footer` | print header/footer prose | blanked -- new rule, only inside `headerFooter`; the classic `c:` part has the same shape and is covered by the same rule |
 | `cx:data/@id`, `cx:series/@dataId` | local ids | kept |
-| `cx:series/@uniqueId` | a GUID that survives copy/paste between documents | reported by `charts.chartex` as a `chartex_series_id` correlation id; under `clean_chart_caches` renumbered deterministically from the part name and position (the `w:nsid` treatment), so the leak corpus's guid scan is clean under `maximum` and the id is `expected_preserved` under `balanced` |
+| `cx:series/@uniqueId` | a GUID that survives copy/paste between documents | reported by `charts.chartex` as a `chartex_series_id` correlation id; under `clean_chart_caches` renumbered deterministically in first-encounter order through one shared map keyed on the original (`{00000000-0000-0000-0000-00000000000N}`, the `w:nsid` treatment; a fixed per-tool GUID was rejected as a "scrubbed by Marcut" signature, review D-F7), so the leak corpus's guid scan is clean under `maximum` and the id is `expected_preserved` under `balanced` |
 | `cx:externalData` | workbook link | `clean_chart_caches`' surface |
 
 The kitchen-sink v2 fixture's chartEx part now carries one value per row

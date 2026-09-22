@@ -139,6 +139,15 @@ class TestClassifier:
         assert [level.get(f"{{{CX}}}name") for level in levels] == ["", ""]
         assert root.find(f".//{{{CX}}}numDim//{{{CX}}}pt").text == "1"
 
+    def test_an_unprefixed_level_name_as_word_writes_it_is_blanked(self):
+        """Word writes chartEx attributes unqualified; the fixture's `cx:`
+        prefix is the other spelling. Both must blank."""
+        root = self._root('<cx:chartData><cx:data><cx:strDim><cx:lvl name="Office" ptCount="1"><cx:pt idx="0">x</cx:pt></cx:lvl></cx:strDim></cx:data></cx:chartData>')
+        assert clean_chart_labels(root)
+        level = root.find(f".//{{{CX}}}lvl")
+        assert level.get("name") == "" and level.get("ptCount") == "1"
+        assert root.find(f".//{{{CX}}}pt").text == ""
+
     def test_the_classic_chart_print_header_is_covered_too(self):
         c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
         root = _safe_fromstring(
@@ -155,7 +164,7 @@ class TestSeriesIdRenumbering:
         assert fx.V2_D_VALUES["chartex_series_id"] not in part
         root = _safe_fromstring(part.encode())
         new_id = root.find(f".//{{{CX}}}series").get("uniqueId")
-        assert new_id and new_id.startswith("{") and new_id.endswith("}") and len(new_id) == 38
+        assert new_id == "{00000000-0000-0000-0000-000000000001}"
         # Deterministic: a fresh fixture scrubbed the same way agrees.
         other = str(tmp_path / "again.docx")
         fx.build_kitchen_sink_v2_docx(other)
@@ -172,3 +181,25 @@ class TestChartExProbeCorrelation:
         inventory = build_inventory(fixture_docx, None, MetadataCleaningSettings(), mode="inspect")
         ids = [c for c in inventory.correlation_ids if c.kind == "chartex_series_id"]
         assert [c.value for c in ids] == [fx.V2_D_VALUES["chartex_series_id"]]
+        observation = next(o for o in inventory.observations if o.probe_id == "charts.chartex")
+        assert "1 chartEx series id(s)" in observation.evidence
+
+    def test_a_scrub_observation_pairs_the_original_and_the_replacement(self, fixture_docx, tmp_path):
+        """Scrub mode (F9): the observation carries the original id in
+        ``before``, the sequential one in ``after``, and reads REPLACED when
+        only the id moved (the fixture's formula is also removed, so the
+        recorded action is REMOVED; both are asserted from the report)."""
+        from marcut.docx_pkg.inventory import build_inventory
+        from marcut.docx_pkg.probes.base import ScrubContext
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_chart_caches = True
+        output = str(tmp_path / "scrubbed.docx")
+        import shutil
+        shutil.copy(fixture_docx, output)
+        actions = rewrite_docx_zip(output, settings)
+        inventory = build_inventory(fixture_docx, output, settings, mode="scrub", actions=actions)
+        observation = next(o for o in inventory.observations if o.probe_id == "charts.chartex")
+        assert observation.before["series_ids"] == [fx.V2_D_VALUES["chartex_series_id"]]
+        assert observation.after["series_ids"] == ["{00000000-0000-0000-0000-000000000001}"]
+        assert observation.action.value in ("removed", "replaced")

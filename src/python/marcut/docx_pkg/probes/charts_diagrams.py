@@ -21,7 +21,6 @@ It now touches text labels only: ``c:tx`` (series and axis titles),
 
 from __future__ import annotations
 
-import uuid
 from typing import Any, List, Set, Tuple
 
 from ..opc.package import PartKind
@@ -276,13 +275,21 @@ class ChartCachesProbe:
         return True
 
 
-_SERIES_ID_NAMESPACE = uuid.UUID("6c1f2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b")
+def _sequential_series_id(state, original: str) -> str:
+    """A deterministic replacement for one ``cx:series/@uniqueId``.
 
-
-def _deterministic_series_id(part_name: str, index: int) -> str:
-    """``{GUID}`` for series ``index`` of ``part_name``: stable across runs
-    and machines, unrelated to the id the author's copy carried."""
-    return "{" + str(uuid.uuid5(_SERIES_ID_NAMESPACE, f"{part_name.lower()}:{index}")).upper() + "}"
+    Sequential in first-encounter order through one shared map, keyed on
+    the original value, so a second part that carried the same id would
+    be rewritten to the same replacement -- the ``numbering._sequential_value``
+    precedent. Neither a hash of the original (still a correlation id) nor a
+    fixed per-tool GUID (a "scrubbed by Marcut" signature, review D-F7)
+    is used: ``{00000000-0000-0000-0000-00000000000N}`` is as bland as the
+    ``00000001`` a list nsid becomes.
+    """
+    mapping = state.setdefault("charts.chartex.series_ids", {})
+    if original not in mapping:
+        mapping[original] = f"{{00000000-0000-0000-0000-{len(mapping) + 1:012X}}}"
+    return mapping[original]
 
 
 class ChartExMetadataProbe:
@@ -328,29 +335,27 @@ class ChartExMetadataProbe:
             external = len(list(root.iter(f"{{{_CX}}}externalData")))
             # A chartEx series carries a ``uniqueId`` GUID that survives
             # copy/paste between documents (coverage gap D): a correlation
-            # id, reported and kept -- it is how the chart's parts refer to
-            # each other.
-            series_ids = [
+            # id, reported here and renumbered by ``apply``.
+            unique_ids = sorted({
                 element.get("uniqueId") for element in root.iter(f"{{{_CX}}}series")
                 if element.get("uniqueId")
-            ]
-            if not formulas and not external and not series_ids:
+            })
+            if not formulas and not external and not unique_ids:
                 continue
             findings.append(ProbeFinding(
                 part=part.name,
                 locator_kind=LocatorKind.XPATH,
-                locator_value="cx:f | cx:externalData",
+                locator_value="cx:f | cx:externalData | cx:series/@uniqueId",
                 before={
                     "formulas": sorted(set(formulas)),
                     "externalData": external,
-                    "series_ids": sorted(set(series_ids)),
+                    "series_ids": unique_ids,
                 },
-                count=len(formulas) + external + len(series_ids),
+                count=len(formulas) + external + len(unique_ids),
                 samples=ctx.sample(sorted(set(formulas))),
                 location_values=sorted(set(formulas)),
-                correlation_values=[
-                    ("chartex_series_id", value) for value in sorted(set(series_ids))
-                ],
+                evidence=[f"{len(unique_ids)} chartEx series id(s)"] if unique_ids else [],
+                correlation_values=[("chartex_series_id", value) for value in unique_ids],
             ))
         return findings
 
@@ -365,16 +370,15 @@ class ChartExMetadataProbe:
             return False
         removed = 0
         # Coverage gap D: a series ``uniqueId`` is a GUID that survives
-        # copy/paste between documents. Renumbered deterministically from
-        # the part name and position -- the same treatment a list's
-        # ``w:nsid`` gets -- so the chart's parts still refer to each other
-        # and two scrubs of the same input agree.
+        # copy/paste between documents. Renumbered deterministically, the
+        # treatment a list's ``w:nsid`` gets, so two scrubs of the same
+        # input agree. Nothing else in the package references the id.
         renumbered = 0
-        for index, element in enumerate(root.iter(f"{{{_CX}}}series")):
+        for element in root.iter(f"{{{_CX}}}series"):
             current = element.get("uniqueId")
             if not current:
                 continue
-            replacement = _deterministic_series_id(editor.name, index)
+            replacement = _sequential_series_id(ctx.state, current)
             if current != replacement:
                 element.set("uniqueId", replacement)
                 renumbered += 1
@@ -395,7 +399,7 @@ class ChartExMetadataProbe:
             Action.REMOVED if removed else Action.REPLACED,
             part=editor.name,
             detail=detail,
-            locator_value="cx:f | cx:externalData",
+            locator_value="cx:f | cx:externalData | cx:series/@uniqueId",
         )
         return True
 
