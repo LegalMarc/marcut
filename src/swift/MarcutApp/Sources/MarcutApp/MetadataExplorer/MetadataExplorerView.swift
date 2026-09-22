@@ -74,6 +74,9 @@ struct MetadataExplorerView: View {
                 await viewModel.load(from: store)
             }
         }
+        .onReceive(store.$lastInvalidatedBody.dropFirst()) { id in
+            Task { await viewModel.reloadIfInvalidated(id, from: store) }
+        }
     }
 
     // MARK: Sidebar
@@ -159,6 +162,8 @@ struct MetadataExplorerView: View {
             SoftwareSectionView(viewModel: viewModel)
         case .correlation:
             CorrelationSectionView(viewModel: viewModel)
+        case .lineage:
+            LineageSectionView(viewModel: viewModel)
         case .contentLeakage:
             ContentLeakageSectionView(viewModel: viewModel)
         case .package:

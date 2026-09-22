@@ -288,11 +288,32 @@ final class MetadataExplorerViewModel: ObservableObject {
         }
     }
 
+    /// Re-reads this window's record after the store invalidated its body (a
+    /// report rewritten in place, coverage gap E), keeping the section the reader
+    /// was on rather than jumping back to Overview.
+    func reloadIfInvalidated(_ id: MetadataInventoryStore.RecordID?, from store: MetadataInventoryStore) async {
+        guard let id, id.documentID == documentID, id.kind == recordKind, hasEverLoaded else { return }
+        let current = section
+        await load(from: store)
+        if case .failed = state {
+            // A second invalidation while the first reload was in flight bumps
+            // the record's generation under it (`StoreError.recordChanged`);
+            // one more read settles on the latest body instead of an error.
+            await load(from: store)
+        }
+        section = current
+    }
+
+    /// True once any body has been resident, so a reload can be driven even while
+    /// a previous load is mid-flight (when `isLoaded` is momentarily false).
+    private(set) var hasEverLoaded = false
+
     /// Installs a decoded inventory directly (the bridge already had one, or a test
     /// supplies one) and resets every derivation.
     func apply(_ inventory: MetadataInventory) {
         generation += 1
         derivedKey = nil
+        hasEverLoaded = true
         state = .loaded(inventory)
         if inventory.mode != .scrub {
             snapshot = .before
@@ -1441,6 +1462,7 @@ final class MetadataExplorerViewModel: ObservableObject {
             .sessions: sessionCount,
             .contentLeakage: leakCount,
             .correlation: correlationCount,
+            .lineage: inventory.lineage?.shared.count ?? 0,
             .residualsIntegrity: inventory.residuals.count + (inventory.integrity?.issues.count ?? 0),
             .package: inventory.package?.pre?.partCount ?? 0,
             .warnings: inventory.warnings.count,

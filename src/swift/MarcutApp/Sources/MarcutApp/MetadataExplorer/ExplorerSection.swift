@@ -43,6 +43,7 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
     case sessions
     case contentLeakage
     case correlation
+    case lineage
     case residualsIntegrity
     case package
     case warnings
@@ -62,6 +63,7 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         case .sessions: "Editing Sessions"
         case .contentLeakage: "Content Leakage"
         case .correlation: "Correlation IDs"
+        case .lineage: "Lineage"
         case .residualsIntegrity: "Residuals & Integrity"
         case .package: "Package"
         case .warnings: "Warnings"
@@ -79,6 +81,7 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         case .sessions: "square.stack.3d.down.right"
         case .contentLeakage: "text.magnifyingglass"
         case .correlation: "link"
+        case .lineage: "point.3.connected.trianglepath.dotted"
         case .residualsIntegrity: "checkmark.shield"
         case .package: "shippingbox"
         case .warnings: "exclamationmark.triangle"
@@ -90,7 +93,7 @@ enum ExplorerSection: String, CaseIterable, Identifiable, Hashable {
         case .overview, .observations: .summary
         case .identities, .timeline, .locations: .whoWhenWhere
         case .software, .sessions: .how
-        case .contentLeakage, .correlation, .residualsIntegrity: .whatLeaks
+        case .contentLeakage, .correlation, .lineage, .residualsIntegrity: .whatLeaks
         case .package, .warnings: .container
         }
     }

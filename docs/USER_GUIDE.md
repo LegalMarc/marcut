@@ -186,10 +186,10 @@ touched), **Scrub** (Scrub Metadata -- has a Before and an After side), and
 
 #### The sidebar
 
-Twelve sections, grouped: **Summary** (Overview, Observations), **Who / When /
+Thirteen sections, grouped: **Summary** (Overview, Observations), **Who / When /
 Where** (Identities, Timeline, Locations & Paths), **How** (Software & Device,
-Editing Sessions), **What Leaks** (Content Leakage, Correlation IDs, Residuals &
-Integrity) and **Container** (Package, Warnings). Each carries a count, and the
+Editing Sessions), **What Leaks** (Content Leakage, Correlation IDs, Lineage,
+Residuals & Integrity) and **Container** (Package, Warnings). Each carries a count, and the
 search box and filters at the top of the window reach every section that can
 sensibly be filtered.
 
@@ -279,10 +279,24 @@ rsids, so the same map is shown on both sides of a Before/After switch, marked
 *(input document)*.
 
 **Correlation IDs** -- document GUIDs, revision-save ids and similar identifiers
-that would tie this document to another one. *Caveat:* Marcut lists them;
-comparing them across documents is a later release. Before/After does not apply
-here either -- these are identifiers the input carries, and the section shows the
-same list on both sides.
+that would tie this document to another one. Before/After does not apply
+here -- these are identifiers the input carries, and the section shows the
+same list on both sides. The comparison itself lives in the next section.
+
+**Lineage** -- when two or more documents are inspected or scrubbed in *one*
+run (Extract Metadata or Scrub Metadata on several files at once), Marcut
+compares their correlation ids with each other, exactly and nothing else, and
+writes what they share into every report of that run. The section names the
+batch, the other documents it was compared with (file name and a short hash),
+any that were the same bytes (listed, not compared), and each shared
+identifier grouped by how much it says: *strong* (the same origin or a copied
+object), *moderate* (a shared editing session, building block or data item),
+*organizational* (the same tenant, label policy or library), *weak* (the same
+tools, which many unrelated documents share). *What it is not:* names are never
+compared, nothing is kept after the run, and a report written on its own says
+"Not compared". A run that mixes files from two matters will truthfully
+report what they share, so keep a batch to one matter. List and theme
+identifiers are not compared yet (their stock values would match everything).
 
 **Content Leakage** -- document text that lives where the redaction pass does not
 reach: SmartArt and diagram text, chart data caches, embedded `altChunk`

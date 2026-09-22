@@ -3934,6 +3934,133 @@ def _build_scrub_report(
 
 
 
+# ========== BATCH LINEAGE (coverage gap E) ==========
+
+LINEAGE_TRUNCATION_CODE = "INVENTORY_CORRELATION_IDS_TRUNCATED"
+
+
+def apply_batch_lineage(
+    report_paths: List[str],
+    *,
+    batch_id: Optional[str] = None,
+) -> Tuple[bool, str, dict]:
+    """Compare the correlation ids of the reports of one batch and write a
+    ``lineage`` section into each report's inventory.
+
+    ``report_paths`` are the JSON reports the batch just wrote (inspect or
+    scrub); each is re-read, its inventory's ``correlation_ids`` and
+    ``document.input`` extracted, and -- with two or more readable
+    documents -- every report is rewritten through the same validated,
+    owner-only, atomic path the run used. The rewrite is all or nothing:
+    every payload is validated before the first write, and if a write
+    still fails the reports already rewritten are restored from the bytes
+    they held, so no report ever names a comparison its partner does not
+    carry. The HTML twin is left as it is: it does not render lineage,
+    which the Metadata Explorer shows. Nothing is stored anywhere else and
+    nothing outlives the call (``docs/design/local_rag_cross_document.md``,
+    "Batch-scoped identifier lineage").
+
+    Returns ``(ok, error, summary)``; ``summary`` names the batch id, the
+    reports rewritten, those skipped (unreadable or without an inventory)
+    and the number of shared identifiers found. A batch of fewer than two
+    readable reports is not an error: nothing is written and ``summary``
+    says so.
+    """
+    import json
+    import uuid
+
+    from .docx_pkg.lineage import LineageEntry, compare_correlation_ids
+    from .inventory_schema import FileRef
+    from .report_schema import ScrubReport
+
+    batch = batch_id or str(uuid.uuid4())
+    loaded: List[Tuple[str, bytes, dict, LineageEntry]] = []
+    skipped: List[Dict[str, str]] = []
+    for path in report_paths:
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read()
+            report = json.loads(raw.decode("utf-8"))
+            inventory = report.get("inventory") or {}
+            if not inventory:
+                raise ValueError("report carries no inventory")
+            document = (inventory.get("document") or {}).get("input") or {}
+            ref = FileRef(
+                file_name=str(document.get("file_name") or os.path.basename(path)),
+                sha256=document.get("sha256"),
+            )
+            pairs = [
+                (str(entry.get("kind") or ""), str(entry.get("value") or ""))
+                for entry in inventory.get("correlation_ids") or []
+                if isinstance(entry, dict)
+            ]
+            warnings = list(report.get("warnings") or []) + list(inventory.get("warnings") or [])
+            truncated = any(
+                isinstance(w, dict) and w.get("code") == LINEAGE_TRUNCATION_CODE for w in warnings
+            )
+            loaded.append((path, raw, report, LineageEntry(ref, pairs, truncated)))
+        except Exception as exc:
+            skipped.append({"path": os.path.basename(path), "reason": str(exc)})
+    summary: Dict[str, Any] = {
+        "batch_id": batch,
+        "compared": len(loaded),
+        "skipped": skipped,
+        "rewritten": [],
+        "shared_identifiers": 0,
+    }
+    if len(loaded) < 2:
+        summary["reason"] = "fewer than two readable reports; nothing compared"
+        return True, "", summary
+
+    entries = [entry for _path, _raw, _report, entry in loaded]
+    lineages = compare_correlation_ids(entries, batch)
+    skipped_refs = [FileRef(file_name=item["path"]) for item in skipped]
+    # Validate every payload before touching the disk.
+    for (path, _raw, report, _entry), lineage in zip(loaded, lineages):
+        lineage.skipped = list(skipped_refs)
+        report["inventory"]["lineage"] = lineage.model_dump(mode="json")
+        try:
+            ScrubReport.model_validate(report)
+        except Exception as exc:
+            return False, f"Lineage payload invalid for {os.path.basename(path)}: {exc}", summary
+
+    written: List[Tuple[str, bytes]] = []
+    for (path, raw, report, _entry), lineage in zip(loaded, lineages):
+        temp_path = _sibling_temp_path(path)
+        try:
+            write_json_file(temp_path, report)
+            os.replace(temp_path, path)
+            make_private_file(path)
+        except Exception as exc:
+            try:
+                if os.path.exists(temp_path):
+                    os.unlink(temp_path)
+            except OSError:
+                pass
+            # All or nothing: put back what the partners already carried.
+            restore_errors = []
+            for done_path, done_raw in written:
+                try:
+                    restore_temp = _sibling_temp_path(done_path)
+                    # Owner-only from creation, like every other report write.
+                    fd = os.open(restore_temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(done_raw)
+                    os.replace(restore_temp, done_path)
+                    make_private_file(done_path)
+                except Exception as restore_exc:
+                    restore_errors.append(f"{os.path.basename(done_path)}: {restore_exc}")
+            summary["rewritten"] = []
+            message = f"Lineage could not be written for {os.path.basename(path)}: {exc}"
+            if restore_errors:
+                message += "; restore failed for " + ", ".join(restore_errors)
+            return False, message, summary
+        written.append((path, raw))
+        summary["rewritten"].append(os.path.basename(path))
+        summary["shared_identifiers"] = max(summary["shared_identifiers"], len(lineage.shared))
+    return True, "", summary
+
+
 def scrub_metadata_only(
     input_path: str,
     output_path: str,

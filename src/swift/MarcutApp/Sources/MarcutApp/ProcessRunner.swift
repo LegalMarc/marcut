@@ -361,6 +361,39 @@ final class ProcessRunner {
     /// Explorer's "Scrub with Recommended Settings" (S6). It travels the same
     /// `MARCUT_METADATA_SETTINGS_JSON`/`MARCUT_METADATA_ARGS` path as any other
     /// settings value; only where it came from differs.
+    /// Coverage gap E: after a metadata batch, hand the reports the run wrote for
+    /// `items` (the `kind` record each item registered) to the engine's batch
+    /// comparison, then drop the cached inventory bodies so the explorer re-reads
+    /// the rewritten files. Always on for two or more reports; a single report is
+    /// never compared with anything.
+    func applyBatchLineage(
+        for items: [DocumentItem],
+        kind: MetadataInventoryStore.Kind,
+        runner: any RedactionRunning
+    ) async -> BatchLineageResult {
+        let records = items.compactMap { item -> (DocumentItem, URL)? in
+            guard let url = metadataInventoryStore.record(for: item.id, kind: kind)?.jsonURL else { return nil }
+            return (item, url)
+        }
+        guard records.count >= 2 else { return .notRun }
+        let result = await runner.applyBatchLineageAsync(reportPaths: records.map { $0.1.path })
+        if result.success {
+            for (item, _) in records {
+                metadataInventoryStore.invalidateBody(documentID: item.id, kind: kind)
+            }
+            DebugLogger.shared.log(
+                "🔗 Batch lineage written for \(result.rewritten.count) report(s), skipped \(result.skipped.count)",
+                component: "DocumentRedactionViewModel"
+            )
+        } else {
+            DebugLogger.shared.log(
+                "❌ Batch lineage failed: \(result.error ?? "unknown")",
+                component: "DocumentRedactionViewModel"
+            )
+        }
+        return result
+    }
+
     func scrubDocumentMetadataOnly(
         _ item: DocumentItem,
         destination: URL,
