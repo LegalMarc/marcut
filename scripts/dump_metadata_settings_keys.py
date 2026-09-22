@@ -102,7 +102,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    print(f"{FIXTURE_PATH.relative_to(REPO_ROOT)} is up to date (93 fields expected)")
+    print(f"{FIXTURE_PATH.relative_to(REPO_ROOT)} is up to date ({len(fields(MetadataCleaningSettings))} fields)")
     return 0
 
 
