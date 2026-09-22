@@ -111,7 +111,8 @@ def run_inspect(args: argparse.Namespace) -> int:
     success -- the report was written, but at least one XML part exceeded
     ``MARCUT_OPC_XML_PARSE_MAX_BYTES`` and was skipped
     (``INVENTORY_PART_TOO_LARGE``), so the inventory is incomplete for
-    that part.
+    that part, or the package is password-protected and only its
+    encryption scheme could be reported (``PACKAGE_ENCRYPTED``).
     """
     from . import pipeline
 
@@ -152,8 +153,14 @@ def run_inspect(args: argparse.Namespace) -> int:
     report_warnings = report.get("warnings") or []
     for warning in report_warnings:
         print(f"  warning: {warning.get('code')}: {warning.get('message')}", file=sys.stderr)
-    oversized = any(w.get("code") == "INVENTORY_PART_TOO_LARGE" for w in report_warnings)
-    return 3 if oversized else 0
+    # Partial: the report exists but the inventory could not cover the
+    # whole document -- a part too large to parse, or a package whose every
+    # part is ciphertext (PACKAGE_ENCRYPTED, coverage gap C).
+    partial = any(
+        w.get("code") in ("INVENTORY_PART_TOO_LARGE", "PACKAGE_ENCRYPTED")
+        for w in report_warnings
+    )
+    return 3 if partial else 0
 
 
 def build():

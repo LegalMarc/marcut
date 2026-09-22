@@ -34,6 +34,7 @@ enum FailureMessagePresenter {
         "AI_PROCESSING_FAILED": "The AI model stopped responding. Try again or re-download the model.",
         "AI_CHUNK_EXTRACTION_INCOMPLETE": "The AI could not fully scan this document, so it was not redacted. Try again or use a different model.",
         "DOC_LOAD_FAILED": "Marcut couldn't open this document. Confirm it's a valid, uncorrupted .docx file.",
+        "PACKAGE_ENCRYPTED": "This document is password-protected, so its contents can't be inspected or redacted. Remove the password in Word, then try again.",
         "RULES_ENGINE_FAILED": "The rules-based detector hit an error while scanning this document.",
         "OUTPUT_SAVE_FAILED": "Marcut couldn't save the redacted output. Check available disk space and folder permissions.",
         "ARTIFACT_FINALIZE_FAILED": "Marcut couldn't finalize the redacted output. Check available disk space and folder permissions.",

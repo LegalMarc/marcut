@@ -356,6 +356,7 @@ def build_probes() -> List[FunctionProbe]:
     probes.append(HeadersFootersProbe())
     probes.extend(build_p6_probes())
     probes.extend(build_p7_probes())
+    probes.extend(build_encryption_probes())
     probes.extend([
         FunctionProbe(
             ProbeSpec(
@@ -897,3 +898,88 @@ EMBEDDED_IDENTIFIERS_PROBE = FunctionProbe(
 
 def build_p7_probes() -> List[Any]:
     return [EMBEDDED_IDENTIFIERS_PROBE]
+
+
+# -- package encryption (coverage gap C) -----------------------------------
+
+
+def encryption_finding(info) -> ProbeFinding:
+    """The one finding an encrypted package yields, from a
+    :class:`~marcut.docx_pkg.encryption.PackageEncryption`. Used by the
+    inventory's encrypted-input path (an OLE-wrapped package never opens as
+    an ``OpcPackage``, so no probe's ``inspect`` can run) and by
+    :class:`EncryptionProbe.inspect` for the ZIP-entry case."""
+    return ProbeFinding(
+        part=None,
+        locator_kind=LocatorKind.ZIP_ENTRY,
+        locator_value="/".join(info.streams) if info.streams else "zip entries",
+        before=info.summary(),
+        count=1,
+        severity=Severity.HIGH,
+        category=Category.CONTAINER,
+        evidence=info.evidence(),
+        explanation=(
+            "The package is password-protected. Every part inside it is "
+            "ciphertext until the password is supplied, so nothing in it can "
+            "be inspected or scrubbed; what is visible is the encryption "
+            "scheme itself."
+        ),
+    )
+
+
+class EncryptionProbe:
+    """Report-only: is this package encrypted, and how.
+
+    An Office-encrypted document is a Compound File wrapping the real
+    package (``EncryptionInfo``, ``EncryptedPackage``, ``\x06DataSpaces``),
+    so it never reaches a probe's ``inspect`` -- ``build_inventory`` detects
+    it first and reports through :func:`encryption_finding`. This class
+    owns the spec, and its own ``inspect`` covers the other shape: a ZIP
+    package whose entries carry the ZIP encryption flag, which ``zipfile``
+    lists but refuses to read.
+    """
+
+    id = "container.encryption"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Package encryption (EncryptionInfo / EncryptedPackage, ZIP encryption flags)",
+        category=Category.CONTAINER,
+        default_severity=Severity.HIGH,
+        settings=(),
+        scope=Scope.REPORT_ONLY,
+        glossary_key="Package Encryption",
+        parts=("EncryptionInfo", "EncryptedPackage"),
+        scanned_by_redaction=False,
+        explanation=(
+            "A password-protected package is ciphertext end to end: Marcut "
+            "reports the scheme and refuses to scrub or redact it rather than "
+            "produce an output it could not inspect."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        from ..encryption import PackageEncryption
+
+        flagged = sorted(
+            part.name for part in pkg.parts.values()
+            if getattr(part.zip_meta, "flag_bits", 0) & 0x1
+        )
+        if not flagged:
+            return []
+        info = PackageEncryption(
+            container="zip_entry", kind="zip", encrypted_entries=flagged,
+        )
+        ctx.warn(
+            "PACKAGE_ENCRYPTED",
+            "The package carries ZIP-encrypted entries; they cannot be read without a password.",
+            ", ".join(flagged[:5]),
+        )
+        return [encryption_finding(info)]
+
+
+ENCRYPTION_PROBE = EncryptionProbe()
+
+
+def build_encryption_probes() -> List[Any]:
+    return [ENCRYPTION_PROBE]

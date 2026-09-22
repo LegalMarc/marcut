@@ -112,6 +112,7 @@ some are on in that preset.
 | `container.embedded_fonts` | word/fonts/* | software_device | low | `clean_embedded_fonts` | ON | off | off | `package_plan` | `word/fonts/` |
 | `container.embedded_identifiers` | glossary docPart guids and custom-XML schema URIs | correlation_ids | medium | -- | -- | -- | -- | `report_only` | -- |
 | `container.embeddings` | word/embeddings/* | content_leakage | high | `clean_ole_objects` | ON | ON | off | `package_plan` | `word/embeddings/` |
+| `container.encryption` | Package encryption (EncryptionInfo / EncryptedPackage, ZIP encryption flags) | container | high | -- | -- | -- | -- | `report_only` | `EncryptionInfo`, `EncryptedPackage` |
 | `container.external.file_paths` | External relationship targets that are file paths | locations_paths | high | `clean_external_links` | ON | ON | off | `zip_stream` | `*.rels` |
 | `container.external.internal_urls` | External targets on internal/private hosts | locations_paths | high | `clean_internal_urls` | ON | ON | off | `zip_stream` | `*.rels` |
 | `container.external.ole_sources` | External OLE object sources | locations_paths | high | `clean_ole_sources` | ON | ON | off | `zip_stream` | `*.rels` |
@@ -211,7 +212,7 @@ some are on in that preset.
 | `styles.theme_identity` | word/theme/*.xml theme, scheme and theme-family names | organization | medium | `clean_theme_identity` | ON | ON | off | `zip_stream` | `word/theme/` |
 | `webextensions.parts` | word/webextensions/*, word/documentTasks*, word/intelligence* | content_leakage | medium | `clean_web_extensions` | ON | ON | off | `package_plan` | `word/webextensions/`, `word/documenttasks`, `word/intelligence` |
 
-110 probes covering 94 settings. **Generated** by `scripts/gen_metadata_inventory_doc.py`; edit the `ProbeSpec`, not this table.
+111 probes covering 94 settings. **Generated** by `scripts/gen_metadata_inventory_doc.py`; edit the `ProbeSpec`, not this table.
 <!-- probe-table:end -->
 
 The per-setting prose below says what each surface *is* and what removing
@@ -733,9 +734,6 @@ leak, the run raises the warning named.
 - **Review comment text is not scanned.** When a comment is retained, its
   text ships as written. Warned as `REVIEW_COMMENTS_NOT_SCANNED` with the
   count.
-- **Package encryption is not reported.** No probe inspects
-  `EncryptionInfo`/`EncryptedPackage`; an unopenable package surfaces as
-  `validate_package`'s `ZIP_UNREADABLE` instead.
 - **`chartEx` label coverage is narrower than the classic chart's.**
   `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); other
   chartEx dimension shapes are reported, not rewritten.

@@ -1037,6 +1037,7 @@ def _directory_entry(
 def build_cfb(
     streams=None, *, with_package: bool = True,
     root_clsid: Optional[str] = CFB_ROOT_CLSID, linked_tree: bool = True,
+    storages: Sequence[str] = (),
 ) -> bytes:
     """A structurally valid Compound File carrying the OLE metadata surfaces.
 
@@ -1093,32 +1094,38 @@ def build_cfb(
         return start
 
     directory_placeholder_index = len(payloads)
-    directory_start = place(b"\x00" * _SECTOR * max(1, (len(streams) + 1 + 3) // 4))
+    directory_start = place(b"\x00" * _SECTOR * max(1, (len(streams) + len(storages) + 1 + 3) // 4))
     minifat_start = place(minifat_bytes) if minifat_bytes else _ENDOFCHAIN
     mini_start_sector = place(mini_stream) if mini_stream else _ENDOFCHAIN
     big_start = {name: place(streams[name]) for name in big_names}
 
     names = list(streams)
+    # Empty storages (``storages``) follow the streams in the directory and
+    # in the sibling chain; they own no children.
+    children = names + list(storages)
     # The tree under the root: entry 2 is the subtree root with entry 1 on
     # its left and entries 3.. chained to the right, so a walker exercises
-    # both link directions. One stream: the root's child is entry 1.
-    subtree_root = 2 if len(names) >= 2 else 1
+    # both link directions. One child: the root's child is entry 1.
+    subtree_root = 2 if len(children) >= 2 else 1
     directory.append(_directory_entry(
         "Root Entry", 5, mini_start_sector, len(mini_stream),
-        clsid=root_clsid, child=(subtree_root if names and linked_tree else _FREESECT),
+        clsid=root_clsid, child=(subtree_root if children and linked_tree else _FREESECT),
     ))
-    for position, name in enumerate(names):
+    for position, name in enumerate(children):
         index = position + 1
         left = right = _FREESECT
         if linked_tree:
             if index == 2:
                 left = 1
-            if index >= 2 and index + 1 <= len(names):
+            if index >= 2 and index + 1 <= len(children):
                 right = index + 1
-        start = mini_start[name] if name in mini_start else big_start[name]
-        directory.append(_directory_entry(
-            name, 2, start, len(streams[name]), left=left, right=right,
-        ))
+        if name in streams:
+            start = mini_start[name] if name in mini_start else big_start[name]
+            directory.append(_directory_entry(
+                name, 2, start, len(streams[name]), left=left, right=right,
+            ))
+        else:
+            directory.append(_directory_entry(name, 1, 0, 0, left=left, right=right))
     payloads[directory_placeholder_index] = _pad(
         b"".join(directory), _SECTOR
     ).ljust(len(payloads[directory_placeholder_index]), b"\x00")
@@ -1259,3 +1266,48 @@ def build_pdf(
     return b"".join(
         part if isinstance(part, bytes) else part.encode("utf-8") for part in parts
     )
+
+
+# -- Office package encryption (coverage gap C) ---------------------------
+
+ENCRYPTED_PLAINTEXT_BYTES = 12345
+_AGILE_XML = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" '
+    'xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">'
+    '<keyData saltSize="16" blockSize="16" keyBits="256" hashSize="64" '
+    'cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512" '
+    'saltValue="AAAAAAAAAAAAAAAAAAAAAA=="/>'
+    '<keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password">'
+    '<p:encryptedKey spinCount="100000" saltSize="16" blockSize="16" keyBits="256" hashSize="64" '
+    'cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512" '
+    'saltValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedVerifierHashInput="AAAAAAAAAAAAAAAAAAAAAA==" '
+    'encryptedVerifierHashValue="AAAAAAAAAAAAAAAAAAAAAA==" encryptedKeyValue="AAAAAAAAAAAAAAAAAAAAAA=="/>'
+    '</keyEncryptor></keyEncryptors></encryption>'
+).encode("utf-8")
+
+
+def build_encryption_info(kind: str = "agile") -> bytes:
+    """The ``EncryptionInfo`` stream: agile (4.4, XML) or standard (3.2,
+    binary header naming AES-128 / SHA1). Placeholder key material only."""
+    if kind == "agile":
+        return struct.pack("<HHI", 4, 4, 0x40) + _AGILE_XML
+    if kind == "standard":
+        provider = "Microsoft Enhanced RSA and AES Cryptographic Provider\x00".encode("utf-16-le")
+        header = struct.pack("<IIIIIIII", 0x24, 0, 0x660E, 0x8004, 128, 0x18, 0, 0) + provider
+        verifier = b"\x00" * (4 + 16 + 16 + 4 + 32)
+        return struct.pack("<HHI", 3, 2, 0x24) + struct.pack("<I", len(header)) + header + verifier
+    raise ValueError(kind)
+
+
+def build_encrypted_ooxml(kind: str = "agile", *, with_data_spaces: bool = True) -> bytes:
+    """A password-protected Office document as Word writes it: a Compound
+    File carrying ``EncryptionInfo``, ``EncryptedPackage`` (the plaintext
+    size, then ciphertext-shaped bytes) and the ``\x06DataSpaces`` storage.
+    Nothing in it decrypts to anything."""
+    streams = {
+        "EncryptionInfo": build_encryption_info(kind),
+        "EncryptedPackage": struct.pack("<Q", ENCRYPTED_PLAINTEXT_BYTES) + bytes(range(256)) * 8,
+    }
+    storages = ("\x06DataSpaces",) if with_data_spaces else ()
+    return build_cfb(streams, root_clsid=None, storages=storages)

@@ -2100,6 +2100,7 @@ final class MarcutAppTests: XCTestCase {
             "AI_PROCESSING_FAILED",
             "AI_CHUNK_EXTRACTION_INCOMPLETE",
             "DOC_LOAD_FAILED",
+            "PACKAGE_ENCRYPTED",
             "RULES_ENGINE_FAILED",
             "OUTPUT_SAVE_FAILED",
             "ARTIFACT_FINALIZE_FAILED",

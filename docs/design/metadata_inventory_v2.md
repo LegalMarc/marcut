@@ -2679,6 +2679,55 @@ reads each directory entry's 16-byte CLSID (bytes 80-96) and tree links
   `correlation:<kind>`), F5 no aggregate-level test (added), F6 no `left`
   link in the fixture (added).
 
+## Coverage gap C: package encryption (`container.encryption`)
+
+Landed 2026-09-22, third of the `docs/BACKLOG.md` §4 gaps; report-only, no
+setting. A password-protected Office document is not a ZIP: Word wraps
+the real package in a Compound File carrying `EncryptionInfo` (the
+key-derivation and cipher parameters), `EncryptedPackage` (the plaintext
+size, then ciphertext) and a `\x06DataSpaces` storage. Until now that
+file reached `marcut inspect` as `ZIP_UNREADABLE` and nothing else, and
+the scrub paths as `DOC_LOAD_FAILED` -- "corrupt", which it is not.
+
+- **Detection** (`docx_pkg/encryption.py`, `detect_encryption`): eight
+  bytes decide the container. A Compound File is parsed by the bounded
+  `cfb.CfbFile`; the two streams and the storage are looked up by name;
+  `EncryptionInfo`'s version selects the descriptor -- 4.4 is *agile* (an
+  XML descriptor read through the entity-disabled parser: cipher, chaining
+  mode, hash, key bits), 2.2/3.2 *standard* and 4.2 *extensible* (a binary
+  header: AlgID, hash id, key size). Anything else is still encryption, of
+  `unknown` kind with a note. A plain ZIP is checked for entries carrying
+  the ZIP encryption flag, which `zipfile` lists but refuses to read. No
+  password is ever tried and no key material is reported: the observation
+  carries algorithm names, the version, the plaintext size and the part
+  names.
+- **Probe**: `container.encryption`, category `container`, severity high,
+  glossary key `Package Encryption` (the legacy row P8 deleted with
+  `_detect_encryption`, back in the Embedded Content group). Its own
+  `inspect` covers the flagged-ZIP shape on an open package; the OLE shape
+  never opens, so `build_inventory` runs `detect_encryption` first and,
+  for either shape, returns an inventory of exactly one observation
+  (`report_only`), the `PACKAGE_ENCRYPTED` warning, an empty part list
+  with the file's byte count, the caller's integrity result
+  (`ZIP_UNREADABLE`, pre-existing) and no residual scan.
+- **`marcut inspect`** writes the JSON and HTML report as usual and exits
+  3 (partial), the same code an oversized part produces, with the warning
+  on stderr. `metadata_report_only` no longer pre-flights the package
+  open when the detector has spoken.
+- **Fail closed**: `run_redaction` raises
+  `RedactionError(error_code="PACKAGE_ENCRYPTED")` before any load, so the
+  failure report names the real cause and no artifact is staged;
+  `scrub_metadata_only` returns `(False, "[PACKAGE_ENCRYPTED] ...", {})`
+  -- its tuple carries no structured code, so the code leads the message
+  the app shows. `FailureMessagePresenter` maps the code to a plain
+  sentence.
+- **Tests** (`tests/test_package_encryption.py`): agile and standard
+  fixtures built by `binary_fixtures.build_encrypted_ooxml` (the CFB
+  builder gained empty storages for `\x06DataSpaces`), a flagged-ZIP
+  fixture patched at the byte level, unknown version, truncated
+  descriptor, non-encryption OLE, detection/inventory/report-only/CLI/
+  scrub-only/redaction paths, and the failure report's code and details.
+
 ## Verification
 
 ```bash
