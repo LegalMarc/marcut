@@ -193,8 +193,8 @@ struct MetadataCleaningSettings: Codable, Equatable {
     /// deletes text the reader can see.
     var cleanAltChunks: Bool = true
     /// `w:subDoc` master-document links: the element, its `subDocument`
-    /// relationship and an internal target part nothing else references. On in
-    /// Balanced too: the link is an address on the author's file server.
+    /// relationship and an internal target part nothing else references. Off in
+    /// Balanced: the master stops showing that chapter in Word.
     var cleanSubDocuments: Bool = true
     /// Replace an image Marcut could not parse with a `[REDACTED IMAGE]` run. Off in
     /// every preset -- a fidelity trade the operator opts into.
@@ -267,6 +267,7 @@ struct MetadataCleaningSettings: Codable, Equatable {
         settings.cleanFieldCaches = false
         settings.cleanChartCaches = false
         settings.cleanAltChunks = false
+        settings.cleanSubDocuments = false
 
         // === LEAVE ON (identify info - cleaned) ===
         // Author, company, manager, last modified by - ON (cleaned)

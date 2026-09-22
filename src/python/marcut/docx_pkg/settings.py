@@ -474,9 +474,9 @@ class MetadataCleaningSettings:
     #: Remove ``w:subDoc`` master-document links -- the element, its
     #: ``subDocument`` relationship (External or internal) and, when the
     #: target is a part inside the package that nothing else references,
-    #: the part. On in ``balanced`` too: the link is an address, usually a
-    #: path on the author's file server, and the sub-document's text never
-    #: travelled with the master in the first place.
+    #: the part. Off in ``balanced`` (owner decision, 2026-09-22): the master
+    #: stops showing that chapter in Word, which is reader-visible content,
+    #: and ``clean_external_links`` already sanitizes an External address.
     clean_sub_documents: bool = True
 
     # Package parts (metadata inventory v2, phase P6)
@@ -602,6 +602,7 @@ class MetadataCleaningSettings:
             settings.clean_alternate_content = False
             settings.clean_field_caches = False
             settings.clean_alt_chunks = False
+            settings.clean_sub_documents = False
             settings.clean_editor_state = False
             settings.clean_style_fingerprint = False
             settings.clean_font_fingerprint = False

@@ -22,7 +22,7 @@ from ..fields import (
 from ..opc.names import part_key, rels_path_for
 from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
 from ..xml_utils import _safe_fromstring
-from ._util import NS, local_name, story_roots, xml_parts
+from ._util import NS, is_rsid_attribute, local_name, story_roots, xml_parts
 from .base import (
     Action,
     Category,
@@ -449,6 +449,7 @@ def _p5_probes() -> List[Any]:
         RenderedPageBreaksProbe(),
         AltChunksProbe(),
         SubDocumentsProbe(),
+        RsidAttributesProbe(),
         SmartArtTextProbe(),
     ]
 
@@ -2268,6 +2269,92 @@ class SubDocumentsProbe:
             part=editor.name,
             detail=detail,
             locator_value="w:subDoc",
+        )
+        return True
+
+
+class RsidAttributesProbe:
+    """The rsid attributes on story elements, in the stream (``clean_rsids``).
+
+    ``w:rsidR``/``w:rsidRPr``/``w:rsidP``/``w:rsidDel``/``w:rsidSect``/
+    ``w:rsidTr``/``w:rsidRDefault`` stamp every paragraph, run and section
+    with the editing session that touched it. The object-graph hardener
+    strips them from the document Marcut loads; a package that is only
+    ever streamed -- a nested ``.docx`` re-entered by ``scrub_nested_packages``,
+    a sub-document part kept in place, a bare ``rewrite_docx_zip()`` -- never
+    reached that pass, so its body kept every session id after
+    ``word/settings.xml``'s list of them was gone (found by the leak corpus
+    when ``clean_sub_documents`` left ``balanced``). Idempotent with the
+    hardener: whichever runs first removes them, the other finds none.
+    """
+
+    id = "story.rsid_attributes"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Revision-session (rsid) attributes on story elements",
+        category=Category.CORRELATION_IDS,
+        default_severity=Severity.LOW,
+        settings=("clean_rsids",),
+        scope=Scope.ZIP_STREAM,
+        parts=(
+            "word/document.xml", "word/header*.xml", "word/footer*.xml",
+            "word/footnotes.xml", "word/endnotes.xml", "word/comments.xml",
+            "word/glossary/*.xml",
+        ),
+        scanned_by_redaction=False,
+        explanation=(
+            "Each rsid names an editing session; a session id shared between two "
+            "documents ties them to the same editing history."
+        ),
+    )
+
+    # ``inspect`` walks ``story_roots`` (content-type driven) and ``apply``
+    # gates on ``is_story_entry`` (name driven), like every P5 probe; the
+    # two coincide on Word's own part names.
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        findings: List[ProbeFinding] = []
+        for part, root in story_roots(pkg):
+            count = 0
+            for element in root.iter():
+                if not isinstance(element.tag, str):
+                    continue
+                count += sum(1 for key in element.attrib if is_rsid_attribute(key))
+            if count:
+                findings.append(ProbeFinding(
+                    part=part.name,
+                    locator_kind=LocatorKind.ATTRIBUTE,
+                    locator_value="@w:rsid*",
+                    before=f"{count} rsid attribute(s)",
+                    count=count,
+                ))
+        return findings
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        del plan
+        if not settings.clean_rsids or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in root.iter():
+            if not isinstance(element.tag, str):
+                continue
+            for key in list(element.attrib):
+                if is_rsid_attribute(key):
+                    del element.attrib[key]
+                    removed += 1
+        if not removed:
+            return False
+        editor.write(root)
+        ctx.record(
+            self.id,
+            Action.REMOVED,
+            part=editor.name,
+            detail=f"{removed} rsid attribute(s)",
+            locator_value="@w:rsid*",
         )
         return True
 

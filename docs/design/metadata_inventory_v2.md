@@ -2601,8 +2601,8 @@ Landed 2026-09-22, the first of the `docs/BACKLOG.md` §4 metadata coverage
 gaps. `w:subDoc` left `story.alt_chunks` (which reported it under a setting
 that never claimed to remove it, deviation P7-8) for a probe of its own,
 `story.sub_documents`, category `locations_paths`, severity medium, with a
-new setting `clean_sub_documents` -- on in `maximum` *and* `balanced`, off in
-`none`. The link is an address, usually a UNC or `file://` path on the
+new setting `clean_sub_documents` -- on in `maximum`, off in `balanced` (owner
+decision, below) and `none`. The link is an address, usually a UNC or `file://` path on the
 author's file server, and the sub-document's text never travelled with the
 master, so there is nothing a redaction could have scanned; that is why it
 belongs with `balanced`'s other address removals rather than with
@@ -2627,8 +2627,15 @@ belongs with `balanced`'s other address removals rather than with
   an External target would be sanitized by `clean_external_links` in both
   presets and prove nothing -- and the independent grep proves it gone
   under both presets.
-- **Preset (owner decision, Q1 in the handoff).** On in `balanced` as the
-  handoff specified. The review argued that `balanced`'s contract avoids
+- **Preset (owner decision, Q1 in the handoff).** *Resolved 2026-09-22:
+  off in `balanced`, on in `maximum`.* The first landing had it on in
+  `balanced` as the handoff specified. Flipping it exposed a real gap:
+  the retained internal sub-document part is a nested package, and the
+  nested scrub (a bare stream rewrite) had never stripped body rsid
+  attributes -- only the object-graph hardener did, on the outer document.
+  `story.rsid_attributes` (stream, under `clean_rsids`) now does, for
+  every streamed story part, idempotently with the hardener.
+  The first review had argued that `balanced`'s contract avoids
   deleting anything a reader sees and that an External target is already
   neutered there by `clean_external_links`, leaving only the internal
   target as a gain; the counter-argument is that an internal sub-document

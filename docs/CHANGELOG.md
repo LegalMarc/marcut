@@ -31,6 +31,12 @@ The dated entries below carry the detail for each change.
 
 ## 2026-09-22
 
+### Fixed
+- **A nested package kept its body rsids.** `clean_rsids` stripped the rsid attributes from paragraphs, runs and sections only on the object-graph pass over the document Marcut loads; a package that is only streamed -- an embedded `.docx` re-entered by `scrub_nested_packages`, a sub-document part kept in place, a bare `rewrite_docx_zip()` -- lost `word/settings.xml`'s rsid list and kept every session id in its body. The new stream probe `story.rsid_attributes` removes them wherever a story part is streamed; it is idempotent with the hardener. Surfaced by the leak corpus the moment `clean_sub_documents` left `balanced`.
+
+### Changed
+- `clean_sub_documents` is off in `balanced` (owner decision): the master document keeps showing its chapters in Word, an External sub-document address is still sanitized by the path rules, and `maximum` removes the link and any internal chapter part.
+
 ### Added
 - **Password-protected documents are reported, and refused honestly** (metadata coverage gap C). An Office-encrypted file is a Compound File wrapping the real package; it used to surface as `ZIP_UNREADABLE` on `marcut inspect` and as `DOC_LOAD_FAILED` ("corrupt") on a scrub or redaction. `docx_pkg/encryption.py` now recognizes both that wrapper (agile and standard `EncryptionInfo` described by cipher, hash and key size, extensible named, never any key material) and a ZIP whose entries carry the encryption flag. `marcut inspect` writes a report with one `container.encryption` observation, the `Package Encryption` row and a `PACKAGE_ENCRYPTED` warning, exiting 3; `run_redaction` and `scrub_metadata_only` fail closed with `error_code="PACKAGE_ENCRYPTED"` before touching the file, and the app shows a sentence that says to remove the password in Word.
 - **chartEx label coverage matches the classic chart's** (metadata coverage gap D). The 2014 chartex schema was audited shape by shape (decision table in `docs/design/metadata_inventory_v2.md`): `clean_chart_labels` now also blanks a dimension level's `name` heading and a chart's print header/footer prose (in classic `c:` parts too), and the audit confirmed that chartEx titles, series names, axis titles and custom data labels were already caught by the `v`-under-`tx` and `a:t` rules; plotted numbers, formulas, number formats and ids stay. A series `uniqueId` is reported as a `chartex_series_id` correlation id and renumbered deterministically (sequential, like a list nsid) under `clean_chart_caches`.

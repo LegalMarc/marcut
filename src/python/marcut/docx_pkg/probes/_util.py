@@ -112,3 +112,12 @@ def attribute_values(root, qualified_name: str) -> List[Tuple[Any, str]]:
 
 def truncate_dict(values: Dict[str, Any], limit: int) -> Dict[str, Any]:
     return dict(list(values.items())[:limit]) if limit else dict(values)
+
+
+def is_rsid_attribute(key: str) -> bool:
+    """Is ``key`` (a Clark-notation attribute name) a WordprocessingML rsid
+    attribute -- ``w:rsidR``, ``w:rsidRPr``, ``w:rsidDel``, ``w:rsidP``,
+    ``w:rsidRDefault``, ``w:rsidSect``, ``w:rsidTr``? One predicate for the
+    object-graph hardener and the stream probe, so the two cannot disagree
+    on a foreign-namespace attribute that happens to start with ``rsid``."""
+    return key.startswith(f"{{{NS['w']}}}rsid")
