@@ -1399,6 +1399,121 @@ class TestAltChunks:
         assert not validate_package(alt_chunk_docx).errors
 
 
+# -- rsid attributes in the stream (Q1 follow-up) --------------------------
+
+RSID_BODY = (
+    '<w:p w:rsidR="00AA11BB" w:rsidRDefault="00CC22DD"><w:r w:rsidRPr="00EE33FF">'
+    '<w:t>Stamped</w:t></w:r></w:p>'
+)
+
+
+def _rsid_count(xml: bytes) -> int:
+    return xml.count(b"w:rsid")
+
+
+@pytest.fixture()
+def rsid_docx(tmp_path) -> str:
+    header = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:hdr xmlns:w="{W}"><w:p w:rsidR="00AA11BB"><w:r><w:t>H</w:t></w:r></w:p></w:hdr>'
+    ).encode("utf-8")
+    glossary = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:glossaryDocument xmlns:w="{W}"><w:docParts><w:docPart><w:docPartBody>'
+        '<w:p w:rsidR="00AA11BB" w:rsidP="00CC22DD"><w:r><w:t>G</w:t></w:r></w:p>'
+        "</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"
+    ).encode("utf-8")
+    return build_docx(
+        str(tmp_path / "rsids.docx"), RSID_BODY,
+        extra_entries={"word/header9.xml": header, "word/glossary/document.xml": glossary},
+    )
+
+
+class TestRsidAttributes:
+    def test_inspect_counts_per_story_part(self, rsid_docx):
+        from marcut.docx_pkg.probes.story import RsidAttributesProbe
+
+        findings, _ctx = inspect_with(RsidAttributesProbe(), rsid_docx, MetadataCleaningSettings.from_preset("none"))
+        by_part = {f.part: f.count for f in findings}
+        assert by_part["word/document.xml"] >= 3
+        assert all(f.locator_value == "@w:rsid*" for f in findings)
+
+    def test_setting_on_strips_document_header_and_glossary(self, rsid_docx):
+        actions = scrub(rsid_docx, clean_rsids=True)
+        for part in ("word/document.xml", "word/header9.xml", "word/glossary/document.xml"):
+            assert _rsid_count(entry(rsid_docx, part)) == 0, part
+        assert [a.part for a in actions if a.probe_id == "story.rsid_attributes"]
+
+    def test_setting_off_keeps_them_and_records_nothing(self, rsid_docx):
+        before = entry(rsid_docx, "word/document.xml")
+        actions = scrub(rsid_docx, clean_rsids=False)
+        assert entry(rsid_docx, "word/document.xml") == before
+        assert not [a for a in actions if a.probe_id == "story.rsid_attributes"]
+
+    def test_idempotent_after_the_hardener(self, rsid_docx):
+        from marcut.docx_pkg.document import DocxMap
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        settings.clean_rsids = True
+        dm = DocxMap.load(rsid_docx)
+        dm.harden_document(settings=settings)
+        dm.scrub_metadata(settings)
+        dm.save(rsid_docx)
+        assert _rsid_count(entry(rsid_docx, "word/document.xml")) == 0
+        first = Path(rsid_docx).read_bytes()
+        actions = scrub(rsid_docx, clean_rsids=True)
+        assert Path(rsid_docx).read_bytes() == first
+        assert not [a for a in actions if a.probe_id == "story.rsid_attributes"]
+
+    def test_a_foreign_namespace_rsid_lookalike_is_left_alone(self, tmp_path):
+        from marcut.docx_pkg.probes._util import is_rsid_attribute
+
+        assert is_rsid_attribute(f"{{{W}}}rsidR")
+        assert not is_rsid_attribute("{urn:vendor}rsidTag")
+        assert not is_rsid_attribute(f"{{{W}}}myRsidThing")
+
+    def test_a_retained_internal_sub_document_loses_its_body_rsids(self, tmp_path):
+        """The regression the probe exists for: under balanced the internal
+        sub-document part stays (clean_sub_documents off) and is scrubbed as
+        a nested package, whose body rsids only the stream can reach."""
+        import io
+
+        path = build_docx(
+            str(tmp_path / "master.docx"),
+            '<w:p><w:subDoc r:id="rIdSubInt"/></w:p>',
+            extra_entries={"word/subdoc1.docx": _stamped_docx_bytes()},
+        )
+        _with_sub_doc_rels(path, [("rIdSubInt", SUB_DOC_TYPE, "subdoc1.docx", None)],
+                           overrides=[("/word/subdoc1.docx", DOCX_CT)])
+        settings = MetadataCleaningSettings.from_preset("balanced")
+        rewrite_docx_zip(path, settings)
+        with zipfile.ZipFile(path) as zf:
+            inner = zf.read("word/subdoc1.docx")
+        with zipfile.ZipFile(io.BytesIO(inner)) as zi:
+            assert _rsid_count(zi.read("word/document.xml")) == 0
+
+
+def _stamped_docx_bytes() -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    inner = Document()
+    inner.add_paragraph("Chapter")
+    inner.save(buf)
+    with zipfile.ZipFile(buf) as zin:
+        entries = {i.filename: zin.read(i.filename) for i in zin.infolist()}
+    root = _safe_fromstring(entries["word/document.xml"])
+    body = root.find(f"{{{W}}}body")
+    for child in list(_fragment(RSID_BODY)):
+        body.append(child)
+    entries["word/document.xml"] = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(name, data)
+    return out.getvalue()
+
+
 # -- sub-documents (coverage gap A) ----------------------------------------
 
 SUB_DOC_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument"

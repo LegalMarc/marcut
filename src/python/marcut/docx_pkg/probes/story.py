@@ -22,7 +22,7 @@ from ..fields import (
 from ..opc.names import part_key, rels_path_for
 from ..opc.namespaces import MS_EXTENSION_PREFIXES, OOXML_NAMESPACES
 from ..xml_utils import _safe_fromstring
-from ._util import NS, local_name, story_roots, xml_parts
+from ._util import NS, is_rsid_attribute, local_name, story_roots, xml_parts
 from .base import (
     Action,
     Category,
@@ -2297,13 +2297,21 @@ class RsidAttributesProbe:
         default_severity=Severity.LOW,
         settings=("clean_rsids",),
         scope=Scope.ZIP_STREAM,
-        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
+        parts=(
+            "word/document.xml", "word/header*.xml", "word/footer*.xml",
+            "word/footnotes.xml", "word/endnotes.xml", "word/comments.xml",
+            "word/glossary/*.xml",
+        ),
         scanned_by_redaction=False,
         explanation=(
             "Each rsid names an editing session; a session id shared between two "
             "documents ties them to the same editing history."
         ),
     )
+
+    # ``inspect`` walks ``story_roots`` (content-type driven) and ``apply``
+    # gates on ``is_story_entry`` (name driven), like every P5 probe; the
+    # two coincide on Word's own part names.
 
     def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
         findings: List[ProbeFinding] = []
@@ -2312,7 +2320,7 @@ class RsidAttributesProbe:
             for element in root.iter():
                 if not isinstance(element.tag, str):
                     continue
-                count += sum(1 for key in element.attrib if local_name(key).startswith("rsid"))
+                count += sum(1 for key in element.attrib if is_rsid_attribute(key))
             if count:
                 findings.append(ProbeFinding(
                     part=part.name,
@@ -2335,7 +2343,7 @@ class RsidAttributesProbe:
             if not isinstance(element.tag, str):
                 continue
             for key in list(element.attrib):
-                if local_name(key).startswith("rsid"):
+                if is_rsid_attribute(key):
                     del element.attrib[key]
                     removed += 1
         if not removed:

@@ -36,6 +36,7 @@ from docx.oxml.ns import qn
 from .probes.base import Action, ScrubAction
 from .zip_postprocess import PLACEHOLDER_OBJECT_TEXT
 from .settings import MetadataCleaningSettings
+from .probes._util import is_rsid_attribute
 from .xml_utils import _safe_fromstring
 
 
@@ -527,7 +528,7 @@ class MetadataHardener:
             # A. Clear RSID attributes
             if settings.clean_rsids:
                 for key in list(element.attrib.keys()):
-                    if "rsid" in key.lower():
+                    if is_rsid_attribute(key):
                         del element.attrib[key]
 
             # B. Check contents
