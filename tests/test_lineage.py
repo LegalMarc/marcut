@@ -153,14 +153,69 @@ class TestApplyBatchLineage:
             ScrubReport.model_validate(report)
             MetadataInventory.model_validate(report["inventory"])
 
-    def test_the_html_twin_is_regenerated_and_private(self, two_reports):
+    def test_the_json_is_private_and_the_html_twin_is_untouched(self, two_reports):
         _root, paths = two_reports
+        html_before = {p: Path(os.path.splitext(p)[0] + ".html").read_bytes() for p in paths}
         apply_batch_lineage(paths, batch_id="batch-html")
         for path in paths:
-            html = os.path.splitext(path)[0] + ".html"
-            assert os.path.exists(html)
-            assert oct(os.stat(html).st_mode & 0o777) == "0o600"
             assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+            assert Path(os.path.splitext(path)[0] + ".html").read_bytes() == html_before[path]
+
+    def test_partners_carry_byte_identical_entries(self):
+        a = LineageEntry(_ref("a.docx", "1"), [("document_guid", "{ABC}")])
+        b = LineageEntry(_ref("b.docx", "2"), [("document_guid", "{abc}")])
+        la, lb = compare_correlation_ids([a, b], "batch")
+        assert la.shared[0].model_dump() == lb.shared[0].model_dump()
+        assert la.shared[0].value == "{ABC}"
+
+    def test_a_scrub_shaped_report_is_rewritten_too(self, tmp_path, monkeypatch):
+        """The Scrub Metadata batch rewrites the dict ``scrub_metadata_only``
+        returns, written verbatim by the app: groups, before/after, all."""
+        from marcut.pipeline import scrub_metadata_only
+
+        monkeypatch.setenv("MARCUT_INVENTORY_V2", "1")
+        monkeypatch.setenv("MARCUT_METADATA_PRESET", "balanced")
+        paths = []
+        for name in ("one", "two"):
+            src = tmp_path / f"{name}.docx"
+            fx.build_kitchen_sink_v2_docx(str(src))
+            if name == "two":
+                data = src.read_bytes().replace(b"Plain paragraph", b"Other paragraph", 1)
+                src.write_bytes(data)
+            ok, error, report = scrub_metadata_only(str(src), str(tmp_path / f"{name}_scrubbed.docx"))
+            assert ok, error
+            report_path = tmp_path / f"{name}_scrub_report.json"
+            report_path.write_text(json.dumps(report, indent=2, sort_keys=True))
+            paths.append(str(report_path))
+        ok, error, summary = apply_batch_lineage(paths, batch_id="scrub-batch")
+        assert ok, error
+        assert len(summary["rewritten"]) == 2
+        for path in paths:
+            report = json.load(open(path, encoding="utf-8"))
+            ScrubReport.model_validate(report)
+            assert report["inventory"]["lineage"]["batch_id"] == "scrub-batch"
+            assert report["groups"]
+
+    def test_a_failed_write_restores_the_partners(self, two_reports, monkeypatch):
+        import marcut.pipeline as pipeline_module
+
+        _root, paths = two_reports
+        before = [Path(p).read_bytes() for p in paths]
+        calls = {"n": 0}
+        real = pipeline_module.write_json_file
+
+        def flaky(path, data):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError("disk full")
+            real(path, data)
+
+        monkeypatch.setattr(pipeline_module, "write_json_file", flaky)
+        ok, error, summary = apply_batch_lineage(paths, batch_id="failing")
+        assert ok is False and "disk full" in error
+        assert summary["rewritten"] == []
+        assert [Path(p).read_bytes() for p in paths] == before
+        assert not [p for p in Path(paths[0]).parent.iterdir() if p.name.startswith(".")]
 
     def test_a_single_report_is_not_compared(self, two_reports):
         _root, paths = two_reports

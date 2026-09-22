@@ -375,7 +375,13 @@ final class MetadataInventoryStore: ObservableObject {
         guard records[id] != nil else { return }
         cache.removeObject(forKey: Self.cacheKey(id))
         bumpGeneration(id)
+        lastInvalidatedBody = id
     }
+
+    /// The record whose body was last invalidated, published so an explorer
+    /// window that is already showing it reloads rather than keeping a body the
+    /// file on disk has outgrown.
+    @Published private(set) var lastInvalidatedBody: RecordID?
 
     func evict(_ id: RecordID) {
         records.removeValue(forKey: id)

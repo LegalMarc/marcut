@@ -70,6 +70,14 @@ struct LineageSectionView: View {
                 }
                 .font(.system(size: 11))
             }
+            if !lineage.skipped.isEmpty {
+                DisclosureGroup("Not readable (not compared)") {
+                    ForEach(lineage.skipped, id: \.self) { ref in
+                        LineageDocumentRow(ref: ref)
+                    }
+                }
+                .font(.system(size: 11))
+            }
             if lineage.truncated || !lineage.truncatedElsewhere.isEmpty {
                 Label(
                     LineageModel.truncationNote(lineage),

@@ -82,6 +82,9 @@ def compare_correlation_ids(entries: Sequence[LineageEntry], batch_id: str) -> L
     """
     results: List[Lineage] = []
     folded: List[Dict[Tuple[str, str], str]] = []
+    #: The one spelling every report shows for a key: the first seen in
+    #: input order, so partners carry byte-identical entries.
+    display: Dict[Tuple[str, str], str] = {}
     for entry in entries:
         seen: Dict[Tuple[str, str], str] = {}
         for kind, value in entry.correlation_ids:
@@ -89,7 +92,9 @@ def compare_correlation_ids(entries: Sequence[LineageEntry], batch_id: str) -> L
             text = (value or "").strip()
             if not kind or not text or kind in V2_KINDS:
                 continue
-            seen.setdefault((kind, text.lower()), text)
+            key = (kind, text.lower())
+            seen.setdefault(key, text)
+            display.setdefault(key, text)
         folded.append(seen)
 
     for index, entry in enumerate(entries):
@@ -106,7 +111,7 @@ def compare_correlation_ids(entries: Sequence[LineageEntry], batch_id: str) -> L
             compared.append(other.ref)
             if other.truncated:
                 truncated_elsewhere.append(other.ref)
-            for key, display in folded[index].items():
+            for key in folded[index]:
                 if key not in folded[other_index]:
                     continue
                 kind = key[0]
@@ -116,12 +121,14 @@ def compare_correlation_ids(entries: Sequence[LineageEntry], batch_id: str) -> L
                 record = shared.get(key)
                 if record is None:
                     record = LineageShared(
-                        kind=kind, value=display, documents=[entry.ref],
+                        kind=kind, value=display[key], documents=[entry.ref],
                         meaning=meaning, strength=strength,
                     )
                     shared[key] = record
                 if not any(_same_ref(other.ref, ref) for ref in record.documents):
                     record.documents.append(other.ref)
+        for record in shared.values():
+            record.documents.sort(key=lambda ref: (ref.file_name, ref.sha256 or ""))
         results.append(Lineage(
             batch_id=batch_id,
             compared_with=compared,

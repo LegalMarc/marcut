@@ -639,7 +639,7 @@ answers Q-E2; the other questions were taken at the spike's defaults:
 | Q-E4 | `LineageMeaning` and `LineageStrength` are frozen, additive enums in `inventory_schema.py`; the Swift mirror keeps them as strings and renders an unknown word as itself. |
 | Q-E5 | Not promoted: an add-in id stays software evidence, an Azure AD account id stays an identity. |
 | Q-E6 | Pre-scrub inventories: the scrub report's `correlation_ids` already describe the input, and the scrub report already carries every `before` value. |
-| Q-E7 | Rewrite through the validated atomic path (`ScrubReport` validation, temp file + `os.replace`, owner-only, HTML twin regenerated). Buffering N reports was rejected for v1 as a larger change to the batch flow. |
+| Q-E7 | Rewrite through the validated atomic path (`ScrubReport` validation, temp file + `os.replace`, owner-only), all or nothing: every payload validates before the first write and a failed write restores the partners already rewritten. The HTML twin is left alone -- it does not render lineage, the explorer does. Buffering N reports was rejected for v1 as a larger change to the batch flow. |
 | Q-E8 | Ship without `list_nsid`/`list_tmpl` and the theme family ids (`lineage.V2_KINDS`); a stock-value allowlist is the v2 prerequisite. |
 
 What landed: `docx_pkg/lineage.py` (`LineageEntry`, `compare_correlation_ids`,
@@ -650,9 +650,16 @@ warning), the `Lineage` contract types and `MetadataInventory.lineage`,
 `PythonKitRunner.applyBatchLineageAsync` behind a `RedactionRunning`
 requirement with a no-op default for fakes, `ProcessRunner.applyBatchLineage`
 (collects the run's report URLs from `MetadataInventoryStore`, calls the
-bridge, invalidates the cached bodies so the explorer re-reads the rewritten
-files) called at the end of both batch actions, and the explorer's
-`LineageSectionView` with `LineageModel`. Tests: `tests/test_lineage.py`
+bridge, invalidates the cached bodies -- published as
+`lastInvalidatedBody`, so an explorer window already showing that record
+reloads in place, keeping its section) called at the end of both batch
+actions, and the explorer's `LineageSectionView` with `LineageModel` (a
+sectioned list grouped by strength rather than a sortable table, since the
+grouping is the point). Review closure (round 1): all-or-nothing rewrite
+with restore (F1), the live reload (F2), no HTML regeneration (F3), temp
+cleanup (F4), unreadable reports rendered (F5), byte-identical partner
+entries (F6), tolerant warning parsing (F7), scrub-shaped and
+restore-on-failure tests (F8). Tests: `tests/test_lineage.py`
 (pure comparison, symmetry, same-file, truncation, v2 kinds, the pipeline
 rewrite of three reports with HTML twins, the single-report and unreadable
 cases) and the Swift decoding/grouping/count tests.

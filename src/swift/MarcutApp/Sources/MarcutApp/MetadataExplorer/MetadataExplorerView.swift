@@ -74,6 +74,9 @@ struct MetadataExplorerView: View {
                 await viewModel.load(from: store)
             }
         }
+        .onReceive(store.$lastInvalidatedBody.dropFirst()) { id in
+            Task { await viewModel.reloadIfInvalidated(id, from: store) }
+        }
     }
 
     // MARK: Sidebar

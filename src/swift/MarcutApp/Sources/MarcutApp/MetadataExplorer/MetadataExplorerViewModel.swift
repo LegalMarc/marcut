@@ -288,6 +288,16 @@ final class MetadataExplorerViewModel: ObservableObject {
         }
     }
 
+    /// Re-reads this window's record after the store invalidated its body (a
+    /// report rewritten in place, coverage gap E), keeping the section the reader
+    /// was on rather than jumping back to Overview.
+    func reloadIfInvalidated(_ id: MetadataInventoryStore.RecordID?, from store: MetadataInventoryStore) async {
+        guard let id, id.documentID == documentID, id.kind == recordKind, isLoaded else { return }
+        let current = section
+        await load(from: store)
+        section = current
+    }
+
     /// Installs a decoded inventory directly (the bridge already had one, or a test
     /// supplies one) and resets every derivation.
     func apply(_ inventory: MetadataInventory) {
