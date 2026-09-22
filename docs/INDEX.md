@@ -9,7 +9,7 @@ code: build-scripts/ scripts/ src/ tests/
 Read this file first. Each line: `path` — one-sentence scope. anchors: heading-slugs. covers: code, globs.
 
 ## (root)
-- `CLAUDE.md` — Agent-facing orientation: architecture, module map, build and test commands, and the repo's hard rules. anchors: project-overview, agent-rules, current-status-july-2026, core-architecture, development-commands, configuration, testing-and-validation, important-notes
+- `CLAUDE.md` — Agent-facing orientation: architecture, module map, build and test commands, and the repo's hard rules. anchors: project-overview, agent-rules, current-status-september-2026, core-architecture, development-commands, configuration, testing-and-validation, important-notes
 - `README.md` — Public front page for the project: what Marcut does, key features, and how to get started. anchors: -key-features, -screenshots, -documentation, -quick-start-development, -distribution, -contributing, -license
 
 ## docs/
