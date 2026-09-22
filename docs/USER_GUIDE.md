@@ -419,7 +419,7 @@ the app:
 
 ### Metadata cleaning options
 
-Settings > Metadata Cleaning lists all 93 options in eight groups, each with a
+Settings > Metadata Cleaning lists all 94 options in eight groups, each with a
 short description and -- where turning it on changes something the reader of the
 document can see -- an orange consequence line. The search box at the top of the
 Settings window filters them, and the explorer's *Jump to setting* lands on an

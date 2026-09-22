@@ -161,6 +161,7 @@ CLI_ARG_PAIRS: List[Tuple[str, str]] = [
     ("--no-clean-original-filenames", "clean_original_filenames"),
     ("--no-clean-hidden-paste-provenance", "clean_hidden_paste_provenance"),
     ("--no-clean-alt-chunks", "clean_alt_chunks"),
+    ("--no-clean-sub-documents", "clean_sub_documents"),
     # Package parts (metadata inventory v2, phase P6).
     ("--no-clean-dublin-core-extended", "clean_dublin_core_extended"),
     ("--no-clean-editor-state", "clean_editor_state"),
@@ -470,6 +471,13 @@ class MetadataCleaningSettings:
     #: other metadata setting does. Off, the content is reported as a leak
     #: the redaction never scanned.
     clean_alt_chunks: bool = True
+    #: Remove ``w:subDoc`` master-document links -- the element, its
+    #: ``subDocument`` relationship (External or internal) and, when the
+    #: target is a part inside the package that nothing else references,
+    #: the part. On in ``balanced`` too: the link is an address, usually a
+    #: path on the author's file server, and the sub-document's text never
+    #: travelled with the master in the first place.
+    clean_sub_documents: bool = True
 
     # Package parts (metadata inventory v2, phase P6)
     #: The Dublin Core properties beyond creator/title/subject that

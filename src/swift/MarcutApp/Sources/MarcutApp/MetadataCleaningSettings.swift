@@ -192,6 +192,10 @@ struct MetadataCleaningSettings: Codable, Equatable {
     /// `w:altChunk` imported content and its `afchunk` part. Off in Balanced: this
     /// deletes text the reader can see.
     var cleanAltChunks: Bool = true
+    /// `w:subDoc` master-document links: the element, its `subDocument`
+    /// relationship and an internal target part nothing else references. On in
+    /// Balanced too: the link is an address on the author's file server.
+    var cleanSubDocuments: Bool = true
     /// Replace an image Marcut could not parse with a `[REDACTED IMAGE]` run. Off in
     /// every preset -- a fidelity trade the operator opts into.
     var replaceUnparseableMedia: Bool = false
@@ -371,6 +375,7 @@ struct MetadataCleaningSettings: Codable, Equatable {
         settings.cleanChartCaches = false
         settings.cleanWebExtensions = false
         settings.cleanAltChunks = false
+        settings.cleanSubDocuments = false
         settings.replaceUnparseableMedia = false
         return settings
     }
@@ -518,6 +523,7 @@ struct MetadataCleaningSettings: Codable, Equatable {
         case cleanChartCaches
         case cleanWebExtensions
         case cleanAltChunks
+        case cleanSubDocuments
         case replaceUnparseableMedia
     }
 
@@ -726,6 +732,8 @@ struct MetadataCleaningSettings: Codable, Equatable {
         cleanWebExtensions = try container.decodeIfPresent(Bool.self, forKey: .cleanWebExtensions)
             ?? inherited.cleanWebExtensions
         cleanAltChunks = try container.decodeIfPresent(Bool.self, forKey: .cleanAltChunks) ?? inherited.cleanAltChunks
+        cleanSubDocuments = try container.decodeIfPresent(Bool.self, forKey: .cleanSubDocuments)
+            ?? inherited.cleanSubDocuments
         replaceUnparseableMedia = try container.decodeIfPresent(Bool.self, forKey: .replaceUnparseableMedia)
             ?? inherited.replaceUnparseableMedia
     }
@@ -830,6 +838,7 @@ struct MetadataCleaningSettings: Codable, Equatable {
         try container.encode(cleanChartCaches, forKey: .cleanChartCaches)
         try container.encode(cleanWebExtensions, forKey: .cleanWebExtensions)
         try container.encode(cleanAltChunks, forKey: .cleanAltChunks)
+        try container.encode(cleanSubDocuments, forKey: .cleanSubDocuments)
         try container.encode(replaceUnparseableMedia, forKey: .replaceUnparseableMedia)
     }
 
@@ -1146,6 +1155,9 @@ struct MetadataCleaningSettings: Codable, Equatable {
         }
         if !cleanAltChunks {
             args.append("--no-clean-alt-chunks")
+        }
+        if !cleanSubDocuments {
+            args.append("--no-clean-sub-documents")
         }
         if !replaceUnparseableMedia {
             args.append("--no-replace-unparseable-media")

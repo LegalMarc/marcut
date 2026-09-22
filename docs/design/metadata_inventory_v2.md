@@ -2591,6 +2591,40 @@ byte-identical audit entries.
    the redaction with the `none` preset, the way the rest of the
    part-coverage suite does.
 
+## Coverage gap A: sub-document links (`clean_sub_documents`)
+
+Landed 2026-09-22, the first of the `docs/BACKLOG.md` §4 metadata coverage
+gaps. `w:subDoc` left `story.alt_chunks` (which reported it under a setting
+that never claimed to remove it, deviation P7-8) for a probe of its own,
+`story.sub_documents`, category `locations_paths`, severity medium, with a
+new setting `clean_sub_documents` -- on in `maximum` *and* `balanced`, off in
+`none`. The link is an address, usually a UNC or `file://` path on the
+author's file server, and the sub-document's text never travelled with the
+master, so there is nothing a redaction could have scanned; that is why it
+belongs with `balanced`'s other address removals rather than with
+`clean_alt_chunks`, which deletes text a reader can see.
+
+- **Inspect** resolves each `w:subDoc`'s `r:id` through the package's
+  relationship graph and reports the target as a location; evidence
+  records `external`, `internal:<part>` or `unresolved`.
+- **Plan** marks every `subDocument` relationship for removal, External or
+  internal (`RemovalPlan.removed_relationship_ids`, the same channel
+  `story.original_filenames` uses for an external image link). An internal
+  target that resolves to a part in the package is added to
+  `removed_parts` only when no relationship that is *not* a sub-document
+  link resolves to it -- a chapter file that is also an embedded package
+  stays.
+- **Apply** removes the elements from every story part and strips any
+  other `r:` attribute naming a dropped id, then warns
+  `CONTENT_REMOVED_SUBDOC` once per part.
+- The kitchen-sink v2 fixture carries both shapes (an External link and an
+  internal `word/subdoc1.docx` nothing else references); the leak corpus
+  plants `LEAK_TOKENS["sub_doc"]` in the External target and the
+  independent grep proves it gone under both presets. `story.alt_chunks`
+  left `KNOWN_NO_EFFECT_PROBES`. The differential gate pins the setting off
+  (`POST_P1_SETTINGS`). The Swift mirror gains `cleanSubDocuments` in the
+  Container & Nested Content group (94 settings).
+
 ## Verification
 
 ```bash

@@ -79,6 +79,8 @@ POST_P1_SETTINGS = frozenset({
     "clean_bookmarks_auto", "clean_identity_fields", "clean_field_caches",
     "clean_editor_permissions", "clean_para_ids",
     "clean_original_filenames", "clean_hidden_paste_provenance", "clean_alt_chunks",
+    # Post-release coverage gap A (``w:subDoc``), same reasoning.
+    "clean_sub_documents",
     # P6 package-part settings (``tests/test_package_part_probes.py`` owns
     # them). Same reasoning as the P5 block above: the frozen copy predates
     # them and will never implement them, so there is nothing to compare.

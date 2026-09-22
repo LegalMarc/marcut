@@ -41,7 +41,7 @@ All paths under `src/swift/MarcutApp/Sources/MarcutApp/`.
 | `MetadataExplorer/Components/*` | `SeverityBadge`, `ActionBadge`, `KeyValueGrid`, `BipartiteLinkView`, `SessionStripRenderer`/`SessionStripFocus`/`SessionStripView`, `PartPreviewView`, `RecommendedScrubSheet` |
 | `MetadataExplorer/Security/ReportPathContainment.swift` | The single definition of "inside the report folder": symlinks resolved before comparison, an absolute path refused rather than appended |
 | `MetadataExplorer/Security/ReportBurner.swift` | The single definition of how a report is destroyed, including `collectBinaryExportURLs`; shared with `ReportViewer` so the two burns erase the same set |
-| `MetadataCleaningSettings.swift`, `MetadataSettingField.swift`, `MetadataCleaningSheet.swift` | The 93 mirrored settings, the registry that ties each to its Python key and sheet row, and the eight-group sheet |
+| `MetadataCleaningSettings.swift`, `MetadataSettingField.swift`, `MetadataCleaningSheet.swift` | The 94 mirrored settings (93 at S6), the registry that ties each to its Python key and sheet row, and the eight-group sheet |
 | `ProcessRunner.swift`, `PythonKitBridge.swift` | The bridge boundary: per-operation env, the typed `MetadataInventoryBridgeResult`, the settings-env snapshot/restore pair |
 
 ## Data flow
@@ -159,7 +159,7 @@ Three checks, each looking a different way, described in full under **Metadata
 Settings Parity** in `docs/TECHNICAL_ARCHITECTURE.md`:
 `tests/test_settings_swift_parity.py` (the Swift `CodingKeys` against the Python
 dataclass), `scripts/dump_metadata_settings_keys.py --write|--check` projecting
-the 93 names and every preset value into
+the 94 names and every preset value into
 `Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` for
 `testSettingsRegistryMatchesPythonKeyFixture`, and `--check` running in CI and in
 `scripts/release_preflight.sh` so a stale fixture cannot let both suites pass

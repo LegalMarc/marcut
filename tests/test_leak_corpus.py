@@ -30,9 +30,9 @@ from tests.docx_io_golden import fixtures as fx
 
 #: Probes whose ``SCRUB_NO_EFFECT`` on this corpus is a known, documented
 #: property of the fixture rather than a failure to clean: an extended
-#: property whose scrubbed value equals its original ("0", "false"), and
-#: ``story.alt_chunks``'s second locator, the ``w:subDoc`` master-document
-#: reference, which ``clean_alt_chunks`` does not claim to remove.
+#: property whose scrubbed value equals its original ("0", "false").
+#: ``story.alt_chunks`` used to be here for its ``w:subDoc`` locator, which
+#: ``clean_sub_documents`` (coverage gap A) now owns and removes.
 KNOWN_NO_EFFECT_PROBES = frozenset({
     "docprops.app.doc_security",
     "docprops.app.hyperlinks_changed",
@@ -43,7 +43,6 @@ KNOWN_NO_EFFECT_PROBES = frozenset({
     "docprops.app.total_time",
     "docprops.core.revision",
     "settings.proof_state",
-    "story.alt_chunks",
 })
 
 #: What ``balanced`` deliberately leaves in place, and why. Each of these
