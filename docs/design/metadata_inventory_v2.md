@@ -2658,13 +2658,26 @@ reads each directory entry's 16-byte CLSID (bytes 80-96) and tree links
 - **Tests.** `tests/test_binary_parsers.py::TestCfb` covers reporting,
   the known-class name, a private class, no class, round-tripping the
   GUID layout, zeroing with and without a blanked `CompObj`, the unlinked
-  and the cyclic tree, and `parent_of`; the hypothesis suite gains
-  `cfb_files` (with/without a package, three CLSID states, linked or
-  unlinked tree) and a property that the strip keeps length, re-parses
-  with every stream the same length, is a fixed point, and keeps a CLSID
-  exactly when it could not name the owner. The binary fixture builder
-  now links its directory into a tree and carries `Word.Document.8` on the
-  root by default.
+  and the cyclic tree, and `parent_of`, plus a 4,000-deep storage chain
+  walked without recursion and an inspect that carries no scrub-only
+  note; the hypothesis suite's `cfb_files` strategy (with/without a
+  package, three CLSID states, linked or unlinked tree -- the one
+  definition, the older narrower one having been removed) drives a
+  property that the strip keeps length, re-parses with every stream the
+  same length, is a fixed point, and keeps a CLSID exactly when it could
+  not name the owner. The binary fixture builder links its directory into
+  a tree using both `left` and `right` and carries `Word.Document.8` on
+  the root by default. An inventory-level test proves the id and the class
+  name reach `correlation_ids` and `software_fingerprint.evidence`.
+- **Review closure (round 1).** F1 the dead duplicate strategy (removed;
+  the property then found that a file with no CLSID and an unwalkable tree
+  still produced a "CLSID kept" note -- fixed by returning before the walk
+  when no storage carries one), F2 recursion in the tree walk (now one
+  explicit stack; `RecursionError` is also caught), F3 the scrub-only
+  note reaching `inspect` (`_collect(for_strip=...)`), F4 the correlation
+  kind hardcoded at the probe (the observation carries
+  `correlation:<kind>`), F5 no aggregate-level test (added), F6 no `left`
+  link in the fixture (added).
 
 ## Verification
 

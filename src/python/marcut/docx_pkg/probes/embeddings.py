@@ -91,11 +91,12 @@ _LOCATION_KINDS = {"path"}
 #: Observation kinds that name software rather than a person: the
 #: ``CompObj`` ProgID and user type, a PDF's ``/Creator``/``/Producer``.
 _SOFTWARE_KINDS = {"software"}
-#: An identifier that could link this embedding to another document: the
-#: OLE storage CLSID (coverage gap B). Reaches ``correlation_ids`` under
-#: the kind ``ole_clsid``.
-_CORRELATION_KINDS = {"correlation"}
-OLE_CLSID_CORRELATION_KIND = "ole_clsid"
+#: An identifier that could link this embedding to another document. The
+#: observation names its own inventory kind after the colon
+#: (``correlation:ole_clsid`` for a storage CLSID, coverage gap B), so a
+#: future PDF ``/ID`` or XMP ``DocumentID`` routes under its own name.
+_CORRELATION_PREFIX = "correlation"
+OLE_CLSID_CORRELATION_KIND = cfb.OLE_CLSID_CORRELATION_KIND
 
 #: Per-thread recursion depth, so a nested ``rewrite_docx_zip`` (which
 #: builds its own context) still knows how deep it is.
@@ -200,8 +201,10 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
             location_values.append(value)
         elif observation.kind in _SOFTWARE_KINDS:
             software_values.append((observation.label, value))
-        elif observation.kind in _CORRELATION_KINDS:
-            correlation_values.append((OLE_CLSID_CORRELATION_KIND, value))
+        elif observation.kind.partition(":")[0] == _CORRELATION_PREFIX:
+            correlation_values.append(
+                (observation.kind.partition(":")[2] or "other", value)
+            )
     severity = min(
         (o.severity for o in observations),
         key=lambda s: ("critical", "high", "medium", "low", "info").index(s.value),

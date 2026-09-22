@@ -193,6 +193,20 @@ class TestInspect:
         assert (embeddings.OLE_CLSID_CORRELATION_KIND, bfx.CFB_ROOT_CLSID) in ole.correlation_values
         assert any("Word.Document.8" in value for _label, value in ole.software_values)
 
+    def test_the_ole_clsid_reaches_the_built_inventory(self, embeddings_docx):
+        """End to end (F5): the correlation id and the software evidence
+        land in the inventory the report ships, not just on the finding."""
+        from marcut.docx_pkg.inventory import build_inventory
+
+        inventory = build_inventory(
+            embeddings_docx, None, MetadataCleaningSettings(), mode="inspect"
+        )
+        clsids = [c for c in inventory.correlation_ids if c.kind == "ole_clsid"]
+        assert [c.value for c in clsids] == [bfx.CFB_ROOT_CLSID]
+        assert any(
+            "Word.Document.8" in str(item) for item in inventory.software_fingerprint.evidence
+        ), inventory.software_fingerprint.evidence
+
     def test_a_nested_package_reports_its_own_author_with_a_nested_path(self, embeddings_docx):
         findings, _ctx = _inspect(embeddings_docx)
         nested = [f for f in findings if f.nested_path and NESTED_DOCX_PART in f.nested_path]

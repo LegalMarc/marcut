@@ -48,6 +48,7 @@ from ._types import (
 
 __all__ = [
     "CfbFile",
+    "OLE_CLSID_CORRELATION_KIND",
     "WELL_KNOWN_CLSIDS",
     "clsid_text",
     "COMP_OBJ_STREAM",
@@ -88,6 +89,11 @@ _ENTRY_SIZE = 128
 _CLSID_OFFSET = 80
 _NOSTREAM = 0xFFFFFFFF
 _NULL_CLSID = b"\x00" * 16
+
+#: The inventory's ``correlation_ids`` kind for a storage CLSID. Carried on
+#: the observation itself (``kind="correlation:<this>"``) so the probe that
+#: routes it never has to guess which binary module it came from.
+OLE_CLSID_CORRELATION_KIND = "ole_clsid"
 
 #: Class ids that name an application rather than a person. Reported as
 #: software evidence *in addition to* the correlation id; a CLSID not in
@@ -403,28 +409,28 @@ class CfbFile:
         """
         parents: Dict[int, int] = {}
         visited = set()
-
-        def walk(node: int, parent: int) -> None:
-            stack = [node]
-            while stack:
-                current = stack.pop()
-                if current == _NOSTREAM:
-                    continue
-                if current < 0 or current >= len(self._slots) or self._slots[current] is None:
-                    raise BinaryParseError(f"directory tree names slot {current}, which does not exist")
-                if current in visited:
-                    raise BinaryParseError(f"directory tree revisits slot {current}")
-                visited.add(current)
-                entry = self._slots[current]
-                parents[current] = parent
-                stack.append(entry.left)
-                stack.append(entry.right)
-                if entry.is_storage:
-                    walk(entry.child, current)
-
-        if self.root is not None:
-            visited.add(self.root.index)
-            walk(self.root.child, self.root.index)
+        if self.root is None:
+            return parents
+        visited.add(self.root.index)
+        # One explicit stack of (node, parent) for siblings *and* children:
+        # a storage nested 4,000 deep is within MAX_DIRECTORY_ENTRIES and
+        # must not turn into Python recursion (ADR 0003, hostile input).
+        stack: List[Tuple[int, int]] = [(self.root.child, self.root.index)]
+        while stack:
+            current, parent = stack.pop()
+            if current == _NOSTREAM:
+                continue
+            if current < 0 or current >= len(self._slots) or self._slots[current] is None:
+                raise BinaryParseError(f"directory tree names slot {current}, which does not exist")
+            if current in visited:
+                raise BinaryParseError(f"directory tree revisits slot {current}")
+            visited.add(current)
+            entry = self._slots[current]
+            parents[current] = parent
+            stack.append((entry.left, parent))
+            stack.append((entry.right, parent))
+            if entry.is_storage:
+                stack.append((entry.child, current))
         return parents
 
     # -- streams ----------------------------------------------------------
@@ -847,7 +853,7 @@ def _clsid_observations(cfb: CfbFile) -> List[BinaryObservation]:
         text = clsid_text(entry.clsid)
         where = "root storage" if entry.is_root else f"storage '{entry.name}'"
         found.append(BinaryObservation(
-            kind="correlation",
+            kind=f"correlation:{OLE_CLSID_CORRELATION_KIND}",
             offset=entry.offset + _CLSID_OFFSET,
             length=16,
             label=f"OLE {where} CLSID",
@@ -881,6 +887,9 @@ def _clsid_patches(
     reason is reported as ``unsupported`` so it reaches ``partial``.
     """
     if not blanked_compobj_indices:
+        return [], []
+    if not any(entry.is_storage and entry.has_clsid for entry in cfb.entries):
+        # Nothing to zero, so nothing to keep: no tree walk, no note.
         return [], []
     try:
         parents = cfb.parent_of()
@@ -916,7 +925,14 @@ def _clsid_patches(
     return [], patches
 
 
-def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
+def _collect(
+    cfb: CfbFile, *, for_strip: bool = False
+) -> Tuple[List[BinaryObservation], List[_Patch]]:
+    """Everything the streams and the directory carry, and the patches that
+    would remove it. ``for_strip`` decides whether the CLSID-zeroing plan
+    (and its directory-tree walk) runs: ``inspect`` never needs it, and a
+    "CLSID kept" note is a statement about a scrub, not about metadata
+    found, so it must not reach a read-only inventory."""
     observations: List[BinaryObservation] = list(_clsid_observations(cfb))
     patches: List[_Patch] = []
     blanked_compobj: List[int] = []
@@ -956,9 +972,10 @@ def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
         # Patches carry stream-relative offsets; re-key them to this entry.
         observations.extend(found)
         patches.extend(_Patch(entry.name, p.offset, p.data, p.label) for p in edits)
-    clsid_notes, clsid_patches = _clsid_patches(cfb, blanked_compobj)
-    observations.extend(clsid_notes)
-    patches.extend(clsid_patches)
+    if for_strip:
+        clsid_notes, clsid_patches = _clsid_patches(cfb, blanked_compobj)
+        observations.extend(clsid_notes)
+        patches.extend(clsid_patches)
     return observations, patches
 
 
@@ -968,7 +985,7 @@ def inspect(data: bytes) -> List[BinaryObservation]:
         cfb = CfbFile(data)
     except BinaryParseError:
         return []
-    except (struct.error, IndexError, ValueError):  # pragma: no cover - defensive
+    except (struct.error, IndexError, ValueError, RecursionError):  # pragma: no cover - defensive
         return []
     observations, _patches = _collect(cfb)
     return observations
@@ -978,7 +995,7 @@ def strip(data: bytes) -> StripResult:
     """Overwrite every identity, path and timestamp in place, same length."""
     try:
         cfb = CfbFile(data)
-        observations, patches = _collect(cfb)
+        observations, patches = _collect(cfb, for_strip=True)
         if not patches:
             unsupported = [o for o in observations if o.kind == "unsupported"]
             return StripResult(
@@ -1009,7 +1026,7 @@ def strip(data: bytes) -> StripResult:
         _collect(verified)
     except BinaryParseError as exc:
         return StripResult.untouched(data, f"cfb: {exc}")
-    except (struct.error, IndexError, ValueError, OverflowError) as exc:
+    except (struct.error, IndexError, ValueError, OverflowError, RecursionError) as exc:
         return StripResult.untouched(data, f"cfb: {exc}")
     partial = [o.label for o in observations if o.kind == "unsupported"]
     return StripResult(

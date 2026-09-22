@@ -195,7 +195,6 @@ def test_svg_drawing_content_survives(data):
     assert b'fill="#336699"' in result.data
 
 
-cfb_files = st.builds(fx.build_cfb, with_package=_flags)
 pdf_files = st.builds(
     fx.build_pdf,
     with_info=_flags, with_xmp=_flags, with_incremental_update=_flags,

@@ -1099,14 +1099,26 @@ def build_cfb(
     big_start = {name: place(streams[name]) for name in big_names}
 
     names = list(streams)
+    # The tree under the root: entry 2 is the subtree root with entry 1 on
+    # its left and entries 3.. chained to the right, so a walker exercises
+    # both link directions. One stream: the root's child is entry 1.
+    subtree_root = 2 if len(names) >= 2 else 1
     directory.append(_directory_entry(
         "Root Entry", 5, mini_start_sector, len(mini_stream),
-        clsid=root_clsid, child=(1 if names and linked_tree else _FREESECT),
+        clsid=root_clsid, child=(subtree_root if names and linked_tree else _FREESECT),
     ))
     for position, name in enumerate(names):
-        right = position + 2 if (linked_tree and position + 1 < len(names)) else _FREESECT
+        index = position + 1
+        left = right = _FREESECT
+        if linked_tree:
+            if index == 2:
+                left = 1
+            if index >= 2 and index + 1 <= len(names):
+                right = index + 1
         start = mini_start[name] if name in mini_start else big_start[name]
-        directory.append(_directory_entry(name, 2, start, len(streams[name]), right=right))
+        directory.append(_directory_entry(
+            name, 2, start, len(streams[name]), left=left, right=right,
+        ))
     payloads[directory_placeholder_index] = _pad(
         b"".join(directory), _SECTOR
     ).ljust(len(payloads[directory_placeholder_index]), b"\x00")
