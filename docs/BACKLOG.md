@@ -43,11 +43,6 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **Package encryption is not reported.** No probe inspects
-  `EncryptionInfo`/`EncryptedPackage`. P8 removed the report row that used
-  to detect it, because the row was the only thing that did; an unopenable
-  package surfaces as `validate_package`'s `ZIP_UNREADABLE` in the
-  meantime.
 - **`chartEx` label coverage is narrower than the classic chart's.**
   `cx:pt` under a `cx:strDim` is treated as label text (P6-F3); the other
   chartEx dimension shapes are reported, not rewritten. Needs a pass over

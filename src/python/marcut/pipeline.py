@@ -2246,6 +2246,25 @@ def _log_redaction_error(error: RedactionError, debug: bool = False) -> None:
         traceback.print_exception(error.original_error)
 
 
+def _detect_package_encryption(input_path: str):
+    """The package's encryption, or ``None`` -- never raises: a detector
+    failure must not turn into a different error code."""
+    try:
+        from .docx_pkg.encryption import detect_encryption
+
+        return detect_encryption(input_path)
+    except Exception:
+        return None
+
+
+def _package_encrypted_message(encryption) -> str:
+    return (
+        "[PACKAGE_ENCRYPTED] The document is password-protected "
+        f"({encryption.summary()}); its contents are ciphertext and cannot be "
+        "scrubbed or redacted. Remove the password in Word and try again."
+    )
+
+
 def _write_failure_report(report_path: str, input_path: str, error: RedactionError, output_path: str = "") -> None:
     """Persist a minimal error report so the GUI/CLI can surface context."""
     details = str(error.technical_details or "")
@@ -2391,6 +2410,17 @@ def run_redaction(
             llama_gguf=llama_gguf,
             generate_rationale=resolved_generate_rationale,
         )
+
+        # A password-protected package fails closed before any load is
+        # attempted (coverage gap C): the parts are ciphertext, so a
+        # DOC_LOAD_FAILED would misdescribe a file that is not corrupt.
+        encryption = _detect_package_encryption(input_path)
+        if encryption is not None:
+            raise RedactionError(
+                message=_package_encrypted_message(encryption),
+                error_code="PACKAGE_ENCRYPTED",
+                technical_details=encryption.summary(),
+            )
 
         # Enhanced error handling for document loading
         try:
@@ -3926,7 +3956,13 @@ def scrub_metadata_only(
 
         # 2. Open the input (read-only). The scrub path below needs this
         # view anyway; if it fails the document is already corrupt, and
-        # that is worth saying here rather than deeper in.
+        # that is worth saying here rather than deeper in. A password-
+        # protected package fails closed first (coverage gap C): there is
+        # nothing a scrub could reach, and an output it could not inspect
+        # must never be produced.
+        encryption = _detect_package_encryption(input_path)
+        if encryption is not None:
+            return (False, _package_encrypted_message(encryption), {})
         try:
             dm_original = DocxMap.load(input_path)
         except Exception as e:
@@ -4069,18 +4105,26 @@ def metadata_report_only(
                 f"Failed to read input document (it does not exist): {input_path}",
                 {}, "", "",
             )
-        try:
-            from .docx_pkg.opc.package import OpcPackage
+        # Coverage gap C: a password-protected document is a Compound File
+        # wrapping the real package. It cannot be opened, but it can be
+        # *reported* -- the inventory builder recognizes it and writes the
+        # encryption observation and the PACKAGE_ENCRYPTED warning.
+        from .docx_pkg.encryption import detect_encryption
 
-            with OpcPackage.open(input_path) as probe_pkg:
-                if not probe_pkg.parts:
-                    raise ValueError("the package has no parts")
-        except Exception as exc:
-            return (
-                False,
-                f"Failed to read input document (it may be corrupt): {exc}",
-                {}, "", "",
-            )
+        encryption = detect_encryption(input_path)
+        if encryption is None:
+            try:
+                from .docx_pkg.opc.package import OpcPackage
+
+                with OpcPackage.open(input_path) as probe_pkg:
+                    if not probe_pkg.parts:
+                        raise ValueError("the package has no parts")
+            except Exception as exc:
+                return (
+                    False,
+                    f"Failed to read input document (it may be corrupt): {exc}",
+                    {}, "", "",
+                )
         input_file_info = _safe_report_file_info(input_path)
         # Inspect mode writes nothing, so there is no "new error" to fail on:
         # every issue here belongs to the document as received, and is
@@ -4091,6 +4135,20 @@ def metadata_report_only(
             input_validation.as_inventory_dict(input_validation)
             if input_validation is not None else None
         )
+        if encryption is not None and input_integrity and encryption.encrypted_entries:
+            # A ZIP entry that is ciphertext does not parse as XML and has
+            # no w:body; neither says the document is malformed. Keep the
+            # issues about everything else.
+            ciphertext = set(encryption.encrypted_entries)
+            input_integrity["issues"] = [
+                issue for issue in input_integrity.get("issues", [])
+                if issue.get("part") not in ciphertext
+            ]
+            # ``as_inventory_dict`` marks an error ``critical`` and everything
+            # else ``medium``; ``ok`` follows the validator's own rule.
+            input_integrity["ok"] = not any(
+                issue.get("severity") == "critical" for issue in input_integrity["issues"]
+            )
 
         # Build report using before values only
         report_dir = os.path.dirname(report_path)

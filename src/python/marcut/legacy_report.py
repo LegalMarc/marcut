@@ -125,6 +125,7 @@ LEGACY_GROUP_BY_GLOSSARY_KEY: Dict[str, str] = {
     'Fast Save Data': 'Embedded Content',
     'Original Image Filenames': 'Embedded Content',
     'Imported Content (altChunk)': 'Embedded Content',
+    'Package Encryption': 'Embedded Content',
     'Sub-document Links': 'Embedded Content',
     'Office Add-ins': 'Embedded Content',
     # -- Advanced Hardening

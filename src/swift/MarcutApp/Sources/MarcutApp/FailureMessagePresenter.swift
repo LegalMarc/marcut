@@ -34,6 +34,7 @@ enum FailureMessagePresenter {
         "AI_PROCESSING_FAILED": "The AI model stopped responding. Try again or re-download the model.",
         "AI_CHUNK_EXTRACTION_INCOMPLETE": "The AI could not fully scan this document, so it was not redacted. Try again or use a different model.",
         "DOC_LOAD_FAILED": "Marcut couldn't open this document. Confirm it's a valid, uncorrupted .docx file.",
+        "PACKAGE_ENCRYPTED": "This document is password-protected, so its contents can't be inspected or redacted. Remove the password in Word, then try again.",
         "RULES_ENGINE_FAILED": "The rules-based detector hit an error while scanning this document.",
         "OUTPUT_SAVE_FAILED": "Marcut couldn't save the redacted output. Check available disk space and folder permissions.",
         "ARTIFACT_FINALIZE_FAILED": "Marcut couldn't finalize the redacted output. Check available disk space and folder permissions.",
@@ -48,5 +49,18 @@ enum FailureMessagePresenter {
     static func message(forCode code: String?) -> String {
         let friendly = code.flatMap { knownMessages[$0] } ?? genericMessage
         return "\(friendly) \(logHint)"
+    }
+
+    /// The pipeline's scrub-only entry point returns a plain error string rather than a
+    /// failure report, so a code it wants surfaced leads the message as `[CODE] ...`
+    /// (`scrub_metadata_only` does this for `PACKAGE_ENCRYPTED`). Returns that code, or `nil`
+    /// when the message carries none.
+    static func code(fromPrefixedMessage message: String?) -> String? {
+        guard let message, message.hasPrefix("["),
+              let close = message.firstIndex(of: "]") else { return nil }
+        let code = message[message.index(after: message.startIndex)..<close]
+        guard !code.isEmpty,
+              code.allSatisfy({ $0.isUppercase || $0 == "_" }) else { return nil }
+        return String(code)
     }
 }

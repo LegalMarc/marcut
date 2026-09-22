@@ -62,6 +62,7 @@ from ..inventory_schema import (
     sort_observations,
 )
 from .opc.diff import diff_packages
+from .encryption import detect_encryption
 from .opc.package import OpcPackage, PartKind
 from .probes._util import APP_PART, NS, SETTINGS_PART
 from .probes.base import InspectContext, ProbeFinding, ScrubAction
@@ -957,6 +958,18 @@ def build_inventory(
     observations: List[Observation] = []
     deep_explorer_enabled = _env_enabled("MARCUT_ENABLE_DEEP_EXPLORER")
 
+    # Coverage gap C: an Office-encrypted document is a Compound File, not a
+    # ZIP, so no probe can open it; a ZIP whose entries carry the encryption
+    # flag lists but refuses every read. Say so -- one observation, one
+    # warning -- instead of failing the whole build on the first read.
+    encryption = detect_encryption(input_path)
+    if encryption is not None:
+        return _encrypted_inventory(
+            input_path, encryption, settings, mode=inventory_mode, warn=warn,
+            warnings=inventory_warnings, preset=preset,
+            marcut_version=marcut_version, integrity=integrity, budgets=budgets,
+        )
+
     with OpcPackage.open(input_path) as pre_pkg, pre_pkg.pinned_parts(pre_pkg.memoizable_parts()):
         # N4: pinning the story/settings/styles parts for the whole pass
         # means every probe's ``xml_of`` call, plus the software-fingerprint
@@ -1120,6 +1133,80 @@ def build_inventory(
         budgets=budgets.as_dict(),
     )
     _apply_byte_budget(inventory, budgets)
+    return inventory
+
+
+def _encrypted_inventory(
+    input_path: str,
+    encryption,
+    settings: MetadataCleaningSettings,
+    *,
+    mode: InventoryMode,
+    warn,
+    warnings: List[Dict[str, Any]],
+    preset: Optional[str],
+    marcut_version: Optional[str],
+    integrity: Optional[Dict[str, Any]],
+    budgets: Budgets,
+) -> MetadataInventory:
+    """The inventory of a package Marcut cannot open: the encryption
+    observation, the ``PACKAGE_ENCRYPTED`` warning, an empty part list, and
+    whatever integrity result the caller computed (``ZIP_UNREADABLE``,
+    pre-existing). Nothing else can be said about ciphertext."""
+    from .probes.container import ENCRYPTION_PROBE, encryption_finding
+
+    warn(
+        "PACKAGE_ENCRYPTED",
+        "The document is password-protected; its parts are ciphertext and "
+        "were not inspected. Remove the password in Word and run again.",
+        encryption.summary(),
+    )
+    spec = ENCRYPTION_PROBE.spec
+    finding = encryption_finding(encryption)
+    observation = Observation(
+        id=observation_id(1),
+        probe_id=spec.id,
+        surface=spec.surface,
+        category=finding.category or spec.category,
+        severity=finding.severity or spec.default_severity,
+        part=None,
+        locator=Locator(kind=finding.locator_kind, value=finding.locator_value),
+        before=finding.before,
+        after=None,
+        count=finding.count,
+        samples=[],
+        action=Action.REPORT_ONLY,
+        setting=None,
+        setting_enabled=None,
+        evidence=finding.evidence[: budgets.max_samples * 4],
+        glossary_key=spec.glossary_key,
+        explanation=finding.explanation or spec.explanation,
+    )
+    try:
+        total_bytes = os.path.getsize(input_path)
+    except OSError:
+        total_bytes = 0
+    inventory = MetadataInventory(
+        mode=mode,
+        document=DocumentInfo(
+            input=_file_ref(input_path),
+            output=None,
+            preset=preset,
+            settings={
+                name: bool(getattr(settings, name))
+                for name in sorted(vars(settings)) if name.startswith("clean_")
+            },
+            generated_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            marcut_version=marcut_version or _package_version(),
+        ),
+        observations=[observation],
+        software_fingerprint=SoftwareFingerprint(),
+        package=PackageInventory(pre=PackageSide(parts=[], part_count=0, total_bytes=total_bytes)),
+        integrity=integrity,
+        residual_scan={"performed": False, "reason": "package is encrypted"},
+        warnings=warnings,
+        budgets=budgets.as_dict(),
+    )
     return inventory
 
 

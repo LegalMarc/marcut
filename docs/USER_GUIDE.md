@@ -114,10 +114,12 @@ Writes a JSON (and, unless `--no-html` is given, an HTML) metadata report --
 the v2 inventory of everything the document's metadata surfaces expose --
 without modifying the input. Exit codes: `0` success (every part inspected),
 `2` failure (the report could not be built at all), `3` partial success --
-the report was still written, but at least one XML part exceeded the parse
-size limit (`MARCUT_OPC_XML_PARSE_MAX_BYTES`) and was skipped, so the
-inventory is incomplete for that part; the skipped part's name is printed
-as a warning and recorded in the report's `warnings`.
+the report was still written, but the inventory is incomplete: either at
+least one XML part exceeded the parse size limit
+(`MARCUT_OPC_XML_PARSE_MAX_BYTES`) and was skipped, or the document is
+password-protected and only its encryption scheme could be reported
+(`PACKAGE_ENCRYPTED`); the reason is printed as a warning and recorded in
+the report's `warnings`.
 
 ### Container normalization and revision-author anonymization
 Two settings, on by default in the `maximum` and `balanced` presets (off

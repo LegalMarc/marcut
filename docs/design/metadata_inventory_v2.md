@@ -2380,7 +2380,8 @@ anywhere, each was checked against the fixture:
   per namespace, which is the number a reader can act on.
 - `Package Encryption` is the one genuine loss: no probe reports package
   encryption. It is a backlog item; an unopenable package is reported by
-  `validate_package` (`ZIP_UNREADABLE`) in the meantime.
+  `validate_package` (`ZIP_UNREADABLE`) in the meantime. *(Closed by
+  coverage gap C, below: `container.encryption` owns the row again.)*
 
 ### `OBJECT_GRAPH_DELEGATES`: 47 -> 10
 
@@ -2695,6 +2696,77 @@ reads each directory entry's 16-byte CLSID (bytes 80-96) and tree links
   fallen to `other`; it is now `correlation:ole_revision_number` with a
   test; F8 `inspect` no longer collects the blanked-CompObj list it never
   uses.
+
+## Coverage gap C: package encryption (`container.encryption`)
+
+Landed 2026-09-22, third of the `docs/BACKLOG.md` §4 gaps; report-only, no
+setting. A password-protected Office document is not a ZIP: Word wraps
+the real package in a Compound File carrying `EncryptionInfo` (the
+key-derivation and cipher parameters), `EncryptedPackage` (the plaintext
+size, then ciphertext) and a `\x06DataSpaces` storage. Until now that
+file reached `marcut inspect` as `ZIP_UNREADABLE` and nothing else, and
+the scrub paths as `DOC_LOAD_FAILED` -- "corrupt", which it is not.
+
+- **Detection** (`docx_pkg/encryption.py`, `detect_encryption`): eight
+  bytes decide the container. A Compound File is parsed by the bounded
+  `cfb.CfbFile`; the two streams and the storage are looked up by name;
+  `EncryptionInfo`'s version selects the descriptor -- 4.4 is *agile* (an
+  XML descriptor read through the entity-disabled parser: cipher, chaining
+  mode, hash, key bits), 2.2/3.2 *standard* and 4.2 *extensible* (a binary
+  header: AlgID, hash id, key size). Anything else is still encryption, of
+  `unknown` kind with a note. A plain ZIP is checked for entries carrying
+  the ZIP encryption flag, which `zipfile` lists but refuses to read. No
+  password is ever tried and no key material is reported: the observation
+  carries algorithm names, the version, the plaintext size and the part
+  names.
+- **Probe**: `container.encryption`, category `container`, severity high,
+  glossary key `Package Encryption` (the legacy row P8 deleted with
+  `_detect_encryption`, back in the Embedded Content group). Its own
+  `inspect` covers the flagged-ZIP shape on an open package; the OLE shape
+  never opens, so `build_inventory` runs `detect_encryption` first and,
+  for either shape, returns an inventory of exactly one observation
+  (`report_only`), the `PACKAGE_ENCRYPTED` warning, an empty part list
+  with the file's byte count, the caller's integrity result
+  (`ZIP_UNREADABLE`, pre-existing) and no residual scan.
+- **`marcut inspect`** writes the JSON and HTML report as usual and exits
+  3 (partial), the same code an oversized part produces, with the warning
+  on stderr. `metadata_report_only` no longer pre-flights the package
+  open when the detector has spoken.
+- **Fail closed**: `run_redaction` raises
+  `RedactionError(error_code="PACKAGE_ENCRYPTED")` before any load, so the
+  failure report names the real cause and no artifact is staged;
+  `scrub_metadata_only` returns `(False, "[PACKAGE_ENCRYPTED] ...", {})`
+  -- its tuple carries no structured code, so the code leads the message
+  the app shows. `FailureMessagePresenter` maps the code to a plain
+  sentence.
+- **Tests** (`tests/test_package_encryption.py`): agile and standard
+  fixtures built by `binary_fixtures.build_encrypted_ooxml` (the CFB
+  builder gained empty storages for `\x06DataSpaces`), a flagged-ZIP
+  fixture patched at the byte level, unknown version, truncated
+  descriptor, non-encryption OLE, detection/inventory/report-only/CLI/
+  scrub-only/redaction paths, and the failure report's code and details.
+- **Review closure (round 1).** F1 the version table misread
+  [MS-OFFCRYPTO]: 4.2 is *standard* (vMajor 2/3/4 with vMinor 2) and
+  extensible is vMinor 3 (vMajor 3/4), named and not parsed; tests cover
+  every pair. F2 the OLE wrapper was read whole, unbounded -- a stat gate
+  (`MARCUT_ENCRYPTION_MAX_WRAPPER_BYTES`, 256 MiB) now reports an
+  oversized wrapper as encryption of unknown kind without reading it. F3
+  a flagged-ZIP inspect reported `XML_MALFORMED`/`BODY_MISSING` on the
+  ciphertext entry as if the document were corrupt; `metadata_report_only`
+  drops integrity issues on encrypted entries. F4 the `[PACKAGE_ENCRYPTED]`
+  prefix never reached the user: `FailureMessagePresenter.code(fromPrefixedMessage:)`
+  reads a leading `[CODE]` and the scrub-only failure path selects that
+  code's message (Swift test). F5 the probe's own `inspect` duplicated the
+  detector and could never run; it now returns nothing and the class owns
+  the spec. F6 the module states that ZIP detection is central-directory
+  based; an `EncryptionInfo`-only wrapper has a test. F7 the "no
+  leftovers" assertion proved nothing; the test now asserts the document
+  loader is never called. F8 `USER_GUIDE.md`'s exit-code text; F9 the P8
+  paragraph that said no probe reports encryption; F10 `AlgIDHash`
+  labelling and AlgID 0 read from the header flags. F11 the tests named
+  above. Re-review nits: the module docstring's version sentence, the
+  `ok` rule now mirrors `as_inventory_dict`'s severities, a dead AlgID 0
+  table entry, sorted flagged entries.
 
 ## Verification
 
