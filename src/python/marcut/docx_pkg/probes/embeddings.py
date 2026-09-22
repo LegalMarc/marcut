@@ -91,6 +91,12 @@ _LOCATION_KINDS = {"path"}
 #: Observation kinds that name software rather than a person: the
 #: ``CompObj`` ProgID and user type, a PDF's ``/Creator``/``/Producer``.
 _SOFTWARE_KINDS = {"software"}
+#: An identifier that could link this embedding to another document. The
+#: observation names its own inventory kind after the colon
+#: (``correlation:ole_clsid`` for a storage CLSID, coverage gap B), so a
+#: future PDF ``/ID`` or XMP ``DocumentID`` routes under its own name.
+_CORRELATION_PREFIX = "correlation"
+OLE_CLSID_CORRELATION_KIND = cfb.OLE_CLSID_CORRELATION_KIND
 
 #: Per-thread recursion depth, so a nested ``rewrite_docx_zip`` (which
 #: builds its own context) still knows how deep it is.
@@ -182,6 +188,7 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
     timeline_values: List[Tuple[str, ...]] = []
     location_values: List[str] = []
     software_values: List[Tuple[str, str]] = []
+    correlation_values: List[Tuple[str, str]] = []
     for observation in observations:
         value = observation.value
         if not value:
@@ -194,6 +201,10 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
             location_values.append(value)
         elif observation.kind in _SOFTWARE_KINDS:
             software_values.append((observation.label, value))
+        elif observation.kind.partition(":")[0] == _CORRELATION_PREFIX:
+            correlation_values.append(
+                (observation.kind.partition(":")[2] or "other", value)
+            )
     severity = min(
         (o.severity for o in observations),
         key=lambda s: ("critical", "high", "medium", "low", "info").index(s.value),
@@ -211,6 +222,7 @@ def _observation_findings(part_name: str, kind: str, observations) -> List[Probe
         timeline_values=timeline_values,
         location_values=location_values,
         software_values=software_values,
+        correlation_values=correlation_values,
     )]
 
 
@@ -292,6 +304,7 @@ def _rehome(finding: ProbeFinding, probe, nested_path: str, outer_part: str) -> 
         timeline_values=finding.timeline_values,
         location_values=finding.location_values,
         software_values=finding.software_values,
+        correlation_values=finding.correlation_values,
         nested_path=f"{nested_path}!{inner}",
     )
 

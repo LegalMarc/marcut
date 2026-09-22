@@ -763,6 +763,7 @@ CFB_APPLICATION = "Microsoft Excel"
 CFB_ORIGINAL_PATH = rb"C:\Users\jane.example\Documents\schedule2.xls"
 CFB_TEMP_PATH = rb"C:\Users\jane.example\AppData\Local\Temp\schedule2.xls"
 CFB_LABEL = b"schedule2.xls"
+CFB_REVISION = "17"
 CFB_USER_TYPE = b"Microsoft Excel 97-2003 Worksheet\x00"
 CFB_PROG_ID = b"Excel.Sheet.8\x00"
 CFB_CUSTOM_VALUE = "Matter 2026-0042 / Jane Example"
@@ -829,6 +830,7 @@ def build_summary_information() -> bytes:
             (2, _VT_LPSTR, CFB_TITLE),
             (4, _VT_LPSTR, CFB_AUTHOR),
             (8, _VT_LPSTR, CFB_LAST_AUTHOR),
+            (9, _VT_LPSTR, CFB_REVISION),  # revision number: a correlation id
             (12, _VT_FILETIME, CFB_FILETIME),
             (13, _VT_FILETIME, CFB_FILETIME),
             (18, _VT_LPSTR, CFB_APPLICATION),
@@ -1001,24 +1003,54 @@ def _pad(data: bytes, block: int) -> bytes:
     return data + b"\x00" * (-len(data) % block)
 
 
-def _directory_entry(name: str, object_type: int, start: int, size: int) -> bytes:
+#: Word.Document.8, the class a Word 97-2003 embedding carries.
+CFB_ROOT_CLSID = "{00020906-0000-0000-C000-000000000046}"
+#: A class id in no well-known table: still a correlation id.
+CFB_PRIVATE_CLSID = "{7B3A9F10-2C4D-4E5F-8A6B-9C0D1E2F3A4B}"
+
+
+def clsid_bytes(text: str) -> bytes:
+    """The 16 on-disk bytes of ``{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}``."""
+    parts = text.strip("{}").split("-")
+    return (
+        struct.pack("<IHH", int(parts[0], 16), int(parts[1], 16), int(parts[2], 16))
+        + bytes.fromhex(parts[3] + parts[4])
+    )
+
+
+def _directory_entry(
+    name: str, object_type: int, start: int, size: int, *,
+    clsid: Optional[str] = None,
+    left: int = _FREESECT, right: int = _FREESECT, child: int = _FREESECT,
+) -> bytes:
     encoded = name.encode("utf-16-le")
     raw = bytearray(128)
     raw[:len(encoded)] = encoded
     struct.pack_into("<H", raw, 64, len(encoded) + 2)
     raw[66] = object_type
     raw[67] = 1  # colour: black
-    struct.pack_into("<III", raw, 68, _FREESECT, _FREESECT, _FREESECT)
+    struct.pack_into("<III", raw, 68, left, right, child)
+    if clsid:
+        raw[80:96] = clsid_bytes(clsid)
     struct.pack_into("<III", raw, 116, start, size, 0)
     return bytes(raw)
 
 
-def build_cfb(streams=None, *, with_package: bool = True) -> bytes:
+def build_cfb(
+    streams=None, *, with_package: bool = True,
+    root_clsid: Optional[str] = CFB_ROOT_CLSID, linked_tree: bool = True,
+) -> bytes:
     """A structurally valid Compound File carrying the OLE metadata surfaces.
 
     Small streams go through the mini-FAT (as a real one does), the
     directory and FAT are laid out sector by sector, and every chain is
-    consecutive so a reader that follows them ends where it should.
+    consecutive so a reader that follows them ends where it should. The
+    root storage carries ``root_clsid`` (``None`` for none), and the
+    directory entries are linked into a tree -- the root's ``child`` is the
+    first stream, each stream's ``right`` the next -- unless
+    ``linked_tree`` is off, which leaves every link ``NOSTREAM`` the way the
+    fixture did before coverage gap B (a reader that walks the tree then
+    finds no owner for any stream).
     """
     if streams is None:
         streams = {
@@ -1068,14 +1100,27 @@ def build_cfb(streams=None, *, with_package: bool = True) -> bytes:
     mini_start_sector = place(mini_stream) if mini_stream else _ENDOFCHAIN
     big_start = {name: place(streams[name]) for name in big_names}
 
-    directory.append(
-        _directory_entry("Root Entry", 5, mini_start_sector, len(mini_stream))
-    )
-    for name in streams:
-        if name in mini_start:
-            directory.append(_directory_entry(name, 2, mini_start[name], len(streams[name])))
-        else:
-            directory.append(_directory_entry(name, 2, big_start[name], len(streams[name])))
+    names = list(streams)
+    # The tree under the root: entry 2 is the subtree root with entry 1 on
+    # its left and entries 3.. chained to the right, so a walker exercises
+    # both link directions. One stream: the root's child is entry 1.
+    subtree_root = 2 if len(names) >= 2 else 1
+    directory.append(_directory_entry(
+        "Root Entry", 5, mini_start_sector, len(mini_stream),
+        clsid=root_clsid, child=(subtree_root if names and linked_tree else _FREESECT),
+    ))
+    for position, name in enumerate(names):
+        index = position + 1
+        left = right = _FREESECT
+        if linked_tree:
+            if index == 2:
+                left = 1
+            if index >= 2 and index + 1 <= len(names):
+                right = index + 1
+        start = mini_start[name] if name in mini_start else big_start[name]
+        directory.append(_directory_entry(
+            name, 2, start, len(streams[name]), left=left, right=right,
+        ))
     payloads[directory_placeholder_index] = _pad(
         b"".join(directory), _SECTOR
     ).ljust(len(payloads[directory_placeholder_index]), b"\x00")

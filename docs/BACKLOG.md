@@ -43,10 +43,6 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **An OLE object's CLSID is not scrubbed.** `scrub_nested_packages`
-  overwrites the Compound File's property sets, `Ole10Native` paths and
-  `CompObj` user type, but leaves the class id that names the producing
-  application.
 - **Package encryption is not reported.** No probe inspects
   `EncryptionInfo`/`EncryptedPackage`. P8 removed the report row that used
   to detect it, because the row was the only thing that did; an unopenable

@@ -956,7 +956,8 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
    the first insertion -- had already claimed the same guids: every
    label-governed value is now collected before any loop runs.
 
-5. **OLE CLSIDs are not emitted as correlation ids.** The plan lists them.
+5. **OLE CLSIDs are not emitted as correlation ids.** *(Closed by coverage
+   gap B, 2026-09-22; see "Coverage gap B" below.)* The plan lists them.
    No probe reads one today: `binary/cfb.py` walks the directory for
    streams and property sets but never the per-entry class id, and adding
    that is a change to a fail-closed binary parser under ADR 0003 rather
@@ -2637,6 +2638,63 @@ belongs with `balanced`'s other address removals rather than with
   left `KNOWN_NO_EFFECT_PROBES`. The differential gate pins the setting off
   (`POST_P1_SETTINGS`). The Swift mirror gains `cleanSubDocuments` in the
   Container & Nested Content group (94 settings).
+
+## Coverage gap B: OLE CLSIDs (`binary/cfb.py`)
+
+Landed 2026-09-22, second of the `docs/BACKLOG.md` §4 gaps, under the
+existing `scrub_nested_packages` setting -- no new field. `CfbFile` now
+reads each directory entry's 16-byte CLSID (bytes 80-96) and tree links
+(left/right/child), and records the entry's absolute offset.
+
+- **Inspect.** Every storage (the root and any nested one) with a non-zero
+  CLSID yields a `correlation` observation whose value is the braced GUID
+  text (`clsid_text`, first three fields little-endian as on disk); the
+  embeddings probe routes it into `correlation_ids` as kind `ole_clsid`,
+  and `_rehome` now carries `correlation_values` through a nested package
+  (it dropped them before). A class in `WELL_KNOWN_CLSIDS` (Word, Excel,
+  PowerPoint, Packager, Equation, Visio, Acrobat, Outlook, PBrush) adds a
+  `software` observation naming it, which reaches
+  `software_fingerprint.evidence` next to the `CompObj` ProgID.
+- **Strip.** The CLSID is zeroed **only** on a storage whose `CompObj`
+  user type the same strip blanked -- the storages this module already
+  edits -- by a same-length overwrite at the entry's absolute offset
+  (`_Patch` with `stream=None`). A storage whose `CompObj` was not touched
+  keeps its class id: it is how a reader activates the object, the same
+  reason the ProgID is reported and kept. Ownership comes from walking the
+  directory's red-black tree (`CfbFile.parent_of`), bounded by the
+  directory size and a visited set; if that walk fails (a cycle, a link to
+  a slot that does not exist, or a `CompObj` the tree never reaches, which
+  is what the old test fixture looked like) no CLSID is zeroed and the
+  reason is reported as `unsupported`, reaching `StripResult.partial` --
+  the strip of everything else still lands (ADR 0003: a parse doubt makes
+  the doubtful surface unsupported, never a guess).
+- **Tests.** `tests/test_binary_parsers.py::TestCfb` covers reporting,
+  the known-class name, a private class, no class, round-tripping the
+  GUID layout, zeroing with and without a blanked `CompObj`, the unlinked
+  and the cyclic tree, and `parent_of`, plus a 4,000-deep storage chain
+  walked without recursion and an inspect that carries no scrub-only
+  note; the hypothesis suite's `cfb_files` strategy (with/without a
+  package, three CLSID states, linked or unlinked tree -- the one
+  definition, the older narrower one having been removed) drives a
+  property that the strip keeps length, re-parses with every stream the
+  same length, is a fixed point, and keeps a CLSID exactly when it could
+  not name the owner. The binary fixture builder links its directory into
+  a tree using both `left` and `right` and carries `Word.Document.8` on
+  the root by default. An inventory-level test proves the id and the class
+  name reach `correlation_ids` and `software_fingerprint.evidence`.
+- **Review closure (round 1).** F1 the dead duplicate strategy (removed;
+  the property then found that a file with no CLSID and an unwalkable tree
+  still produced a "CLSID kept" note -- fixed by returning before the walk
+  when no storage carries one), F2 recursion in the tree walk (now one
+  explicit stack; `RecursionError` is also caught), F3 the scrub-only
+  note reaching `inspect` (`_collect(for_strip=...)`), F4 the correlation
+  kind hardcoded at the probe (the observation carries
+  `correlation:<kind>`), F5 no aggregate-level test (added), F6 no `left`
+  link in the fixture (added). Re-review follow-ups: F7 the property-set
+  revision number (pid 9) had ridden along as `ole_clsid` and would have
+  fallen to `other`; it is now `correlation:ole_revision_number` with a
+  test; F8 `inspect` no longer collects the blanked-CompObj list it never
+  uses.
 
 ## Verification
 
