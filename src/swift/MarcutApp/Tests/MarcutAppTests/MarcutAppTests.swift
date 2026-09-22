@@ -2130,6 +2130,21 @@ final class MarcutAppTests: XCTestCase {
         )
     }
 
+    func testPrefixedScrubErrorSelectsTheCodesMessage() {
+        // `scrub_metadata_only` returns `(False, "[PACKAGE_ENCRYPTED] ...", {})`; the code
+        // leads the message because the tuple carries no structured code.
+        let prefixed = "[PACKAGE_ENCRYPTED] The document is password-protected (Office agile encryption)."
+        XCTAssertEqual(FailureMessagePresenter.code(fromPrefixedMessage: prefixed), "PACKAGE_ENCRYPTED")
+        XCTAssertEqual(
+            FailureMessagePresenter.message(forCode: FailureMessagePresenter.code(fromPrefixedMessage: prefixed)),
+            FailureMessagePresenter.message(forCode: "PACKAGE_ENCRYPTED")
+        )
+        XCTAssertNil(FailureMessagePresenter.code(fromPrefixedMessage: "Python error: boom"))
+        XCTAssertNil(FailureMessagePresenter.code(fromPrefixedMessage: "[not a code] x"))
+        XCTAssertNil(FailureMessagePresenter.code(fromPrefixedMessage: "[] x"))
+        XCTAssertNil(FailureMessagePresenter.code(fromPrefixedMessage: nil))
+    }
+
     func testFailureMessageFallsBackToGenericForUnknownCode() {
         let message = FailureMessagePresenter.message(forCode: "SOME_CODE_THAT_DOES_NOT_EXIST")
         XCTAssertEqual(

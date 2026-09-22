@@ -585,8 +585,12 @@ final class ProcessRunner {
                     item.status = .failed
                     // The raw bridge error (e.g. `"Python error: \(error)"` from
                     // `scrubMetadataOnlyAsync`) is logged below, not shown to the user --
-                    // see `FailureMessagePresenter`.
-                    item.errorMessage = FailureMessagePresenter.message(forCode: nil)
+                    // see `FailureMessagePresenter`. A `[CODE] ...` prefix (the scrub
+                    // entry point's only channel for a structured code, e.g.
+                    // `PACKAGE_ENCRYPTED`) selects the friendly message for that code.
+                    item.errorMessage = FailureMessagePresenter.message(
+                        forCode: FailureMessagePresenter.code(fromPrefixedMessage: result.error)
+                    )
                     DebugLogger.shared.log(
                         "❌ Metadata scrub failed: \(result.error ?? "Unknown")",
                         component: "DocumentRedactionViewModel"

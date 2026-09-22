@@ -50,4 +50,17 @@ enum FailureMessagePresenter {
         let friendly = code.flatMap { knownMessages[$0] } ?? genericMessage
         return "\(friendly) \(logHint)"
     }
+
+    /// The pipeline's scrub-only entry point returns a plain error string rather than a
+    /// failure report, so a code it wants surfaced leads the message as `[CODE] ...`
+    /// (`scrub_metadata_only` does this for `PACKAGE_ENCRYPTED`). Returns that code, or `nil`
+    /// when the message carries none.
+    static func code(fromPrefixedMessage message: String?) -> String? {
+        guard let message, message.hasPrefix("["),
+              let close = message.firstIndex(of: "]") else { return nil }
+        let code = message[message.index(after: message.startIndex)..<close]
+        guard !code.isEmpty,
+              code.allSatisfy({ $0.isUppercase || $0 == "_" }) else { return nil }
+        return String(code)
+    }
 }

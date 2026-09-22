@@ -931,12 +931,11 @@ class EncryptionProbe:
     """Report-only: is this package encrypted, and how.
 
     An Office-encrypted document is a Compound File wrapping the real
-    package (``EncryptionInfo``, ``EncryptedPackage``, ``\x06DataSpaces``),
-    so it never reaches a probe's ``inspect`` -- ``build_inventory`` detects
-    it first and reports through :func:`encryption_finding`. This class
-    owns the spec, and its own ``inspect`` covers the other shape: a ZIP
-    package whose entries carry the ZIP encryption flag, which ``zipfile``
-    lists but refuses to read.
+    package (``EncryptionInfo``, ``EncryptedPackage``, ``\x06DataSpaces``);
+    a ZIP package can instead carry entries with the ZIP encryption flag,
+    which ``zipfile`` lists but refuses to read. Neither reaches a probe:
+    ``build_inventory`` runs ``detect_encryption`` first and reports
+    through :func:`encryption_finding`. This class owns the spec.
     """
 
     id = "container.encryption"
@@ -959,23 +958,13 @@ class EncryptionProbe:
     )
 
     def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
-        from ..encryption import PackageEncryption
-
-        flagged = sorted(
-            part.name for part in pkg.parts.values()
-            if getattr(part.zip_meta, "flag_bits", 0) & 0x1
-        )
-        if not flagged:
-            return []
-        info = PackageEncryption(
-            container="zip_entry", kind="zip", encrypted_entries=flagged,
-        )
-        ctx.warn(
-            "PACKAGE_ENCRYPTED",
-            "The package carries ZIP-encrypted entries; they cannot be read without a password.",
-            ", ".join(flagged[:5]),
-        )
-        return [encryption_finding(info)]
+        """Nothing: ``build_inventory`` runs ``detect_encryption`` before any
+        probe and short-circuits on either shape, so a package that reaches
+        a probe is not encrypted. One definition of "encrypted" lives in
+        ``docx_pkg/encryption.py``; this class owns the spec and the
+        glossary row."""
+        del pkg, ctx
+        return []
 
 
 ENCRYPTION_PROBE = EncryptionProbe()

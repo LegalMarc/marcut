@@ -1287,26 +1287,34 @@ _AGILE_XML = (
 ).encode("utf-8")
 
 
-def build_encryption_info(kind: str = "agile") -> bytes:
-    """The ``EncryptionInfo`` stream: agile (4.4, XML) or standard (3.2,
-    binary header naming AES-128 / SHA1). Placeholder key material only."""
+def build_encryption_info(kind: str = "agile", *, major: Optional[int] = None) -> bytes:
+    """The ``EncryptionInfo`` stream: agile (4.4, XML), standard (vMajor
+    2/3/4 with vMinor 2, a binary header naming AES-128 / SHA1),
+    ``standard_flags`` (AlgID 0, cipher taken from the fAES flag) or
+    extensible (vMajor 3/4 with vMinor 3). Placeholder key material only."""
     if kind == "agile":
         return struct.pack("<HHI", 4, 4, 0x40) + _AGILE_XML
-    if kind == "standard":
+    if kind in ("standard", "standard_flags"):
         provider = "Microsoft Enhanced RSA and AES Cryptographic Provider\x00".encode("utf-16-le")
-        header = struct.pack("<IIIIIIII", 0x24, 0, 0x660E, 0x8004, 128, 0x18, 0, 0) + provider
+        alg = 0 if kind == "standard_flags" else 0x660E
+        header = struct.pack("<IIIIIIII", 0x24, 0, alg, 0x8004, 128, 0x18, 0, 0) + provider
         verifier = b"\x00" * (4 + 16 + 16 + 4 + 32)
-        return struct.pack("<HHI", 3, 2, 0x24) + struct.pack("<I", len(header)) + header + verifier
+        return (struct.pack("<HHI", major or 3, 2, 0x24) + struct.pack("<I", len(header))
+                + header + verifier)
+    if kind == "extensible":
+        return struct.pack("<HHI", major or 4, 3, 0x24) + b"\x00" * 64
     raise ValueError(kind)
 
 
-def build_encrypted_ooxml(kind: str = "agile", *, with_data_spaces: bool = True) -> bytes:
+def build_encrypted_ooxml(
+    kind: str = "agile", *, with_data_spaces: bool = True, major: Optional[int] = None,
+) -> bytes:
     """A password-protected Office document as Word writes it: a Compound
     File carrying ``EncryptionInfo``, ``EncryptedPackage`` (the plaintext
     size, then ciphertext-shaped bytes) and the ``\x06DataSpaces`` storage.
     Nothing in it decrypts to anything."""
     streams = {
-        "EncryptionInfo": build_encryption_info(kind),
+        "EncryptionInfo": build_encryption_info(kind, major=major),
         "EncryptedPackage": struct.pack("<Q", ENCRYPTED_PLAINTEXT_BYTES) + bytes(range(256)) * 8,
     }
     storages = ("\x06DataSpaces",) if with_data_spaces else ()

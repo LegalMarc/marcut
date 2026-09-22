@@ -4135,6 +4135,19 @@ def metadata_report_only(
             input_validation.as_inventory_dict(input_validation)
             if input_validation is not None else None
         )
+        if encryption is not None and input_integrity and encryption.encrypted_entries:
+            # A ZIP entry that is ciphertext does not parse as XML and has
+            # no w:body; neither says the document is malformed. Keep the
+            # issues about everything else.
+            ciphertext = set(encryption.encrypted_entries)
+            input_integrity["issues"] = [
+                issue for issue in input_integrity.get("issues", [])
+                if issue.get("part") not in ciphertext
+            ]
+            input_integrity["ok"] = not any(
+                issue.get("severity") in ("critical", "high")
+                for issue in input_integrity["issues"]
+            ) if input_integrity["issues"] else True
 
         # Build report using before values only
         report_dir = os.path.dirname(report_path)

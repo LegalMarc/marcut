@@ -2378,7 +2378,8 @@ anywhere, each was checked against the fixture:
   per namespace, which is the number a reader can act on.
 - `Package Encryption` is the one genuine loss: no probe reports package
   encryption. It is a backlog item; an unopenable package is reported by
-  `validate_package` (`ZIP_UNREADABLE`) in the meantime.
+  `validate_package` (`ZIP_UNREADABLE`) in the meantime. *(Closed by
+  coverage gap C, below: `container.encryption` owns the row again.)*
 
 ### `OBJECT_GRAPH_DELEGATES`: 47 -> 10
 
@@ -2727,6 +2728,25 @@ the scrub paths as `DOC_LOAD_FAILED` -- "corrupt", which it is not.
   fixture patched at the byte level, unknown version, truncated
   descriptor, non-encryption OLE, detection/inventory/report-only/CLI/
   scrub-only/redaction paths, and the failure report's code and details.
+- **Review closure (round 1).** F1 the version table misread
+  [MS-OFFCRYPTO]: 4.2 is *standard* (vMajor 2/3/4 with vMinor 2) and
+  extensible is vMinor 3 (vMajor 3/4), named and not parsed; tests cover
+  every pair. F2 the OLE wrapper was read whole, unbounded -- a stat gate
+  (`MARCUT_ENCRYPTION_MAX_WRAPPER_BYTES`, 256 MiB) now reports an
+  oversized wrapper as encryption of unknown kind without reading it. F3
+  a flagged-ZIP inspect reported `XML_MALFORMED`/`BODY_MISSING` on the
+  ciphertext entry as if the document were corrupt; `metadata_report_only`
+  drops integrity issues on encrypted entries. F4 the `[PACKAGE_ENCRYPTED]`
+  prefix never reached the user: `FailureMessagePresenter.code(fromPrefixedMessage:)`
+  reads a leading `[CODE]` and the scrub-only failure path selects that
+  code's message (Swift test). F5 the probe's own `inspect` duplicated the
+  detector and could never run; it now returns nothing and the class owns
+  the spec. F6 the module states that ZIP detection is central-directory
+  based; an `EncryptionInfo`-only wrapper has a test. F7 the "no
+  leftovers" assertion proved nothing; the test now asserts the document
+  loader is never called. F8 `USER_GUIDE.md`'s exit-code text; F9 the P8
+  paragraph that said no probe reports encryption; F10 `AlgIDHash`
+  labelling and AlgID 0 read from the header flags.
 
 ## Verification
 

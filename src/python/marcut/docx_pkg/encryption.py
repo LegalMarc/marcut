@@ -9,6 +9,10 @@ the transform. Two encryption schemes share that shape: *agile* (version
 4.2, a binary header). A ZIP package can also carry entries with the ZIP
 encryption flag set, which ``zipfile`` refuses to read.
 
+ZIP detection is central-directory based (``zipfile.infolist``), the same
+place CPython's reader decides an entry is encrypted; a flag set only in a
+local header is not seen, and such a file fails later as unreadable.
+
 This module only *detects* and *describes*. It never attempts a password,
 never touches key material, and reports algorithm names rather than bytes.
 Every parse is bounded and fail-closed: an ``EncryptionInfo`` this module
@@ -159,13 +163,47 @@ def _standard_descriptor(payload: bytes, info: PackageEncryption) -> None:
     if header_size < 32 or header_size > len(payload) - 12:
         info.note = "standard header size out of range"
         return
-    _flags, _extra, alg_id, hash_id, key_size = struct.unpack_from("<IIIII", payload, 12)
-    info.cipher = _STANDARD_ALG_IDS.get(alg_id, f"ALG_ID 0x{alg_id:04X}")
-    info.hash_algorithm = _STANDARD_HASH_IDS.get(hash_id, f"ALG_ID 0x{hash_id:04X}")
+    flags, _extra, alg_id, hash_id, key_size = struct.unpack_from("<IIIII", payload, 12)
+    if alg_id == 0:
+        # 2.3.2: AlgID 0 means "as the header flags say" -- fAES (0x20) or
+        # fCryptoAPI (0x04, RC4).
+        info.cipher = "AES" if flags & 0x20 else ("RC4" if flags & 0x04 else None)
+    else:
+        info.cipher = _STANDARD_ALG_IDS.get(alg_id, f"AlgID 0x{alg_id:04X}")
+    info.hash_algorithm = _STANDARD_HASH_IDS.get(hash_id, f"AlgIDHash 0x{hash_id:04X}")
     info.key_bits = key_size or None
 
 
+#: The largest OLE wrapper this module will read whole to describe. A
+#: real encrypted document is the plaintext package plus a few kilobytes;
+#: past this the file is reported as encryption of unknown kind rather
+#: than read into memory (the same budget discipline as
+#: ``cfb.max_stream_bytes``). ``MARCUT_ENCRYPTION_MAX_WRAPPER_BYTES``.
+DEFAULT_MAX_WRAPPER_BYTES = 256 * 1024 * 1024
+
+
+def max_wrapper_bytes() -> int:
+    try:
+        value = int(os.environ.get("MARCUT_ENCRYPTION_MAX_WRAPPER_BYTES", ""))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_WRAPPER_BYTES
+    return max(0, value) or DEFAULT_MAX_WRAPPER_BYTES
+
+
 def _describe_ole(path: str) -> Optional[PackageEncryption]:
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    if size > max_wrapper_bytes():
+        # Not read: the magic says Compound File, and a Compound File that
+        # large at the top level is either an encrypted package or a legacy
+        # binary document, neither of which Marcut can open. Say so without
+        # materializing it.
+        return PackageEncryption(
+            container="ole", kind="unknown",
+            note=f"OLE wrapper of {size} bytes exceeds the inspection byte budget",
+        )
     try:
         with open(path, "rb") as handle:
             data = handle.read()
@@ -207,12 +245,18 @@ def _describe_ole(path: str) -> Optional[PackageEncryption]:
         return info
     major, minor = struct.unpack_from("<HH", payload, 0)
     info.version = f"{major}.{minor}"
+    # [MS-OFFCRYPTO] 2.3.4.10 agile: 4.4. 2.3.4.5 standard: vMajor 2, 3 or
+    # 4 with vMinor 2. 2.3.5.1 extensible: vMajor 3 or 4 with vMinor 3 --
+    # an EncryptionHeader too, but the stream layout differs, so it is
+    # named and not parsed.
     if (major, minor) == (4, 4):
         info.kind = "agile"
         _agile_descriptor(payload[8:], info)
-    elif (major, minor) in ((2, 2), (3, 2), (4, 2)):
-        info.kind = "standard" if minor == 2 and major in (2, 3) else "extensible"
+    elif minor == 2 and major in (2, 3, 4):
+        info.kind = "standard"
         _standard_descriptor(payload, info)
+    elif minor == 3 and major in (3, 4):
+        info.kind = "extensible"
     else:
         info.note = f"unrecognized EncryptionInfo version {major}.{minor}"
     return info

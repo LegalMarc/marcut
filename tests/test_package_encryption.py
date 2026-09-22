@@ -96,6 +96,48 @@ class TestDetect:
         assert info.key_bits == 128
         assert info.has_data_spaces is False
 
+    def test_every_standard_major_is_standard_and_4_2_is_not_extensible(self, tmp_path):
+        """[MS-OFFCRYPTO] 2.3.4.5: vMajor 2, 3 or 4 with vMinor 2."""
+        for major in (2, 3, 4):
+            path = tmp_path / f"standard_{major}.docx"
+            path.write_bytes(bfx.build_encrypted_ooxml("standard", major=major))
+            info = encryption.detect_encryption(str(path))
+            assert info is not None and info.kind == "standard", (major, info)
+            assert info.version == f"{major}.2" and info.cipher == "AES-128"
+
+    def test_extensible_is_named_not_parsed(self, tmp_path):
+        """2.3.5.1: vMajor 3 or 4 with vMinor 3."""
+        for major in (3, 4):
+            path = tmp_path / f"ext_{major}.docx"
+            path.write_bytes(bfx.build_encrypted_ooxml("extensible", major=major))
+            info = encryption.detect_encryption(str(path))
+            assert info is not None and info.kind == "extensible", (major, info)
+            assert info.cipher is None and info.note is None
+
+    def test_alg_id_zero_reads_the_cipher_from_the_flags(self, tmp_path):
+        path = tmp_path / "flags.docx"
+        path.write_bytes(bfx.build_encrypted_ooxml("standard_flags"))
+        info = encryption.detect_encryption(str(path))
+        assert info is not None and info.cipher == "AES"
+
+    def test_an_oversized_wrapper_is_not_read_but_still_reported(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("MARCUT_ENCRYPTION_MAX_WRAPPER_BYTES", "1024")
+        path = tmp_path / "big.docx"
+        path.write_bytes(bfx.build_encrypted_ooxml("agile"))
+        assert path.stat().st_size > 1024
+        info = encryption.detect_encryption(str(path))
+        assert info is not None and info.container == "ole" and info.kind == "unknown"
+        assert "byte budget" in (info.note or "")
+
+    def test_encryption_info_without_a_package_stream_is_still_encryption(self, tmp_path):
+        streams = {"EncryptionInfo": bfx.build_encryption_info("agile")}
+        path = tmp_path / "info_only.docx"
+        path.write_bytes(bfx.build_cfb(streams, root_clsid=None))
+        info = encryption.detect_encryption(str(path))
+        assert info is not None and info.kind == "agile"
+        assert info.streams == ["EncryptionInfo"]
+        assert info.encrypted_package_bytes is None
+
     def test_a_plain_package_is_not_encrypted(self, tmp_path):
         plain = tmp_path / "plain.docx"
         fx.build_kitchen_sink_docx(str(plain))
@@ -162,16 +204,17 @@ class TestProbe:
         assert "entry=word/document.xml" in observation.evidence
         assert any(w["code"] == "PACKAGE_ENCRYPTED" for w in inventory.warnings)
 
-    def test_the_probe_inspect_reports_flagged_entries_on_an_open_package(self, zip_flagged_docx):
+    def test_the_probe_itself_finds_nothing_on_an_open_package(self, tmp_path):
+        """One definition of "encrypted": the detector. A package that reaches
+        a probe is not encrypted, and the probe says nothing."""
         from marcut.docx_pkg.opc.package import OpcPackage
         from marcut.docx_pkg.probes.base import InspectContext
 
+        plain = tmp_path / "plain.docx"
+        fx.build_kitchen_sink_docx(str(plain))
         ctx = InspectContext(settings=MetadataCleaningSettings())
-        with OpcPackage.open(zip_flagged_docx) as pkg:
-            findings = ENCRYPTION_PROBE.inspect(pkg, ctx)
-        assert len(findings) == 1
-        assert "entry=word/document.xml" in findings[0].evidence
-        assert any(w["code"] == "PACKAGE_ENCRYPTED" for w in ctx.warnings)
+        with OpcPackage.open(str(plain)) as pkg:
+            assert ENCRYPTION_PROBE.inspect(pkg, ctx) == []
 
 
 class TestInventory:
@@ -213,6 +256,18 @@ class TestReportOnly:
         inventory = report["inventory"]
         assert [o["probe_id"] for o in inventory["observations"]] == ["container.encryption"]
 
+    def test_a_flagged_zip_reports_encryption_without_calling_it_corrupt(self, zip_flagged_docx, tmp_path, monkeypatch):
+        monkeypatch.setenv("MARCUT_INVENTORY_V2", "1")
+        report_path = str(tmp_path / "flagged_report.json")
+        ok, error, report, _json_path, _html = metadata_report_only(
+            zip_flagged_docx, report_path, generate_html=False,
+        )
+        assert ok, error
+        assert "PACKAGE_ENCRYPTED" in {w["code"] for w in report.get("warnings", [])}
+        issues = report["inventory"]["integrity"]["issues"]
+        assert not [i for i in issues if i["part"] == "word/document.xml"], issues
+        assert report["inventory"]["integrity"]["ok"] is True
+
     def test_the_cli_exits_partial_and_prints_the_warning(self, agile_docx, tmp_path):
         env = dict(os.environ)
         env["PYTHONPATH"] = SRC_PYTHON
@@ -247,7 +302,14 @@ class TestFailClosed:
         assert ok is False and error.startswith("[PACKAGE_ENCRYPTED]")
         assert not output.exists()
 
-    def test_run_redaction_fails_with_the_code_and_no_artifacts(self, standard_docx, tmp_path):
+    def test_run_redaction_fails_with_the_code_before_any_load(self, standard_docx, tmp_path, monkeypatch):
+        from marcut.docx_pkg import document as document_module
+
+        def never(*_args, **_kwargs):
+            raise AssertionError("the document must not be loaded once encryption is detected")
+
+        monkeypatch.setattr(document_module.DocxMap, "load_accepting_revisions", never)
+        monkeypatch.setattr(document_module.DocxMap, "load", never)
         output = tmp_path / "out.docx"
         report_path = tmp_path / "report.json"
         code, _timings = run_redaction(
@@ -261,5 +323,3 @@ class TestFailClosed:
         assert report["status"] == "error"
         assert report["error_code"] == "PACKAGE_ENCRYPTED"
         assert "AES-128" in report["technical_details"]
-        leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".")]
-        assert leftovers == []
