@@ -74,11 +74,12 @@ class TestParity:
         (``scrub_nested_packages``), the eight P5 added (the story-part
         settings, starting with ``clean_bookmarks_auto``) and the ten P6
         added (the package-part settings, starting with
-        ``clean_dublin_core_extended``). A bare count is a weak test, but it
+        ``clean_dublin_core_extended``), and the one the post-release
+        coverage-gap pass added (``clean_sub_documents``). A bare count is a weak test, but it
         is the one that catches a field added to the dataclass and nowhere
         else, so it is updated deliberately per phase rather than derived.
         """
-        assert len(SETTING_FIELDS) == 93
+        assert len(SETTING_FIELDS) == 94
 
 
 class TestParityFailsLoudly:

@@ -43,11 +43,6 @@ does not have. The generated table and the "Known gaps" section of
 `docs/METADATA_HARDENING.md` are the authority; these are the ones worth
 scheduling. None of them is silent in a run.
 
-- **`w:subDoc` has no setting of its own.** A master document's
-  sub-document link is reported by the story probes; the path it points at
-  is removed only when `clean_external_links` classifies it as an external
-  target. A sub-document reference that resolves inside the package is
-  left as found.
 - **An OLE object's CLSID is not scrubbed.** `scrub_nested_packages`
   overwrites the Compound File's property sets, `Ole10Native` paths and
   `CompObj` user type, but leaves the class id that names the producing

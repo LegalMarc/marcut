@@ -846,18 +846,54 @@ def _inject_smartart(path: str) -> None:
     )
 
 
+def _minimal_docx_bytes(text: str) -> bytes:
+    """A tiny, byte-deterministic DOCX: fixed core dates and fixed ZIP
+    entry timestamps, so the fixture that embeds it stays deterministic."""
+    buf = io.BytesIO()
+    inner = Document()
+    inner.core_properties.created = FIXED_DATE
+    inner.core_properties.modified = FIXED_DATE
+    # python-docx stamps itself as the author; "docx" would then be a
+    # person token the residual scan hunts for in every field code.
+    inner.core_properties.author = ""
+    inner.core_properties.last_modified_by = ""
+    inner.add_paragraph(text)
+    inner.save(buf)
+    out = io.BytesIO()
+    with zipfile.ZipFile(buf) as zin, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name in sorted(zin.namelist()):
+            zout.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), zin.read(name))
+    return out.getvalue()
+
+
 def _inject_sub_doc(path: str) -> None:
+    """Two ``w:subDoc`` master-document links: one External (a path on a
+    file server, the usual case) and one to a part inside the package that
+    nothing else references, so ``clean_sub_documents`` has both a
+    relationship and a part to remove (coverage gap A)."""
+    sub_doc_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument"
     doc_rels = _add_relationship(
         _read_zip_entry(path, "word/_rels/document.xml.rels"),
-        "rIdSubDoc",
-        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument",
+        "rIdSubDoc", sub_doc_type,
         V2_VALUES["sub_doc_target"], target_mode="External",
     )
-    _patch_zip(path, {"word/_rels/document.xml.rels": doc_rels})
+    doc_rels = _add_relationship(doc_rels, "rIdSubDocInternal", sub_doc_type, "subdoc1.docx")
+    content_types = _add_override_content_type(
+        _read_zip_entry(path, "[Content_Types].xml"),
+        "/word/subdoc1.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+    _patch_zip(
+        path,
+        {"word/_rels/document.xml.rels": doc_rels, "[Content_Types].xml": content_types},
+        {"word/subdoc1.docx": _minimal_docx_bytes("Sub-document chapter text.")},
+    )
 
     root, body = _body_of(path)
     para = ET.SubElement(body, _qn(W_NS, "p"))
     ET.SubElement(para, _qn(W_NS, "subDoc"), {_qn(R_NS, "id"): "rIdSubDoc"})
+    para = ET.SubElement(body, _qn(W_NS, "p"))
+    ET.SubElement(para, _qn(W_NS, "subDoc"), {_qn(R_NS, "id"): "rIdSubDocInternal"})
     _write_document_xml(path, root)
 
 
@@ -1430,6 +1466,10 @@ LEAK_TOKENS = {
     "template_unc": "\\\\LEAKTEMPLATEHOST\\templates\\leakbrief.dotx",
     "external_file": "file:///Volumes/LEAKVOLUME/leaklogo.png",
     "hyperlink": "https://leakintranet.example.test/leakpath",
+    # Coverage gap A: the text of an internal sub-document part. Only
+    # clean_sub_documents removes that part -- an External target would be
+    # sanitized by clean_external_links anyway and prove nothing.
+    "sub_doc": "LEAKSUBDOC Chapter Quinnvale",
 }
 
 #: ``{part -> [(old, new), ...]}``: what each planted token replaces.
@@ -1625,6 +1665,10 @@ def build_leak_corpus_docx(path: str) -> None:
     )
     updates["[Content_Types].xml"] = content_types
     updates["word/embeddings/oleObject1.bin"] = _leak_ole_bytes()
+
+    # Coverage gap A: the internal sub-document's own text, reachable only
+    # by removing the part.
+    updates["word/subdoc1.docx"] = _minimal_docx_bytes(LEAK_TOKENS["sub_doc"])
 
     _patch_zip(path, updates, new_entries={
         "word/media/leak1.jpeg": _leak_jpeg(),

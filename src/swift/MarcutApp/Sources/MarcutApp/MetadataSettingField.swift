@@ -738,6 +738,15 @@ extension MetadataCleaningSettings {
             warning: "Deletes visible text; off, that text is reported as never scanned."
         ),
         MetadataSettingField(
+            pythonKey: "clean_sub_documents",
+            codingKey: "cleanSubDocuments",
+            keyPath: \.cleanSubDocuments,
+            group: "containerNestedContent",
+            label: "Sub-document Links",
+            fieldDescription: "Remove w:subDoc master-document links, their subDocument relationship and an internal target part nothing else references",
+            warning: "The master no longer shows the sub-document's content when opened."
+        ),
+        MetadataSettingField(
             pythonKey: "replace_unparseable_media",
             codingKey: "replaceUnparseableMedia",
             keyPath: \.replaceUnparseableMedia,

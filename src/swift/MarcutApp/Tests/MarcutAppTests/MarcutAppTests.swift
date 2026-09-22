@@ -4713,8 +4713,8 @@ final class MarcutAppTests: XCTestCase {
         let codingKeys = Set(object.keys)
         let registryKeys = Set(MetadataCleaningSettings.fieldRegistry.map(\.codingKey))
 
-        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 93)
-        // `cleanReviewComments` is the 94th CodingKeys case but is decode-only (a
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 94)
+        // `cleanReviewComments` is the 95th CodingKeys case but is decode-only (a
         // legacy convenience flag that sets both review-comment fields), so it never
         // appears in an encoded payload and is correctly absent from the registry.
         XCTAssertEqual(codingKeys, registryKeys)
@@ -4812,10 +4812,10 @@ final class MarcutAppTests: XCTestCase {
             renderedPairs.append(contentsOf: renderedLabels.map { "metadata.\(group).item.\($0)" })
         }
 
-        // All 93 rows, and every anchor id the sheet hands `MetadataGroupView` distinct
+        // All 94 rows, and every anchor id the sheet hands `MetadataGroupView` distinct
         // -- a duplicate would make a jump ambiguous.
-        XCTAssertEqual(renderedPairs.count, 93)
-        XCTAssertEqual(Set(renderedPairs).count, 93, "anchor ids must be unique across every rendered row")
+        XCTAssertEqual(renderedPairs.count, 94)
+        XCTAssertEqual(Set(renderedPairs).count, 94, "anchor ids must be unique across every rendered row")
         XCTAssertEqual(
             Set(renderedPairs), Set(MetadataCleaningSettings.fieldRegistry.map(\.anchorID)),
             "the sheet's rendered anchor ids must be exactly the registry's"
@@ -4864,12 +4864,13 @@ final class MarcutAppTests: XCTestCase {
         let container = MetadataCleaningSettings.fieldRegistry
             .filter { $0.group == "containerNestedContent" }
         XCTAssertEqual(fingerprints.count, 16)
-        XCTAssertEqual(container.count, 6)
+        XCTAssertEqual(container.count, 7)
         XCTAssertEqual(
             container.map(\.pythonKey),
             [
                 "normalize_container", "scrub_nested_packages", "clean_chart_caches",
-                "clean_web_extensions", "clean_alt_chunks", "replace_unparseable_media",
+                "clean_web_extensions", "clean_alt_chunks", "clean_sub_documents",
+                "replace_unparseable_media",
             ]
         )
 
@@ -5480,7 +5481,7 @@ final class MarcutAppTests: XCTestCase {
 
     /// The 22 inventory-v2 fields, and the presets they take. Python's
     /// `from_preset` is authoritative; `testSettingsRegistryMatchesPythonKeyFixture`
-    /// checks every one of the 93 against the dumped fixture. This one states the
+    /// checks every one of the 94 against the dumped fixture. This one states the
     /// six Balanced exceptions and the two never-on fields in the open, so a
     /// silent flip shows up as a named failure rather than a fixture diff.
     func testInventoryV2FieldPresets() {
@@ -5723,7 +5724,7 @@ final class MarcutAppTests: XCTestCase {
         XCTAssertEqual(opened, 0)
     }
 
-    /// S6: every one of the 93 settings resolves to an anchor the sheet renders, so
+    /// S6: every one of the 94 settings resolves to an anchor the sheet renders, so
     /// "not available in this version" is unreachable for a key this build knows.
     func testEveryPythonSettingKeyResolvesToAnAnchor() {
         let viewModel = createTestViewModel()
@@ -5738,7 +5739,7 @@ final class MarcutAppTests: XCTestCase {
                 field.anchorID
             )
         }
-        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 93)
+        XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 94)
     }
 
     /// The explorer turns that refusal into a message the user sees.

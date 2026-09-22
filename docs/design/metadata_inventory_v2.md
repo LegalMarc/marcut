@@ -986,7 +986,9 @@ metadata flag with `redact` through `cli._add_metadata_flags(parser)`, so
    avoid. Recorded as a known limit of the scan, not of the eval.
 
 8. **`story.alt_chunks` reports `SCRUB_NO_EFFECT` on the leak corpus under
-   `maximum`, correctly.** The probe owns two locators; the `altChunk`
+   `maximum`, correctly.** *(Superseded by coverage gap A, below: `w:subDoc`
+   now has its own probe and setting, and `story.alt_chunks` left
+   `KNOWN_NO_EFFECT_PROBES`.)* The probe owns two locators; the `altChunk`
    one is removed, and the second -- a `w:subDoc` master-document
    reference -- is not, because `clean_alt_chunks` does not claim to
    remove it. The eval allows it by name rather than hiding it. A
@@ -2072,8 +2074,8 @@ keep the two `MetadataCleaningSettings` from drifting again.
 
 | File | Owns |
 |---|---|
-| `MetadataCleaningSettings.swift` | The 93 mirrored fields, the three presets, `settings(for:)`/`legacyPreset(of:)`, the upgrade-safe `init(from:)`, and the CLI flags |
-| `MetadataSettingField.swift` | The registry: Python key, coding key, keyPath, sheet group, label, description, warning, anchor id -- 93 entries |
+| `MetadataCleaningSettings.swift` | The 94 mirrored fields (93 at S6), the three presets, `settings(for:)`/`legacyPreset(of:)`, the upgrade-safe `init(from:)`, and the CLI flags |
+| `MetadataSettingField.swift` | The registry: Python key, coding key, keyPath, sheet group, label, description, warning, anchor id -- 94 entries (93 at S6) |
 | `MetadataCleaningSheet.swift` | Groups 7 ("Fingerprints & Identifiers", 16 rows) and 8 ("Container & Nested Content", 6), rendered from the registry; the six legacy groups stay hand-built |
 | `scripts/dump_metadata_settings_keys.py` | `--write`/`--check` for `Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` (names + every field's value under each preset) |
 | `MetadataExplorer/Analysis/RecommendedSettingsDeriver.swift` | The pure rule turning findings into toggles |
@@ -2590,6 +2592,51 @@ byte-identical audit entries.
    survival under `balanced` and `maximum`; P9's own tests still isolate
    the redaction with the `none` preset, the way the rest of the
    part-coverage suite does.
+
+## Coverage gap A: sub-document links (`clean_sub_documents`)
+
+Landed 2026-09-22, the first of the `docs/BACKLOG.md` §4 metadata coverage
+gaps. `w:subDoc` left `story.alt_chunks` (which reported it under a setting
+that never claimed to remove it, deviation P7-8) for a probe of its own,
+`story.sub_documents`, category `locations_paths`, severity medium, with a
+new setting `clean_sub_documents` -- on in `maximum` *and* `balanced`, off in
+`none`. The link is an address, usually a UNC or `file://` path on the
+author's file server, and the sub-document's text never travelled with the
+master, so there is nothing a redaction could have scanned; that is why it
+belongs with `balanced`'s other address removals rather than with
+`clean_alt_chunks`, which deletes text a reader can see.
+
+- **Inspect** resolves each `w:subDoc`'s `r:id` through the package's
+  relationship graph and reports the target as a location; evidence
+  records `external`, `internal:<part>` or `unresolved`.
+- **Plan** marks every `subDocument` relationship for removal, External or
+  internal (`RemovalPlan.removed_relationship_ids`, the same channel
+  `story.original_filenames` uses for an external image link). An internal
+  target that resolves to a part in the package is added to
+  `removed_parts` only when no relationship that is *not* a sub-document
+  link resolves to it -- a chapter file that is also an embedded package
+  stays.
+- **Apply** removes the elements from every story part and strips any
+  other `r:` attribute naming a dropped id, then warns
+  `CONTENT_REMOVED_SUBDOC` once per part.
+- The kitchen-sink v2 fixture carries both shapes (an External link and an
+  internal `word/subdoc1.docx` nothing else references); the leak corpus
+  plants `LEAK_TOKENS["sub_doc"]` as the *text* of that internal part --
+  an External target would be sanitized by `clean_external_links` in both
+  presets and prove nothing -- and the independent grep proves it gone
+  under both presets.
+- **Preset (owner decision, Q1 in the handoff).** On in `balanced` as the
+  handoff specified. The review argued that `balanced`'s contract avoids
+  deleting anything a reader sees and that an External target is already
+  neutered there by `clean_external_links`, leaving only the internal
+  target as a gain; the counter-argument is that an internal sub-document
+  part carries the chapter's own author, dates and rsids, which is what
+  `balanced` exists to remove. Documented under "Balanced" in
+  `docs/METADATA_HARDENING.md`; flipping it is a one-line change in
+  `settings.py`, the Swift preset, `test_presets` and the two tables. `story.alt_chunks`
+  left `KNOWN_NO_EFFECT_PROBES`. The differential gate pins the setting off
+  (`POST_P1_SETTINGS`). The Swift mirror gains `cleanSubDocuments` in the
+  Container & Nested Content group (94 settings).
 
 ## Verification
 

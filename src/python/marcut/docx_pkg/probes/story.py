@@ -448,6 +448,7 @@ def _p5_probes() -> List[Any]:
         ProofErrorsProbe(),
         RenderedPageBreaksProbe(),
         AltChunksProbe(),
+        SubDocumentsProbe(),
         SmartArtTextProbe(),
     ]
 
@@ -1940,25 +1941,6 @@ def _alt_chunks_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
         references = [
             element.get(_R_ID) or "(no r:id)" for element in root.iter(_ALT_CHUNK)
         ]
-        sub_docs = [
-            element.get(_R_ID) or "(no r:id)" for element in root.iter(_SUB_DOC)
-        ]
-        if not references and not sub_docs:
-            continue
-        if sub_docs:
-            findings.append(ProbeFinding(
-                part=part.name,
-                locator_kind=LocatorKind.XPATH,
-                locator_value="w:subDoc",
-                before=sub_docs,
-                count=len(sub_docs),
-                severity=Severity.MEDIUM,
-                category=Category.LOCATIONS_PATHS,
-                explanation=(
-                    "This document includes a subdocument by reference: the text "
-                    "lives in another file, at an address this document carries."
-                ),
-            ))
         if references:
             findings.append(ProbeFinding(
                 part=part.name,
@@ -2017,7 +1999,7 @@ class AltChunksProbe:
 
     spec = ProbeSpec(
         id=id,
-        surface="Imported content parts (w:altChunk / afchunk.mht) and subdocuments",
+        surface="Imported content parts (w:altChunk / afchunk.mht)",
         category=Category.CONTENT_LEAKAGE,
         default_severity=Severity.HIGH,
         settings=("clean_alt_chunks",),
@@ -2070,6 +2052,222 @@ class AltChunksProbe:
             part=editor.name,
             detail=f"{removed} imported content chunk(s)",
             locator_value="w:altChunk",
+        )
+        return True
+
+
+def _sub_document_rels(zin, items) -> Dict[str, List[Tuple[str, str, bool, str]]]:
+    """``{rels part -> [(rId, target, is_external, resolved)]}`` for every
+    ``subDocument`` relationship, resolved from the ``.rels`` parts alone.
+
+    Unlike :func:`~marcut.docx_pkg.opc.refs.rel_ids_targeting`, an External
+    target is *kept*: the whole point of a sub-document link is the address
+    it carries, and the usual case is a path on the author's file server.
+    """
+    from ..opc.names import part_key, resolve_target
+    from ..opc.reltypes import relationship_name
+
+    found: Dict[str, List[Tuple[str, str, bool, str]]] = {}
+    for item in items:
+        name = item.filename
+        if not name.endswith(".rels"):
+            continue
+        try:
+            root = _safe_fromstring(zin.read(name))
+        except Exception:
+            continue
+        for rel in list(root):
+            if relationship_name(rel.get("Type") or "") != SUB_DOC_REL_NAME:
+                continue
+            rel_id = rel.get("Id") or ""
+            if not rel_id:
+                continue
+            target = rel.get("Target") or ""
+            external = (rel.get("TargetMode") or "") == "External"
+            resolved = "" if external else part_key(resolve_target(name, target))
+            found.setdefault(name, []).append((rel_id, target, external, resolved))
+    return found
+
+
+def _non_sub_document_targets(zin, items) -> set:
+    """Part keys that some relationship *other than* a sub-document link
+    resolves to, read once in the plan phase. Decides whether an internal
+    sub-document part can go with its link, or is shared with something
+    that still needs it (a chapter file that is also an embedded package)."""
+    from urllib.parse import unquote
+
+    from ..opc.names import part_key, resolve_target
+    from ..opc.reltypes import relationship_name
+
+    targets: set = set()
+    for item in items:
+        name = item.filename
+        if not name.endswith(".rels"):
+            continue
+        try:
+            root = _safe_fromstring(zin.read(name))
+        except Exception:
+            continue
+        for rel in list(root):
+            if relationship_name(rel.get("Type") or "") == SUB_DOC_REL_NAME:
+                continue
+            if (rel.get("TargetMode") or "") == "External":
+                continue
+            key = part_key(resolve_target(name, rel.get("Target") or ""))
+            # Both spellings, so a referrer using ``sub%20doc1.docx`` still
+            # protects the part a sub-document link names as ``sub doc1.docx``.
+            targets.add(key)
+            targets.add(part_key(unquote(key)))
+    return targets
+
+
+def _sub_documents_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
+    findings: List[ProbeFinding] = []
+    for part, root in story_roots(pkg):
+        targets: List[str] = []
+        evidence: List[str] = []
+        for element in root.iter(_SUB_DOC):
+            rel_id = element.get(_R_ID) or ""
+            rel = pkg.rels.by_id(part.name, rel_id) if rel_id else None
+            if rel is None:
+                targets.append(f"{rel_id or '(no r:id)'} (unresolved)")
+                evidence.append("unresolved")
+                continue
+            targets.append(rel.target)
+            evidence.append("external" if rel.is_external else f"internal:{rel.resolved or rel.target}")
+        if not targets:
+            continue
+        findings.append(ProbeFinding(
+            part=part.name,
+            locator_kind=LocatorKind.XPATH,
+            locator_value="w:subDoc",
+            before=targets,
+            count=len(targets),
+            # A location is an address on the author's machine. An internal
+            # target is a part name inside this package -- it stays in
+            # ``evidence`` as ``internal:<part>`` and never reaches the
+            # Paths section (the same filter ``story.original_filenames``
+            # applies to a picture name).
+            location_values=[
+                t for t, e in zip(targets, evidence) if e == "external"
+            ],
+            evidence=evidence,
+        ))
+    return findings
+
+
+class SubDocumentsProbe:
+    """``w:subDoc`` -- a master document's link to a sub-document.
+
+    Word's master-document feature keeps each chapter in its own file and
+    includes it *by reference*: the master carries a ``subDocument``
+    relationship whose target is where the chapter lives -- a path on
+    the author's file server, usually, and occasionally a part inside the
+    package. The text never travels with the master, so there is nothing
+    for the redaction to scan; what leaks is the address.
+
+    With ``clean_sub_documents`` on, the element, its relationship (External
+    or internal) and -- when the target is a part nothing else references
+    -- the part itself are removed, and the run announces it: a reader
+    opening the master will no longer see the sub-document's content, so
+    this deletes something a reader could see, like ``clean_alt_chunks``.
+    Off, the link is reported as a location.
+    """
+
+    id = "story.sub_documents"
+
+    spec = ProbeSpec(
+        id=id,
+        surface="Master-document sub-document links (w:subDoc)",
+        category=Category.LOCATIONS_PATHS,
+        default_severity=Severity.MEDIUM,
+        settings=("clean_sub_documents",),
+        scope=Scope.ZIP_STREAM,
+        glossary_key="Sub-document Links",
+        parts=("word/document.xml", "word/header*.xml", "word/footer*.xml"),
+        scanned_by_redaction=False,
+        explanation=(
+            "This document includes a subdocument by reference: the text lives "
+            "in another file, at an address this document carries."
+        ),
+    )
+
+    def inspect(self, pkg, ctx: InspectContext) -> List[ProbeFinding]:
+        return _sub_documents_inspect(pkg, ctx)
+
+    def plan(self, zin, items, settings) -> RemovalPlan:
+        """Every ``subDocument`` relationship goes, External or not, and an
+        internal target goes with it unless another relationship still
+        needs it. Decided here because the ``.rels`` entry is routinely
+        written before the story part that referenced it is streamed.
+
+        The internal target is treated as one flat package part: its
+        content-type ``Override`` is pruned with it by the stream phase's
+        content-types rewrite, and a ``.rels`` part of its own (which Word
+        does not write for a sub-document, and which would be an orphan
+        once the part is gone) is left to ``clean_orphaned_parts`` -- the
+        same treatment ``story.alt_chunks`` gives an imported chunk. A
+        target spelled with percent-encoding is matched after unquoting,
+        so the part is not stranded as an unreferenced orphan carrying the
+        chapter's own author and dates.
+        """
+        from urllib.parse import unquote
+
+        from ..opc.names import part_key
+
+        plan = RemovalPlan()
+        if not settings.clean_sub_documents:
+            return plan
+        present = {part_key(item.filename): item.filename for item in items}
+        sub_document_rels = _sub_document_rels(zin, items)
+        if not sub_document_rels:
+            return plan
+        still_needed = _non_sub_document_targets(zin, items)
+        for rels_name, rels in sub_document_rels.items():
+            for rel_id, _target, external, resolved in rels:
+                plan.removed_relationship_ids.setdefault(rels_name, set()).add(rel_id)
+                if external or not resolved:
+                    continue
+                key = resolved if resolved in present else part_key(unquote(resolved))
+                if key not in present or key in still_needed:
+                    continue
+                plan.removed_parts.add(present[key])
+        return plan
+
+    def apply(self, editor, settings, plan, ctx) -> bool:
+        if not settings.clean_sub_documents or not is_story_entry(editor.name):
+            return False
+        root = editor.parse()
+        if root is None:
+            return False
+        removed = 0
+        for element in list(root.iter(_SUB_DOC)):
+            removed += 1 if _remove(element) else 0
+        dropped = getattr(plan, "removed_relationship_ids", {}).get(
+            rels_path_for(editor.name), set()
+        )
+        stripped = _strip_references_to(root, dropped) if dropped else 0
+        if not removed and not stripped:
+            return False
+        editor.write(root)
+        if removed:
+            ctx.warn(
+                "CONTENT_REMOVED_SUBDOC",
+                (
+                    "A sub-document link was removed: the master document no longer "
+                    "includes that file's content when it is opened."
+                ),
+                f"{editor.name}: {removed} w:subDoc reference(s)",
+            )
+        detail = f"{removed} sub-document link(s)"
+        if stripped:
+            detail += f", {stripped} other reference(s) to a dropped relationship"
+        ctx.record(
+            self.id,
+            Action.REMOVED if removed else Action.REPLACED,
+            part=editor.name,
+            detail=detail,
+            locator_value="w:subDoc",
         )
         return True
 

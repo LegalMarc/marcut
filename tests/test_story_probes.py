@@ -10,6 +10,7 @@ actually governs its surface rather than the probe merely reporting it.
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 from typing import Dict, Optional
 
 import pytest
@@ -1352,13 +1353,15 @@ def alt_chunk_docx(tmp_path) -> str:
 
 
 class TestAltChunks:
-    def test_inspect_reports_the_chunk_the_part_and_the_subdocument(self, alt_chunk_docx):
+    def test_inspect_reports_the_chunk_and_the_part(self, alt_chunk_docx):
         from marcut.docx_pkg.probes.story import AltChunksProbe
 
         settings = MetadataCleaningSettings.from_preset("none")
         findings, ctx = inspect_with(AltChunksProbe(), alt_chunk_docx, settings)
         locators = {f.locator_value for f in findings}
-        assert "w:altChunk" in locators and "w:subDoc" in locators
+        assert "w:altChunk" in locators
+        # w:subDoc moved to SubDocumentsProbe (coverage gap A).
+        assert "w:subDoc" not in locators
         assert "word/afchunk.mht" in locators
         leaks = [leak for f in findings for leak in f.leak_values]
         assert leaks[0][0] == "alt_chunk"
@@ -1394,6 +1397,196 @@ class TestAltChunks:
     def test_output_package_stays_valid(self, alt_chunk_docx):
         scrub(alt_chunk_docx, clean_alt_chunks=True)
         assert not validate_package(alt_chunk_docx).errors
+
+
+# -- sub-documents (coverage gap A) ----------------------------------------
+
+SUB_DOC_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/subDocument"
+PACKAGE_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package"
+DOCX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+
+def _minimal_docx_bytes() -> bytes:
+    import io
+
+    buf = io.BytesIO()
+    inner = Document()
+    inner.add_paragraph("Chapter text kept in its own file.")
+    inner.save(buf)
+    return buf.getvalue()
+
+
+def _with_sub_doc_rels(path: str, rels, overrides=()) -> None:
+    root = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
+    for rel_id, rel_type, target, mode in rels:
+        attrs = {"Id": rel_id, "Type": rel_type, "Target": target}
+        if mode:
+            attrs["TargetMode"] = mode
+        etree.SubElement(root, f"{{{REL_NS}}}Relationship", attrs)
+    rels_bytes = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+    types = _safe_fromstring(entry(path, "[Content_Types].xml"))
+    for part_name, content_type in overrides:
+        etree.SubElement(types, f"{{{CT_NS}}}Override", {
+            "PartName": part_name, "ContentType": content_type,
+        })
+    types_bytes = etree.tostring(types, encoding="UTF-8", xml_declaration=True)
+    with zipfile.ZipFile(path) as zin:
+        entries = {i.filename: zin.read(i.filename) for i in zin.infolist()}
+    entries["word/_rels/document.xml.rels"] = rels_bytes
+    entries["[Content_Types].xml"] = types_bytes
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(zipfile.ZipInfo(name, date_time=(2020, 1, 1, 0, 0, 0)), data)
+
+
+@pytest.fixture()
+def sub_doc_docx(tmp_path) -> str:
+    """One External link (a file-server path) and one internal part that
+    only the sub-document link references."""
+    path = build_docx(
+        str(tmp_path / "master.docx"),
+        '<w:p><w:subDoc r:id="rIdSubExt"/></w:p>'
+        '<w:p><w:subDoc r:id="rIdSubInt"/></w:p>',
+        extra_entries={"word/subdoc1.docx": _minimal_docx_bytes()},
+    )
+    _with_sub_doc_rels(
+        path,
+        [("rIdSubExt", SUB_DOC_TYPE, "file:///Volumes/matters/acme/chapter2.docx", "External"),
+         ("rIdSubInt", SUB_DOC_TYPE, "subdoc1.docx", None)],
+        overrides=[("/word/subdoc1.docx", DOCX_CT)],
+    )
+    return path
+
+
+@pytest.fixture()
+def shared_sub_doc_docx(tmp_path) -> str:
+    """The internal sub-document part is also the target of an ordinary
+    package relationship, so removing the link must not remove the part."""
+    path = build_docx(
+        str(tmp_path / "shared.docx"),
+        '<w:p><w:subDoc r:id="rIdSubInt"/></w:p>',
+        extra_entries={"word/subdoc1.docx": _minimal_docx_bytes()},
+    )
+    _with_sub_doc_rels(
+        path,
+        [("rIdSubInt", SUB_DOC_TYPE, "subdoc1.docx", None),
+         ("rIdPkg", PACKAGE_TYPE, "subdoc1.docx", None)],
+        overrides=[("/word/subdoc1.docx", DOCX_CT)],
+    )
+    return path
+
+
+def _sub_doc_rel_ids(path: str) -> set:
+    rels = _safe_fromstring(entry(path, "word/_rels/document.xml.rels"))
+    return {r.get("Id") for r in rels if r.get("Type") == SUB_DOC_TYPE}
+
+
+class TestSubDocuments:
+    def test_inspect_reports_each_link_as_a_location(self, sub_doc_docx):
+        from marcut.docx_pkg.probes.story import SubDocumentsProbe
+
+        settings = MetadataCleaningSettings.from_preset("none")
+        findings, _ctx = inspect_with(SubDocumentsProbe(), sub_doc_docx, settings)
+        assert [f.locator_value for f in findings] == ["w:subDoc"]
+        finding = findings[0]
+        assert finding.count == 2
+        assert "file:///Volumes/matters/acme/chapter2.docx" in finding.before
+        assert "subdoc1.docx" in finding.before
+        # Only the External target is an address on the author's machine.
+        assert finding.location_values == ["file:///Volumes/matters/acme/chapter2.docx"]
+        assert "external" in finding.evidence
+        assert any(e.startswith("internal:") for e in finding.evidence)
+
+    def test_an_unresolved_link_is_still_reported(self, tmp_path):
+        from marcut.docx_pkg.probes.story import SubDocumentsProbe
+
+        path = build_docx(str(tmp_path / "dangling.docx"), '<w:p><w:subDoc r:id="rIdNope"/></w:p>')
+        settings = MetadataCleaningSettings.from_preset("none")
+        findings, _ctx = inspect_with(SubDocumentsProbe(), path, settings)
+        assert findings[0].evidence == ["unresolved"]
+        assert findings[0].location_values == []
+
+    def test_setting_on_removes_element_relationships_and_the_orphaned_part(self, sub_doc_docx):
+        _actions, warnings = scrub_verbose(sub_doc_docx, clean_sub_documents=True)
+        assert not list(document_root(sub_doc_docx).iter(f"{{{W}}}subDoc"))
+        assert _sub_doc_rel_ids(sub_doc_docx) == set()
+        with zipfile.ZipFile(sub_doc_docx) as zf:
+            assert "word/subdoc1.docx" not in zf.namelist()
+        assert "subdoc1.docx" not in entry(sub_doc_docx, "[Content_Types].xml").decode()
+        assert any(w["code"] == "CONTENT_REMOVED_SUBDOC" for w in warnings)
+        assert not validate_package(sub_doc_docx).errors
+
+    def test_a_shared_internal_part_survives_its_link(self, shared_sub_doc_docx):
+        scrub(shared_sub_doc_docx, clean_sub_documents=True)
+        assert not list(document_root(shared_sub_doc_docx).iter(f"{{{W}}}subDoc"))
+        assert _sub_doc_rel_ids(shared_sub_doc_docx) == set()
+        with zipfile.ZipFile(shared_sub_doc_docx) as zf:
+            assert "word/subdoc1.docx" in zf.namelist()
+        rels = _safe_fromstring(entry(shared_sub_doc_docx, "word/_rels/document.xml.rels"))
+        assert [r.get("Id") for r in rels if r.get("Type") == PACKAGE_TYPE] == ["rIdPkg"]
+        assert not validate_package(shared_sub_doc_docx).errors
+
+    def test_setting_off_keeps_everything(self, sub_doc_docx):
+        scrub(sub_doc_docx, clean_sub_documents=False)
+        assert len(list(document_root(sub_doc_docx).iter(f"{{{W}}}subDoc"))) == 2
+        assert _sub_doc_rel_ids(sub_doc_docx) == {"rIdSubExt", "rIdSubInt"}
+        with zipfile.ZipFile(sub_doc_docx) as zf:
+            assert "word/subdoc1.docx" in zf.namelist()
+
+    def test_independent_of_clean_alt_chunks(self, sub_doc_docx):
+        scrub(sub_doc_docx, clean_sub_documents=True, clean_alt_chunks=False)
+        assert not list(document_root(sub_doc_docx).iter(f"{{{W}}}subDoc"))
+
+    def test_a_second_scrub_is_a_fixed_point(self, sub_doc_docx):
+        scrub(sub_doc_docx, clean_sub_documents=True)
+        first = Path(sub_doc_docx).read_bytes()
+        actions = scrub(sub_doc_docx, clean_sub_documents=True)
+        assert Path(sub_doc_docx).read_bytes() == first
+        assert not [a for a in actions if a.probe_id == "story.sub_documents"]
+
+    def test_a_link_in_a_header_part_is_removed_with_its_relationship(self, tmp_path):
+        header = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:hdr xmlns:w="{W}" xmlns:r="{R}">'
+            '<w:p><w:subDoc r:id="rIdHdrSub"/></w:p></w:hdr>'
+        ).encode("utf-8")
+        header_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{REL_NS}">'
+            f'<Relationship Id="rIdHdrSub" Type="{SUB_DOC_TYPE}" '
+            'Target="file:///Volumes/matters/acme/annex.docx" TargetMode="External"/>'
+            "</Relationships>"
+        ).encode("utf-8")
+        path = build_docx(
+            str(tmp_path / "header_subdoc.docx"),
+            extra_entries={
+                "word/header9.xml": header,
+                "word/_rels/header9.xml.rels": header_rels,
+            },
+        )
+        scrub(path, clean_sub_documents=True)
+        assert b"subDoc" not in entry(path, "word/header9.xml")
+        assert b"subDocument" not in entry(path, "word/_rels/header9.xml.rels")
+
+    def test_a_percent_encoded_internal_target_is_still_removed(self, tmp_path):
+        path = build_docx(
+            str(tmp_path / "encoded.docx"),
+            '<w:p><w:subDoc r:id="rIdSubInt"/></w:p>',
+            extra_entries={"word/sub doc1.docx": _minimal_docx_bytes()},
+        )
+        _with_sub_doc_rels(
+            path,
+            [("rIdSubInt", SUB_DOC_TYPE, "sub%20doc1.docx", None)],
+            overrides=[("/word/sub%20doc1.docx", DOCX_CT)],
+        )
+        scrub(path, clean_sub_documents=True)
+        with zipfile.ZipFile(path) as zf:
+            assert "word/sub doc1.docx" not in zf.namelist()
+
+    def test_presets(self):
+        assert MetadataCleaningSettings.from_preset("maximum").clean_sub_documents is True
+        assert MetadataCleaningSettings.from_preset("balanced").clean_sub_documents is True
+        assert MetadataCleaningSettings.from_preset("none").clean_sub_documents is False
 
 
 @pytest.fixture()

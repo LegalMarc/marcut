@@ -29,6 +29,11 @@ Patch release. Every 0.5.97 user should upgrade: five defects in the metadata sc
 
 The dated entries below carry the detail for each change.
 
+## 2026-09-22
+
+### Added
+- **`clean_sub_documents`** (metadata coverage gap A). A master document's `w:subDoc` link -- the address of a chapter kept in another file, usually a UNC or `file://` path on the author's file server -- has a setting of its own, on in `maximum` and `balanced`. The new `story.sub_documents` probe reports each link as a location and, with the setting on, removes the element, its `subDocument` relationship whether External or internal, and an internal target part that nothing else references, announcing the removal with `CONTENT_REMOVED_SUBDOC`. It left `story.alt_chunks`, which had reported it under a setting that never claimed to remove it. Mirrored in the app's settings sheet (94 settings); the leak corpus plants a sub-document path and proves it gone.
+
 ## 2026-09-20
 
 ### Fixed

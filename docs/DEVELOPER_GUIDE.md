@@ -219,13 +219,13 @@ Each side loads its own copy independently:
 - If you change the `models.json` schema, update the loader on **both** sides (`model_config.py` and `ModelCatalog.swift`) and keep all three copies in sync the same way `excluded-words.txt` is kept in sync - there is no automated sync step, so a diff of the three files should always be empty.
 
 ### Metadata Cleaning Settings (Python/Swift parity)
-`MetadataCleaningSettings` exists twice: `src/python/marcut/docx_pkg/settings.py` (93 fields, the presets, and `CLI_ARG_PAIRS`) and `src/swift/MarcutApp/Sources/MarcutApp/MetadataCleaningSettings.swift` (the mirror the app persists and sends across the bridge). **Python is authoritative** - it owns the field names, the preset values and the CLI flags; Swift mirrors them.
+`MetadataCleaningSettings` exists twice: `src/python/marcut/docx_pkg/settings.py` (94 fields, the presets, and `CLI_ARG_PAIRS`) and `src/swift/MarcutApp/Sources/MarcutApp/MetadataCleaningSettings.swift` (the mirror the app persists and sends across the bridge). **Python is authoritative** - it owns the field names, the preset values and the CLI flags; Swift mirrors them.
 
 **When you add a settings field, run the dump with `--write`:**
 ```bash
 python3 scripts/dump_metadata_settings_keys.py --write
 ```
-That regenerates `src/swift/MarcutApp/Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` (the 93 snake_case names plus every field's value under the `maximum`/`balanced`/`none` presets). `--check` fails when the fixture is stale and runs in `.github/workflows/ci.yml` and `scripts/release_preflight.sh`.
+That regenerates `src/swift/MarcutApp/Tests/MarcutAppTests/Fixtures/metadata_settings_keys.json` (the 94 snake_case names plus every field's value under the `maximum`/`balanced`/`none` presets). `--check` fails when the fixture is stale and runs in `.github/workflows/ci.yml` and `scripts/release_preflight.sh`.
 
 The full set of guards, each looking in a different direction:
 - `tests/test_settings_swift_parity.py` parses the Swift `CodingKeys` enum, so a Python field with no Swift property (or a Swift key with no Python field) fails the Python suite. Its `PENDING_SWIFT_MIRROR` allow-list is a *declared window* for a Python phase that has landed ahead of Swift's mirror, never a permanent exemption; empty since phase S6.
