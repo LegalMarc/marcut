@@ -74,6 +74,13 @@ tiff_overlap_files = st.builds(
     fx.build_tiff_overlapping, mode=st.sampled_from(["pixels", "shared"])
 )
 
+cfb_files = st.builds(
+    fx.build_cfb,
+    with_package=_flags,
+    root_clsid=st.sampled_from([fx.CFB_ROOT_CLSID, fx.CFB_PRIVATE_CLSID, None]),
+    linked_tree=_flags,
+)
+
 valid_files = st.one_of(
     jpeg_files, png_files, gif_files, tiff_files, webp_files, icc_files,
     svg_files, emf_files, wmf_files,
@@ -237,3 +244,28 @@ def test_format_coverage_is_complete():
         if fmt is Format.UNKNOWN:
             continue
         assert binary._module_for(fmt) is not None
+
+
+@settings(suppress_health_check=[HealthCheck.too_slow])
+@given(cfb_files)
+def test_cfb_strip_keeps_length_reparses_and_only_zeroes_a_clsid_it_owns(data):
+    """Coverage gap B: the CLSID is overwritten in place (same length), the
+    file re-parses with every stream byte-identical, a second strip is a
+    fixed point, and a CLSID survives exactly when the directory tree could
+    not name the storage that owns the blanked ``CompObj``."""
+    result = cfb.strip(data)
+    assert result.unsupported is None
+    assert len(result.data) == len(data)
+    before, after = cfb.CfbFile(data), cfb.CfbFile(result.data)
+    assert before.stream_names == after.stream_names
+    for name in before.stream_names:
+        assert len(before.read_stream(name)) == len(after.read_stream(name))
+    again = cfb.strip(result.data)
+    assert again.data == result.data
+    had_clsid = before.root.has_clsid
+    kept = after.root.has_clsid
+    unwalkable = any("CLSID kept" in label for label in result.partial)
+    if had_clsid:
+        assert kept == unwalkable
+    else:
+        assert not kept and not unwalkable

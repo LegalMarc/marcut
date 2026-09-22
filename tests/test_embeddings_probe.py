@@ -187,6 +187,12 @@ class TestInspect:
         assert ole.timeline_values
         assert any(bfx.CFB_ORIGINAL_PATH.decode("ascii") in v for v in ole.location_values)
 
+    def test_the_ole_clsid_reaches_the_correlation_and_software_aggregates(self, embeddings_docx):
+        findings, _ctx = _inspect(embeddings_docx)
+        ole = next(f for f in findings if f.locator_value == f"{OLE_PART}#cfb")
+        assert (embeddings.OLE_CLSID_CORRELATION_KIND, bfx.CFB_ROOT_CLSID) in ole.correlation_values
+        assert any("Word.Document.8" in value for _label, value in ole.software_values)
+
     def test_a_nested_package_reports_its_own_author_with_a_nested_path(self, embeddings_docx):
         findings, _ctx = _inspect(embeddings_docx)
         nested = [f for f in findings if f.nested_path and NESTED_DOCX_PART in f.nested_path]

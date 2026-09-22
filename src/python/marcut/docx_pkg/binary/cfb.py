@@ -14,7 +14,10 @@ scrub has ever touched:
 * ``\\x01CompObj`` -- the user type ("Microsoft Word 97-2003 Document") and
   the ProgID of the application that made it;
 * ``Package`` -- a whole OPC package (a nested .docx/.xlsx/.pptx), handed
-  back for the embeddings probe to re-enter.
+  back for the embeddings probe to re-enter;
+* the **CLSID** on the root storage (and on any nested storage) -- the
+  class id of the application that owns the embedding, a correlation id
+  in its own right and, for the well-known classes, a software fingerprint.
 
 **The strip never restructures the container.** Sectors, chains, directory
 entries and stream sizes all stay exactly where they are; a string is
@@ -45,6 +48,8 @@ from ._types import (
 
 __all__ = [
     "CfbFile",
+    "WELL_KNOWN_CLSIDS",
+    "clsid_text",
     "COMP_OBJ_STREAM",
     "MAGIC",
     "OLE10_NATIVE_STREAM",
@@ -79,6 +84,43 @@ COMP_OBJ_STREAM = "\x01compobj"
 PACKAGE_STREAM = "package"
 
 _ENTRY_SIZE = 128
+#: Offset of the 16-byte CLSID inside a 128-byte directory entry.
+_CLSID_OFFSET = 80
+_NOSTREAM = 0xFFFFFFFF
+_NULL_CLSID = b"\x00" * 16
+
+#: Class ids that name an application rather than a person. Reported as
+#: software evidence *in addition to* the correlation id; a CLSID not in
+#: this table is still a correlation id, just one with no name attached.
+WELL_KNOWN_CLSIDS: Dict[str, str] = {
+    "{00020906-0000-0000-C000-000000000046}": "Microsoft Word 97-2003 Document (Word.Document.8)",
+    "{F4754C9B-64F5-4B40-8AF4-679732AC0607}": "Microsoft Word Document (Word.Document.12)",
+    "{00020820-0000-0000-C000-000000000046}": "Microsoft Excel 97-2003 Worksheet (Excel.Sheet.8)",
+    "{00020830-0000-0000-C000-000000000046}": "Microsoft Excel Worksheet (Excel.Sheet.12)",
+    "{00020832-0000-0000-C000-000000000046}": "Microsoft Excel Macro-Enabled Worksheet (Excel.SheetMacroEnabled.12)",
+    "{00020821-0000-0000-C000-000000000046}": "Microsoft Excel 97-2003 Chart (Excel.Chart.8)",
+    "{64818D10-4F9B-11CF-86EA-00AA00B929E8}": "Microsoft PowerPoint 97-2003 Presentation (PowerPoint.Show.8)",
+    "{CF4F55F4-8F87-4D47-80BB-5808164BB3F8}": "Microsoft PowerPoint Presentation (PowerPoint.Show.12)",
+    "{0003000C-0000-0000-C000-000000000046}": "OLE Package (Packager)",
+    "{0003000A-0000-0000-C000-000000000046}": "Windows Paintbrush Picture (PBrush)",
+    "{0002CE02-0000-0000-C000-000000000046}": "Microsoft Equation 3.0 (Equation.3)",
+    "{00021A14-0000-0000-C000-000000000046}": "Microsoft Visio Drawing (Visio.Drawing.11)",
+    "{B801CA65-A1FC-11D0-85AD-444553540000}": "Adobe Acrobat Document (AcroExch.Document)",
+    "{00020D0B-0000-0000-C000-000000000046}": "Microsoft Outlook Message (Outlook Message Attachment)",
+}
+
+
+def clsid_text(raw: bytes) -> str:
+    """``{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`` for a 16-byte GUID.
+
+    The first three fields are little-endian on disk; the last eight bytes
+    are written as they are.
+    """
+    if len(raw) != 16:
+        raise BinaryParseError("a CLSID is 16 bytes")
+    d1, d2, d3 = struct.unpack_from("<IHH", raw, 0)
+    tail = raw[8:].hex().upper()
+    return f"{{{d1:08X}-{d2:04X}-{d3:04X}-{tail[:4]}-{tail[4:]}}}"
 _MINI_SECTOR_SIZE_DEFAULT = 64
 
 #: Default bound on a single stream this module will materialize, shared
@@ -133,9 +175,10 @@ _CODEPAGE_UTF16 = 0x04B0
 
 @dataclass(frozen=True)
 class _Patch:
-    """One same-length overwrite inside a stream."""
+    """One same-length overwrite inside a stream, or -- with ``stream``
+    ``None`` -- at an absolute offset inside a directory entry."""
 
-    stream: str
+    stream: Optional[str]
     offset: int
     data: bytes
     label: str
@@ -148,6 +191,16 @@ class DirectoryEntry:
     object_type: int
     start_sector: int
     size: int
+    #: Absolute offset of this 128-byte entry in the file, so a same-length
+    #: overwrite of a field inside it (the CLSID) needs no chain mapping.
+    offset: int = 0
+    #: The 16 raw CLSID bytes (all zero when the entry carries none).
+    clsid: bytes = _NULL_CLSID
+    #: Red-black tree links: left/right siblings and, for a storage, the
+    #: root of its children. ``_NOSTREAM`` when absent.
+    left: int = _NOSTREAM
+    right: int = _NOSTREAM
+    child: int = _NOSTREAM
 
     @property
     def key(self) -> str:
@@ -158,8 +211,16 @@ class DirectoryEntry:
         return self.object_type == 2
 
     @property
+    def is_storage(self) -> bool:
+        return self.object_type in (1, 5)
+
+    @property
     def is_root(self) -> bool:
         return self.object_type == 5
+
+    @property
+    def has_clsid(self) -> bool:
+        return self.clsid != _NULL_CLSID
 
 
 class CfbFile:
@@ -287,22 +348,27 @@ class CfbFile:
 
     def _read_directory(self) -> List[DirectoryEntry]:
         entries: List[DirectoryEntry] = []
+        #: Every slot, unused ones included, so the tree's indices (which
+        #: count unused slots) resolve; ``entries`` keeps only the used ones.
+        self._slots: List[Optional[DirectoryEntry]] = []
         for sector in self._chain(self._first_directory):
             block = self._sector(sector)
+            base = self._sector_offset(sector)
             for offset in range(0, len(block), _ENTRY_SIZE):
-                if len(entries) >= MAX_DIRECTORY_ENTRIES:
+                if len(self._slots) >= MAX_DIRECTORY_ENTRIES:
                     raise BinaryParseError("more directory entries than the bound allows")
                 raw = block[offset:offset + _ENTRY_SIZE]
                 if len(raw) < _ENTRY_SIZE:
                     break
-                entry = self._parse_entry(len(entries), raw)
+                entry = self._parse_entry(len(self._slots), raw, base + offset)
+                self._slots.append(entry)
                 if entry is not None:
                     entries.append(entry)
         if not entries:
             raise BinaryParseError("Compound File directory is empty")
         return entries
 
-    def _parse_entry(self, index: int, raw: bytes) -> Optional[DirectoryEntry]:
+    def _parse_entry(self, index: int, raw: bytes, offset: int = 0) -> Optional[DirectoryEntry]:
         name_length = struct.unpack_from("<H", raw, 64)[0]
         object_type = raw[66]
         if object_type == 0:
@@ -310,6 +376,7 @@ class CfbFile:
         if name_length > 64 or name_length % 2:
             raise BinaryParseError(f"directory entry {index} declares name length {name_length}")
         name = raw[:max(0, name_length - 2)].decode("utf-16-le", "replace")
+        left, right, child = struct.unpack_from("<III", raw, 68)
         start_sector, size_low, size_high = struct.unpack_from("<III", raw, 116)
         size = size_low | (size_high << 32) if self.sector_size != 512 else size_low
         return DirectoryEntry(
@@ -318,7 +385,47 @@ class CfbFile:
             object_type=object_type,
             start_sector=start_sector,
             size=size,
+            offset=offset,
+            clsid=bytes(raw[_CLSID_OFFSET:_CLSID_OFFSET + 16]),
+            left=left,
+            right=right,
+            child=child,
         )
+
+    def parent_of(self) -> Dict[int, int]:
+        """``{entry index -> parent storage index}`` from the directory tree.
+
+        Each storage's ``child`` names the root of a red-black tree of its
+        children linked by ``left``/``right``. Walked with a visited set and
+        the directory bound, so a cycle or an index outside the directory
+        raises rather than loops -- and the caller treats that as "cannot
+        say which storage owns this stream" (ADR 0003).
+        """
+        parents: Dict[int, int] = {}
+        visited = set()
+
+        def walk(node: int, parent: int) -> None:
+            stack = [node]
+            while stack:
+                current = stack.pop()
+                if current == _NOSTREAM:
+                    continue
+                if current < 0 or current >= len(self._slots) or self._slots[current] is None:
+                    raise BinaryParseError(f"directory tree names slot {current}, which does not exist")
+                if current in visited:
+                    raise BinaryParseError(f"directory tree revisits slot {current}")
+                visited.add(current)
+                entry = self._slots[current]
+                parents[current] = parent
+                stack.append(entry.left)
+                stack.append(entry.right)
+                if entry.is_storage:
+                    walk(entry.child, current)
+
+        if self.root is not None:
+            visited.add(self.root.index)
+            walk(self.root.child, self.root.index)
+        return parents
 
     # -- streams ----------------------------------------------------------
 
@@ -730,9 +837,89 @@ def _inspect_compobj(stream: bytes) -> Tuple[List[BinaryObservation], List[_Patc
 # -- facade ---------------------------------------------------------------
 
 
-def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
-    observations: List[BinaryObservation] = []
+def _clsid_observations(cfb: CfbFile) -> List[BinaryObservation]:
+    """One correlation observation per storage that carries a CLSID, plus a
+    software observation when the class is a known application."""
+    found: List[BinaryObservation] = []
+    for entry in cfb.entries:
+        if not entry.is_storage or not entry.has_clsid:
+            continue
+        text = clsid_text(entry.clsid)
+        where = "root storage" if entry.is_root else f"storage '{entry.name}'"
+        found.append(BinaryObservation(
+            kind="correlation",
+            offset=entry.offset + _CLSID_OFFSET,
+            length=16,
+            label=f"OLE {where} CLSID",
+            value=text,
+            severity=Severity.LOW,
+        ))
+        known = WELL_KNOWN_CLSIDS.get(text)
+        if known:
+            found.append(BinaryObservation(
+                kind="software",
+                offset=entry.offset + _CLSID_OFFSET,
+                length=16,
+                label=f"OLE class (from the {where} CLSID)",
+                value=known,
+                severity=Severity.LOW,
+            ))
+    return found
+
+
+def _clsid_patches(
+    cfb: CfbFile, blanked_compobj_indices: List[int]
+) -> Tuple[List[BinaryObservation], List[_Patch]]:
+    """Zero the CLSID of every storage whose ``CompObj`` user type was just
+    blanked -- the same storages the strip already declares itself the
+    editor of -- and nothing else. A storage whose ``CompObj`` we did not
+    touch keeps its class id, because that id is how a reader opens the
+    object and this module never breaks activation for a string that
+    names an application rather than a person (see ``_inspect_compobj``).
+
+    If the directory tree cannot be walked, no CLSID is zeroed and the
+    reason is reported as ``unsupported`` so it reaches ``partial``.
+    """
+    if not blanked_compobj_indices:
+        return [], []
+    try:
+        parents = cfb.parent_of()
+    except BinaryParseError as exc:
+        return [BinaryObservation(
+            kind="unsupported",
+            offset=0,
+            length=0,
+            label="OLE storage CLSID kept: the directory tree could not be walked",
+            value=str(exc),
+            severity=Severity.LOW,
+        )], []
     patches: List[_Patch] = []
+    done = set()
+    for index in blanked_compobj_indices:
+        parent = parents.get(index)
+        if parent is None:
+            return [BinaryObservation(
+                kind="unsupported",
+                offset=0,
+                length=0,
+                label="OLE storage CLSID kept: the CompObj stream is not in the directory tree",
+                severity=Severity.LOW,
+            )], []
+        storage = cfb._slots[parent]
+        if storage is None or not storage.has_clsid or parent in done:
+            continue
+        done.add(parent)
+        where = "root storage" if storage.is_root else f"storage '{storage.name}'"
+        patches.append(_Patch(
+            None, storage.offset + _CLSID_OFFSET, _NULL_CLSID, f"{where} CLSID"
+        ))
+    return [], patches
+
+
+def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
+    observations: List[BinaryObservation] = list(_clsid_observations(cfb))
+    patches: List[_Patch] = []
+    blanked_compobj: List[int] = []
     for entry in cfb.entries:
         if not entry.is_stream:
             continue
@@ -744,6 +931,8 @@ def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
                 found, edits = _inspect_ole10native(cfb.read_stream(entry.name))
             elif key == COMP_OBJ_STREAM:
                 found, edits = _inspect_compobj(cfb.read_stream(entry.name))
+                if edits:
+                    blanked_compobj.append(entry.index)
             elif key == PACKAGE_STREAM:
                 found, edits = ([BinaryObservation(
                     kind="nested_package",
@@ -767,6 +956,9 @@ def _collect(cfb: CfbFile) -> Tuple[List[BinaryObservation], List[_Patch]]:
         # Patches carry stream-relative offsets; re-key them to this entry.
         observations.extend(found)
         patches.extend(_Patch(entry.name, p.offset, p.data, p.label) for p in edits)
+    clsid_notes, clsid_patches = _clsid_patches(cfb, blanked_compobj)
+    observations.extend(clsid_notes)
+    patches.extend(clsid_patches)
     return observations, patches
 
 
@@ -797,6 +989,13 @@ def strip(data: bytes) -> StripResult:
         out = bytearray(data)
         removed: List[str] = []
         for patch in patches:
+            if patch.stream is None:
+                # A directory-entry field: the offset is absolute already.
+                if patch.offset < 0 or patch.offset + len(patch.data) > len(out):
+                    raise BinaryParseError("directory patch outside the file")
+                out[patch.offset:patch.offset + len(patch.data)] = patch.data
+                removed.append(f"OLE directory: {patch.label}")
+                continue
             segments = _map_range(cfb.segments_of(patch.stream), patch.offset, len(patch.data))
             written = 0
             for offset, length in segments:

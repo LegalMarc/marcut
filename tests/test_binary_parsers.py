@@ -960,7 +960,76 @@ class TestCfb:
         assert result.unsupported is None and result.changed
         assert len(result.data) == len(original)
         assert fx.CFB_AUTHOR.encode("utf-16-le") not in result.data
-        assert cfb.inspect(result.data) == []
+        # The root CLSID stays (no CompObj was blanked here) and is reported;
+        # what must be gone is every property-set value.
+        assert [o for o in cfb.inspect(result.data) if o.kind not in ("correlation", "software")] == []
+
+    def test_the_root_clsid_is_reported_as_a_correlation_id_and_a_known_class(self):
+        found = cfb.inspect(fx.build_cfb())
+        clsids = [o for o in found if o.kind == "correlation"]
+        assert [o.value for o in clsids] == [fx.CFB_ROOT_CLSID]
+        assert clsids[0].label == "OLE root storage CLSID"
+        assert clsids[0].length == 16
+        known = [o for o in found if o.label.startswith("OLE class (from the root storage CLSID)")]
+        assert known and "Word.Document.8" in known[0].value
+
+    def test_a_private_clsid_is_a_correlation_id_with_no_class_name(self):
+        found = cfb.inspect(fx.build_cfb(root_clsid=fx.CFB_PRIVATE_CLSID))
+        assert [o.value for o in found if o.kind == "correlation"] == [fx.CFB_PRIVATE_CLSID]
+        assert not [o for o in found if o.label.startswith("OLE class (from")]
+
+    def test_no_clsid_means_no_observation(self):
+        found = cfb.inspect(fx.build_cfb(root_clsid=None))
+        assert not [o for o in found if o.kind == "correlation"]
+
+    def test_clsid_text_round_trips_the_on_disk_layout(self):
+        assert cfb.clsid_text(fx.clsid_bytes(fx.CFB_ROOT_CLSID)) == fx.CFB_ROOT_CLSID
+        with pytest.raises(cfb.BinaryParseError):
+            cfb.clsid_text(b"\x00" * 15)
+
+    def test_strip_zeroes_the_clsid_of_the_storage_whose_compobj_it_blanked(self):
+        original = fx.build_cfb()
+        result = cfb.strip(original)
+        assert result.changed and len(result.data) == len(original)
+        assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) in original
+        assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) not in result.data
+        assert any("root storage CLSID" in r for r in result.removed)
+        assert not [o for o in cfb.inspect(result.data) if o.kind == "correlation"]
+        assert cfb.strip(result.data).changed is False
+
+    def test_strip_keeps_the_clsid_when_there_is_no_compobj_to_blank(self):
+        streams = {
+            "\x05SummaryInformation": fx.build_summary_information(),
+            "\x01Ole10Native": fx.build_ole10native(),
+        }
+        original = fx.build_cfb(streams)
+        result = cfb.strip(original)
+        assert result.changed
+        assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) in result.data
+        assert [o.value for o in cfb.inspect(result.data) if o.kind == "correlation"] == [fx.CFB_ROOT_CLSID]
+
+    def test_an_unlinked_directory_tree_keeps_the_clsid_and_says_so(self):
+        original = fx.build_cfb(linked_tree=False)
+        result = cfb.strip(original)
+        assert result.changed  # the property sets still went
+        assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) in result.data
+        assert any("CLSID kept" in label for label in result.partial), result.partial
+
+    def test_a_cyclic_directory_tree_keeps_the_clsid_and_says_so(self):
+        original = bytearray(fx.build_cfb())
+        parsed = cfb.CfbFile(bytes(original))
+        first = parsed._slots[1]
+        # Point the first stream's right sibling back at itself.
+        struct.pack_into("<I", original, first.offset + 72, 1)
+        result = cfb.strip(bytes(original))
+        assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) in result.data
+        assert any("could not be walked" in label for label in result.partial), result.partial
+
+    def test_parent_of_maps_every_stream_to_the_root(self):
+        parsed = cfb.CfbFile(fx.build_cfb())
+        parents = parsed.parent_of()
+        assert set(parents) == {e.index for e in parsed.entries if e.is_stream}
+        assert set(parents.values()) == {parsed.root.index}
 
     def test_strip_keeps_the_nested_package_and_the_prog_id(self):
         result = cfb.strip(fx.build_cfb())
