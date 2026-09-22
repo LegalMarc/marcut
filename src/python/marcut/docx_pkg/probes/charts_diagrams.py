@@ -21,7 +21,7 @@ It now touches text labels only: ``c:tx`` (series and axis titles),
 
 from __future__ import annotations
 
-from typing import Any, List, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 from ..opc.package import PartKind
 from ._util import NS, local_name, xml_parts
@@ -275,7 +275,7 @@ class ChartCachesProbe:
         return True
 
 
-def _sequential_series_id(state, original: str) -> str:
+def _sequential_series_id(state: Dict[str, Any], original: str) -> str:
     """A deterministic replacement for one ``cx:series/@uniqueId``.
 
     Sequential in first-encounter order through one shared map, keyed on
@@ -327,11 +327,11 @@ class ChartExMetadataProbe:
             root = pkg.xml_of(part.name)
             if root is None or not str(root.tag).startswith(f"{{{_CX}}}"):
                 continue
-            formulas = [
+            formulas = sorted({
                 (element.text or "").strip()
                 for element in root.iter(f"{{{_CX}}}f")
                 if (element.text or "").strip()
-            ]
+            })
             external = len(list(root.iter(f"{{{_CX}}}externalData")))
             # A chartEx series carries a ``uniqueId`` GUID that survives
             # copy/paste between documents (coverage gap D): a correlation
@@ -347,13 +347,13 @@ class ChartExMetadataProbe:
                 locator_kind=LocatorKind.XPATH,
                 locator_value="cx:f | cx:externalData | cx:series/@uniqueId",
                 before={
-                    "formulas": sorted(set(formulas)),
+                    "formulas": formulas,
                     "externalData": external,
                     "series_ids": unique_ids,
                 },
                 count=len(formulas) + external + len(unique_ids),
-                samples=ctx.sample(sorted(set(formulas))),
-                location_values=sorted(set(formulas)),
+                samples=ctx.sample(formulas),
+                location_values=formulas,
                 evidence=[f"{len(unique_ids)} chartEx series id(s)"] if unique_ids else [],
                 correlation_values=[("chartex_series_id", value) for value in unique_ids],
             ))

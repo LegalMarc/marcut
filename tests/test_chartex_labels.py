@@ -8,6 +8,7 @@ pins each row of it against the kitchen-sink v2 fixture's chartEx part.
 
 from __future__ import annotations
 
+import shutil
 import zipfile
 
 import pytest
@@ -186,20 +187,21 @@ class TestChartExProbeCorrelation:
 
     def test_a_scrub_observation_pairs_the_original_and_the_replacement(self, fixture_docx, tmp_path):
         """Scrub mode (F9): the observation carries the original id in
-        ``before``, the sequential one in ``after``, and reads REPLACED when
-        only the id moved (the fixture's formula is also removed, so the
-        recorded action is REMOVED; both are asserted from the report)."""
+        ``before`` and the sequential one in ``after``."""
         from marcut.docx_pkg.inventory import build_inventory
-        from marcut.docx_pkg.probes.base import ScrubContext
 
         settings = MetadataCleaningSettings.from_preset("none")
         settings.clean_chart_caches = True
         output = str(tmp_path / "scrubbed.docx")
-        import shutil
         shutil.copy(fixture_docx, output)
         actions = rewrite_docx_zip(output, settings)
         inventory = build_inventory(fixture_docx, output, settings, mode="scrub", actions=actions)
         observation = next(o for o in inventory.observations if o.probe_id == "charts.chartex")
         assert observation.before["series_ids"] == [fx.V2_D_VALUES["chartex_series_id"]]
         assert observation.after["series_ids"] == ["{00000000-0000-0000-0000-000000000001}"]
-        assert observation.action.value in ("removed", "replaced")
+        # The surface still exists after the scrub with a changed value (the
+        # renumbered id), so the observation reads REPLACED even though the
+        # same pass also removed the formula: the inventory derives the
+        # action from before/after, and a recorded REMOVED only wins when
+        # the surface is gone.
+        assert observation.action.value == "replaced"
