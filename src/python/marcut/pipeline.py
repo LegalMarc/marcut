@@ -4144,10 +4144,11 @@ def metadata_report_only(
                 issue for issue in input_integrity.get("issues", [])
                 if issue.get("part") not in ciphertext
             ]
+            # ``as_inventory_dict`` marks an error ``critical`` and everything
+            # else ``medium``; ``ok`` follows the validator's own rule.
             input_integrity["ok"] = not any(
-                issue.get("severity") in ("critical", "high")
-                for issue in input_integrity["issues"]
-            ) if input_integrity["issues"] else True
+                issue.get("severity") == "critical" for issue in input_integrity["issues"]
+            )
 
         # Build report using before values only
         report_dir = os.path.dirname(report_path)

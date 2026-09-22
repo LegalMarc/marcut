@@ -2746,7 +2746,10 @@ the scrub paths as `DOC_LOAD_FAILED` -- "corrupt", which it is not.
   leftovers" assertion proved nothing; the test now asserts the document
   loader is never called. F8 `USER_GUIDE.md`'s exit-code text; F9 the P8
   paragraph that said no probe reports encryption; F10 `AlgIDHash`
-  labelling and AlgID 0 read from the header flags.
+  labelling and AlgID 0 read from the header flags. F11 the tests named
+  above. Re-review nits: the module docstring's version sentence, the
+  `ok` rule now mirrors `as_inventory_dict`'s severities, a dead AlgID 0
+  table entry, sorted flagged entries.
 
 ## Verification
 

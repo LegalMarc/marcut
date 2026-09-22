@@ -4,9 +4,10 @@ A password-protected Office document is not a ZIP at all. Word wraps the
 real package in a Compound File whose streams are ``EncryptionInfo`` (the
 key-derivation and cipher parameters), ``EncryptedPackage`` (the ciphertext,
 prefixed by the plaintext size) and a ``\\x06DataSpaces`` storage describing
-the transform. Two encryption schemes share that shape: *agile* (version
-4.4, an XML descriptor) and *standard* / *extensible* (versions 2.2, 3.2 and
-4.2, a binary header). A ZIP package can also carry entries with the ZIP
+the transform. Three encryption schemes share that shape ([MS-OFFCRYPTO]):
+*agile* (version 4.4, an XML descriptor), *standard* (vMajor 2, 3 or 4 with
+vMinor 2, a binary header) and *extensible* (vMajor 3 or 4 with vMinor 3,
+named here but not parsed). A ZIP package can also carry entries with the ZIP
 encryption flag set, which ``zipfile`` refuses to read.
 
 ZIP detection is central-directory based (``zipfile.infolist``), the same
@@ -142,7 +143,6 @@ def _agile_descriptor(payload: bytes, info: PackageEncryption) -> None:
 
 
 _STANDARD_ALG_IDS = {
-    0x0000: None,
     0x6801: "RC4",
     0x660E: "AES-128",
     0x660F: "AES-192",
@@ -274,7 +274,7 @@ def _describe_zip(path: str) -> Optional[PackageEncryption]:
     if not flagged:
         return None
     return PackageEncryption(
-        container="zip_entry", kind="zip", encrypted_entries=flagged,
+        container="zip_entry", kind="zip", encrypted_entries=sorted(flagged),
     )
 
 
