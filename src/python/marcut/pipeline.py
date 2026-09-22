@@ -4042,7 +4042,9 @@ def apply_batch_lineage(
             for done_path, done_raw in written:
                 try:
                     restore_temp = _sibling_temp_path(done_path)
-                    with open(restore_temp, "wb") as handle:
+                    # Owner-only from creation, like every other report write.
+                    fd = os.open(restore_temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                    with os.fdopen(fd, "wb") as handle:
                         handle.write(done_raw)
                     os.replace(restore_temp, done_path)
                     make_private_file(done_path)

@@ -216,6 +216,8 @@ class TestApplyBatchLineage:
         assert summary["rewritten"] == []
         assert [Path(p).read_bytes() for p in paths] == before
         assert not [p for p in Path(paths[0]).parent.iterdir() if p.name.startswith(".")]
+        for p in paths:
+            assert oct(os.stat(p).st_mode & 0o777) == "0o600"
 
     def test_a_single_report_is_not_compared(self, two_reports):
         _root, paths = two_reports
