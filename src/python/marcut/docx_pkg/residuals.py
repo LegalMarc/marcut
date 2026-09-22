@@ -43,6 +43,7 @@ import regex
 
 from ..inventory_schema import Locator, LocatorKind, Residual, Severity
 from .opc.package import OpcPackage
+from .probes._util import is_rsid_attribute
 from .probes.registry import REGISTRY
 
 __all__ = [
@@ -67,8 +68,9 @@ _GUID_RE = regex.compile(
     r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
 )
 _WORD_SPLIT_RE = regex.compile(r"[^\p{L}\p{N}]+", regex.UNICODE)
-#: Any ``w:rsid*`` attribute, for the structural rsid check.
-_RSID_ATTR_RE = re.compile(r"\}rsid[A-Za-z]*$")
+#: The structural rsid check uses the one predicate the hardener and the
+#: stream probe share (``probes/_util.is_rsid_attribute``), so a
+#: foreign-namespace lookalike the scrub deliberately keeps is not a residual.
 
 _USER_DIR_MARKERS = ("\\users\\", "/users/", "/home/", "%userprofile%\\", "%userprofile%/")
 
@@ -757,7 +759,7 @@ def _scan_rsid_attributes(root, state: _ScanState, *, part: str,
         if not isinstance(element.tag, str):
             continue
         for name, value in (element.attrib or {}).items():
-            if not isinstance(name, str) or not _RSID_ATTR_RE.search(name):
+            if not isinstance(name, str) or not is_rsid_attribute(name):
                 continue
             token = Token(text=str(value), token_class="guid", setting="clean_rsids")
             state.record(
