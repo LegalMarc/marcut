@@ -976,12 +976,12 @@ class TestCfb:
 
     def test_a_private_clsid_is_a_correlation_id_with_no_class_name(self):
         found = cfb.inspect(fx.build_cfb(root_clsid=fx.CFB_PRIVATE_CLSID))
-        assert [o.value for o in found if o.kind.startswith("correlation:")] == [fx.CFB_PRIVATE_CLSID]
+        assert [o.value for o in found if o.kind == f"correlation:{cfb.OLE_CLSID_CORRELATION_KIND}"] == [fx.CFB_PRIVATE_CLSID]
         assert not [o for o in found if o.label.startswith("OLE class (from")]
 
     def test_no_clsid_means_no_observation(self):
         found = cfb.inspect(fx.build_cfb(root_clsid=None))
-        assert not [o for o in found if o.kind.startswith("correlation:")]
+        assert not [o for o in found if o.kind == f"correlation:{cfb.OLE_CLSID_CORRELATION_KIND}"]
 
     def test_clsid_text_round_trips_the_on_disk_layout(self):
         assert cfb.clsid_text(fx.clsid_bytes(fx.CFB_ROOT_CLSID)) == fx.CFB_ROOT_CLSID
@@ -1025,6 +1025,12 @@ class TestCfb:
         result = cfb.strip(bytes(original))
         assert fx.clsid_bytes(fx.CFB_ROOT_CLSID) in result.data
         assert any("could not be walked" in label for label in result.partial), result.partial
+
+    def test_the_revision_number_carries_its_own_correlation_kind(self):
+        """pid 9 of SummaryInformation (F7): routed under its own kind, not
+        mislabelled as a CLSID and not dropped to "other"."""
+        found = [o for o in cfb.inspect(fx.build_cfb()) if "Revision number" in o.label]
+        assert [o.kind for o in found] == ["correlation:ole_revision_number"]
 
     def test_inspect_never_reports_a_scrub_only_clsid_note(self):
         """A "CLSID kept" note describes a strip; a read-only inspect must

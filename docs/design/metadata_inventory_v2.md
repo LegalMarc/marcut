@@ -2677,7 +2677,11 @@ reads each directory entry's 16-byte CLSID (bytes 80-96) and tree links
   note reaching `inspect` (`_collect(for_strip=...)`), F4 the correlation
   kind hardcoded at the probe (the observation carries
   `correlation:<kind>`), F5 no aggregate-level test (added), F6 no `left`
-  link in the fixture (added).
+  link in the fixture (added). Re-review follow-ups: F7 the property-set
+  revision number (pid 9) had ridden along as `ole_clsid` and would have
+  fallen to `other`; it is now `correlation:ole_revision_number` with a
+  test; F8 `inspect` no longer collects the blanked-CompObj list it never
+  uses.
 
 ## Verification
 

@@ -763,6 +763,7 @@ CFB_APPLICATION = "Microsoft Excel"
 CFB_ORIGINAL_PATH = rb"C:\Users\jane.example\Documents\schedule2.xls"
 CFB_TEMP_PATH = rb"C:\Users\jane.example\AppData\Local\Temp\schedule2.xls"
 CFB_LABEL = b"schedule2.xls"
+CFB_REVISION = "17"
 CFB_USER_TYPE = b"Microsoft Excel 97-2003 Worksheet\x00"
 CFB_PROG_ID = b"Excel.Sheet.8\x00"
 CFB_CUSTOM_VALUE = "Matter 2026-0042 / Jane Example"
@@ -829,6 +830,7 @@ def build_summary_information() -> bytes:
             (2, _VT_LPSTR, CFB_TITLE),
             (4, _VT_LPSTR, CFB_AUTHOR),
             (8, _VT_LPSTR, CFB_LAST_AUTHOR),
+            (9, _VT_LPSTR, CFB_REVISION),  # revision number: a correlation id
             (12, _VT_FILETIME, CFB_FILETIME),
             (13, _VT_FILETIME, CFB_FILETIME),
             (18, _VT_LPSTR, CFB_APPLICATION),

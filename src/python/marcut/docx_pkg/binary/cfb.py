@@ -703,7 +703,10 @@ _KIND_BY_HINT = {
     "timestamp": "timestamp",
     "path": "path",
     "software": "software",
-    "correlation": "correlation",
+    # A property-set correlation names its inventory kind after the colon,
+    # like the storage CLSID (``correlation:ole_clsid``), so the probe that
+    # routes it never guesses.
+    "correlation": "correlation:ole_revision_number",
     "content": "metadata",
 }
 
@@ -947,7 +950,7 @@ def _collect(
                 found, edits = _inspect_ole10native(cfb.read_stream(entry.name))
             elif key == COMP_OBJ_STREAM:
                 found, edits = _inspect_compobj(cfb.read_stream(entry.name))
-                if edits:
+                if edits and for_strip:
                     blanked_compobj.append(entry.index)
             elif key == PACKAGE_STREAM:
                 found, edits = ([BinaryObservation(

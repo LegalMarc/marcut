@@ -203,6 +203,7 @@ class TestInspect:
         )
         clsids = [c for c in inventory.correlation_ids if c.kind == "ole_clsid"]
         assert [c.value for c in clsids] == [bfx.CFB_ROOT_CLSID]
+        assert any(c.kind == "ole_revision_number" for c in inventory.correlation_ids)
         assert any(
             "Word.Document.8" in str(item) for item in inventory.software_fingerprint.evidence
         ), inventory.software_fingerprint.evidence
