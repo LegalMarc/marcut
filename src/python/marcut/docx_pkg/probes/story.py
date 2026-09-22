@@ -2089,13 +2089,15 @@ def _sub_document_rels(zin, items) -> Dict[str, List[Tuple[str, str, bool, str]]
     return found
 
 
-def _other_referrers(zin, items, target_key: str) -> bool:
-    """Does any relationship that is *not* a sub-document link resolve to
-    ``target_key``? Decides whether an internal sub-document part can go
-    with its link, or is shared with something that still needs it."""
+def _non_sub_document_targets(zin, items) -> set:
+    """Part keys that some relationship *other than* a sub-document link
+    resolves to, read once in the plan phase. Decides whether an internal
+    sub-document part can go with its link, or is shared with something
+    that still needs it (a chapter file that is also an embedded package)."""
     from ..opc.names import part_key, resolve_target
     from ..opc.reltypes import relationship_name
 
+    targets: set = set()
     for item in items:
         name = item.filename
         if not name.endswith(".rels"):
@@ -2109,9 +2111,8 @@ def _other_referrers(zin, items, target_key: str) -> bool:
                 continue
             if (rel.get("TargetMode") or "") == "External":
                 continue
-            if part_key(resolve_target(name, rel.get("Target") or "")) == target_key:
-                return True
-    return False
+            targets.add(part_key(resolve_target(name, rel.get("Target") or "")))
+    return targets
 
 
 def _sub_documents_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
@@ -2136,8 +2137,13 @@ def _sub_documents_inspect(pkg, ctx: InspectContext) -> List[ProbeFinding]:
             locator_value="w:subDoc",
             before=targets,
             count=len(targets),
+            # A location is an address on the author's machine. An internal
+            # target is a part name inside this package -- it stays in
+            # ``evidence`` as ``internal:<part>`` and never reaches the
+            # Paths section (the same filter ``story.original_filenames``
+            # applies to a picture name).
             location_values=[
-                t for t, e in zip(targets, evidence) if e != "unresolved"
+                t for t, e in zip(targets, evidence) if e == "external"
             ],
             evidence=evidence,
         ))
@@ -2187,20 +2193,39 @@ class SubDocumentsProbe:
         """Every ``subDocument`` relationship goes, External or not, and an
         internal target goes with it unless another relationship still
         needs it. Decided here because the ``.rels`` entry is routinely
-        written before the story part that referenced it is streamed."""
+        written before the story part that referenced it is streamed.
+
+        The internal target is treated as one flat package part: its
+        content-type ``Override`` is pruned with it by the stream phase's
+        content-types rewrite, and a ``.rels`` part of its own (which Word
+        does not write for a sub-document, and which would be an orphan
+        once the part is gone) is left to ``clean_orphaned_parts`` -- the
+        same treatment ``story.alt_chunks`` gives an imported chunk. A
+        target spelled with percent-encoding is matched after unquoting,
+        so the part is not stranded as an unreferenced orphan carrying the
+        chapter's own author and dates.
+        """
+        from urllib.parse import unquote
+
         from ..opc.names import part_key
 
         plan = RemovalPlan()
         if not settings.clean_sub_documents:
             return plan
         present = {part_key(item.filename): item.filename for item in items}
-        for rels_name, rels in _sub_document_rels(zin, items).items():
+        sub_document_rels = _sub_document_rels(zin, items)
+        if not sub_document_rels:
+            return plan
+        still_needed = _non_sub_document_targets(zin, items)
+        for rels_name, rels in sub_document_rels.items():
             for rel_id, _target, external, resolved in rels:
                 plan.removed_relationship_ids.setdefault(rels_name, set()).add(rel_id)
-                if external or not resolved or resolved not in present:
+                if external or not resolved:
                     continue
-                if not _other_referrers(zin, items, resolved):
-                    plan.removed_parts.add(present[resolved])
+                key = resolved if resolved in present else part_key(unquote(resolved))
+                if key not in present or key in still_needed:
+                    continue
+                plan.removed_parts.add(present[key])
         return plan
 
     def apply(self, editor, settings, plan, ctx) -> bool:
@@ -2219,19 +2244,23 @@ class SubDocumentsProbe:
         if not removed and not stripped:
             return False
         editor.write(root)
-        ctx.warn(
-            "CONTENT_REMOVED_SUBDOC",
-            (
-                "A sub-document link was removed: the master document no longer "
-                "includes that file's content when it is opened."
-            ),
-            f"{editor.name}: {removed} w:subDoc reference(s)",
-        )
+        if removed:
+            ctx.warn(
+                "CONTENT_REMOVED_SUBDOC",
+                (
+                    "A sub-document link was removed: the master document no longer "
+                    "includes that file's content when it is opened."
+                ),
+                f"{editor.name}: {removed} w:subDoc reference(s)",
+            )
+        detail = f"{removed} sub-document link(s)"
+        if stripped:
+            detail += f", {stripped} other reference(s) to a dropped relationship"
         ctx.record(
             self.id,
-            Action.REMOVED,
+            Action.REMOVED if removed else Action.REPLACED,
             part=editor.name,
-            detail=f"{removed} sub-document link(s)",
+            detail=detail,
             locator_value="w:subDoc",
         )
         return True

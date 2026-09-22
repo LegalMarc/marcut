@@ -283,6 +283,12 @@ Cleans identifying metadata while preserving document formatting and functionali
 - Digital signatures, VBA macros
 - Image metadata, all formats (Exif, XMP, IPTC, GPS, ICC identity)
 - External paths, UNC paths, user paths
+- Sub-document links (`w:subDoc`): the link and its relationship go, and an
+  internal sub-document part nothing else references goes with them, so
+  the master no longer opens that chapter -- the one thing `balanced`
+  removes that a reader could see, because the link is an address on the
+  author's file server and the chapter's text never travelled with the
+  master
 
 **Preserved (OFF):**
 - Statistics (word/page counts)

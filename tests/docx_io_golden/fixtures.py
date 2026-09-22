@@ -1466,9 +1466,10 @@ LEAK_TOKENS = {
     "template_unc": "\\\\LEAKTEMPLATEHOST\\templates\\leakbrief.dotx",
     "external_file": "file:///Volumes/LEAKVOLUME/leaklogo.png",
     "hyperlink": "https://leakintranet.example.test/leakpath",
-    # Coverage gap A: a master document's sub-document link is an address
-    # on the author's file server, owned by clean_sub_documents.
-    "sub_doc": "file:///Volumes/LEAKMATTERS/leaksub.docx",
+    # Coverage gap A: the text of an internal sub-document part. Only
+    # clean_sub_documents removes that part -- an External target would be
+    # sanitized by clean_external_links anyway and prove nothing.
+    "sub_doc": "LEAKSUBDOC Chapter Quinnvale",
 }
 
 #: ``{part -> [(old, new), ...]}``: what each planted token replaces.
@@ -1541,7 +1542,6 @@ _LEAK_SUBSTITUTIONS = {
     "word/_rels/document.xml.rels": [
         ("file:///Volumes/matters/acme/logo.png", LEAK_TOKENS["external_file"]),
         ("https://example.com/redact-me", LEAK_TOKENS["hyperlink"]),
-        (V2_VALUES["sub_doc_target"], LEAK_TOKENS["sub_doc"]),
     ],
     "customXml/itemProps1.xml": [
         ("{EF278816-EC6F-A645-907D-7F25AECB1D4A}",
@@ -1665,6 +1665,10 @@ def build_leak_corpus_docx(path: str) -> None:
     )
     updates["[Content_Types].xml"] = content_types
     updates["word/embeddings/oleObject1.bin"] = _leak_ole_bytes()
+
+    # Coverage gap A: the internal sub-document's own text, reachable only
+    # by removing the part.
+    updates["word/subdoc1.docx"] = _minimal_docx_bytes(LEAK_TOKENS["sub_doc"])
 
     _patch_zip(path, updates, new_entries={
         "word/media/leak1.jpeg": _leak_jpeg(),

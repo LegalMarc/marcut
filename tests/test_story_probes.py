@@ -10,6 +10,7 @@ actually governs its surface rather than the probe merely reporting it.
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
 from typing import Dict, Optional
 
 import pytest
@@ -1491,7 +1492,8 @@ class TestSubDocuments:
         assert finding.count == 2
         assert "file:///Volumes/matters/acme/chapter2.docx" in finding.before
         assert "subdoc1.docx" in finding.before
-        assert set(finding.location_values) == set(finding.before)
+        # Only the External target is an address on the author's machine.
+        assert finding.location_values == ["file:///Volumes/matters/acme/chapter2.docx"]
         assert "external" in finding.evidence
         assert any(e.startswith("internal:") for e in finding.evidence)
 
@@ -1534,6 +1536,52 @@ class TestSubDocuments:
     def test_independent_of_clean_alt_chunks(self, sub_doc_docx):
         scrub(sub_doc_docx, clean_sub_documents=True, clean_alt_chunks=False)
         assert not list(document_root(sub_doc_docx).iter(f"{{{W}}}subDoc"))
+
+    def test_a_second_scrub_is_a_fixed_point(self, sub_doc_docx):
+        scrub(sub_doc_docx, clean_sub_documents=True)
+        first = Path(sub_doc_docx).read_bytes()
+        actions = scrub(sub_doc_docx, clean_sub_documents=True)
+        assert Path(sub_doc_docx).read_bytes() == first
+        assert not [a for a in actions if a.probe_id == "story.sub_documents"]
+
+    def test_a_link_in_a_header_part_is_removed_with_its_relationship(self, tmp_path):
+        header = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:hdr xmlns:w="{W}" xmlns:r="{R}">'
+            '<w:p><w:subDoc r:id="rIdHdrSub"/></w:p></w:hdr>'
+        ).encode("utf-8")
+        header_rels = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<Relationships xmlns="{REL_NS}">'
+            f'<Relationship Id="rIdHdrSub" Type="{SUB_DOC_TYPE}" '
+            'Target="file:///Volumes/matters/acme/annex.docx" TargetMode="External"/>'
+            "</Relationships>"
+        ).encode("utf-8")
+        path = build_docx(
+            str(tmp_path / "header_subdoc.docx"),
+            extra_entries={
+                "word/header9.xml": header,
+                "word/_rels/header9.xml.rels": header_rels,
+            },
+        )
+        scrub(path, clean_sub_documents=True)
+        assert b"subDoc" not in entry(path, "word/header9.xml")
+        assert b"subDocument" not in entry(path, "word/_rels/header9.xml.rels")
+
+    def test_a_percent_encoded_internal_target_is_still_removed(self, tmp_path):
+        path = build_docx(
+            str(tmp_path / "encoded.docx"),
+            '<w:p><w:subDoc r:id="rIdSubInt"/></w:p>',
+            extra_entries={"word/sub doc1.docx": _minimal_docx_bytes()},
+        )
+        _with_sub_doc_rels(
+            path,
+            [("rIdSubInt", SUB_DOC_TYPE, "sub%20doc1.docx", None)],
+            overrides=[("/word/sub%20doc1.docx", DOCX_CT)],
+        )
+        scrub(path, clean_sub_documents=True)
+        with zipfile.ZipFile(path) as zf:
+            assert "word/sub doc1.docx" not in zf.namelist()
 
     def test_presets(self):
         assert MetadataCleaningSettings.from_preset("maximum").clean_sub_documents is True

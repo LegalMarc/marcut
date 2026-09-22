@@ -4714,7 +4714,7 @@ final class MarcutAppTests: XCTestCase {
         let registryKeys = Set(MetadataCleaningSettings.fieldRegistry.map(\.codingKey))
 
         XCTAssertEqual(MetadataCleaningSettings.fieldRegistry.count, 94)
-        // `cleanReviewComments` is the 94th CodingKeys case but is decode-only (a
+        // `cleanReviewComments` is the 95th CodingKeys case but is decode-only (a
         // legacy convenience flag that sets both review-comment fields), so it never
         // appears in an encoded payload and is correctly absent from the registry.
         XCTAssertEqual(codingKeys, registryKeys)
