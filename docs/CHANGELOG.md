@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.5.99
+
+Supersedes 0.5.98, which was tagged and built but never distributed (its notarization was blocked by an Apple agreement). Everything in the 0.5.98 section below applies, plus the 2026-09-22 work: the five metadata coverage gaps -- sub-document links (`clean_sub_documents`, off in `balanced`), OLE class ids, password-protected packages reported and refused with `PACKAGE_ENCRYPTED`, chartEx label text, and Lineage (identifiers compared across the documents of one run, a thirteenth Metadata Explorer section) -- and a fix for nested packages that kept their body rsids.
+
 ## 0.5.98
 
 Patch release. Every 0.5.97 user should upgrade: five defects in the metadata scrub were live under the shipped defaults and the `maximum` preset, and every one of them removed or corrupted visible document content. (`balanced` turns the four governing settings off, so it was not affected.) A sixth defect was introduced and fixed on the branch and never shipped.

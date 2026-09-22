@@ -2,7 +2,7 @@
 
 Local-first DOCX redaction that produces Microsoft Word documents with track changes. Uses a mandatory hybrid approach (rules + LLM) plus an optional enhanced two-pass LLM validation for high precision.
 
-**Status**: Public-beta hardening (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete for version `0.5.98`. A Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been produced and verified (`docs/release/entitlement_governance_verification.md`); remaining pre-release steps are the manual RELEASE_CHECKLIST.md walkthrough (Quick Look launch, functionality spot-check).
+**Status**: Public-beta hardening (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete for version `0.5.99`. A Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been produced and verified (`docs/release/entitlement_governance_verification.md`); remaining pre-release steps are the manual RELEASE_CHECKLIST.md walkthrough (Quick Look launch, functionality spot-check).
 
 Important: LLM detection is REQUIRED for legal documents. Rules alone miss names and organizations.
 
@@ -11,7 +11,7 @@ Important: LLM detection is REQUIRED for legal documents. Rules alone miss names
 - Rule-based detection for structured PII (emails, phones, dates, money, credit cards with Luhn, URLs, IP)
 - Enhanced two-pass LLM pipeline for names/organizations with selective validation
 - Simple CLI and sample scripts
-- Native macOS SwiftUI app with embedded Ollama. The current configured release target is `MarcutApp-v0.5.98-AppStore.dmg`.
+- Native macOS SwiftUI app with embedded Ollama. The current configured release target is `MarcutApp-v0.5.99-AppStore.dmg`.
 
 ## Quick start
 

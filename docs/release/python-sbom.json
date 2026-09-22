@@ -301,9 +301,9 @@
         "value": "SwiftPM Git revisions, BeeWare Python framework, and embedded Ollama require manual release review unless external scanner support is added."
       }
     ],
-    "timestamp": "2026-09-20T13:33:24.021279Z"
+    "timestamp": "2026-09-22T18:22:09.528807Z"
   },
-  "serialNumber": "urn:uuid:ddd64620-851f-43ed-b6b9-16bb83541984",
+  "serialNumber": "urn:uuid:1e2d3201-8e19-4ad4-b3bb-8c4d4cf2f0cc",
   "specVersion": "1.5",
   "version": 1
 }
