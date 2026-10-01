@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - **F12**: deleted dead subprocess code (`killOllamaProcesses`, the unreachable xattr/chmod path). `/usr/bin/unzip` and `lsof` remain.
 - **F13**: deleted the unused entitlement copies; `scripts/verify_entitlements.sh` now asserts the exact app and helper sets.
 - **F14**: App Store section in `docs/RELEASE_CHECKLIST.md`; corrected stale paths and the "No subprocess execution" claim in `docs/DEVELOPER_GUIDE.md`.
+- **Dependency audit**: urllib3 bumped 2.7.0 to 2.8.0 (fixes GHSA-8988-9cw3-xx77, GHSA-gh4c-6fx4-qh6g, GHSA-vxq7-64xx-v4gw, PYSEC-2026-4175/4176/4177). It is a transitive dependency of `requests`, now pinned explicitly in `requirements-pinned.txt`; the bundled `python_site`, the SBOM and the help license list are updated.
 
 ## 0.5.99
 
