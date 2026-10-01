@@ -1075,11 +1075,6 @@ final class PythonBridgeService: ObservableObject {
         env["OLLAMA_TMPDIR"] = tmpDir.path
         lastOllamaTmpDir = tmpDir
 
-        if let runnersDir = Bundle.main.resourceURL?.appendingPathComponent("ollama_runners") {
-            env["OLLAMA_RUNNERS_DIR"] = runnersDir.path
-            bridgeLog("Set OLLAMA_RUNNERS_DIR=\(runnersDir.path)", component: "Ollama")
-        }
-
         // Disable telemetry and external connections
         env["OLLAMA_NOPRUNE"] = "1"
         env["OLLAMA_FLASH_ATTENTION"] = "1"
