@@ -35,8 +35,8 @@ Marcut is a native macOS redaction application that combines a deterministic rul
 │ └── marcut pipeline (docx_io, rules, model, report)          │
 ├─────────────────────────────────────────────────────────────┤
 │ Local LLM Service (Ollama)                                  │
-│ ├── Embedded ollama binary (Contents/MacOS/ollama)           │
-│ ├── Metal runners (Resources/ollama_runners/metal)           │
+│ ├── Helper app (Contents/Helpers/Ollama.app, arm64)          │
+│ ├── ggml runner libs (next to the helper executable)         │
 │ └── Local HTTP API (127.0.0.1:11434)                         │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -166,7 +166,7 @@ explorer reads is `docs/design/metadata_inventory_v2.md`.
 - **Purpose**: Local inference for entity extraction in enhanced mode.
 - **Key components**:
   - Embedded `ollama` binary (ARM64) launched by the app.
-  - Metal runner binaries bundled in `ollama_runners/metal` to avoid sandbox extraction issues.
+  - Runner libraries bundled beside the helper executable in `Contents/Helpers/Ollama.app/Contents/MacOS`, so nothing is extracted at runtime.
   - Local HTTP API on `127.0.0.1:11434` (loopback enforced; port may vary).
 
 #### 4. Storage + Overrides Layer
@@ -275,7 +275,6 @@ Marcut.app/
     └── Resources/
         ├── python_site/         # Bundled deps + marcut package
         ├── python_stdlib/       # Stdlib overlay
-        ├── ollama_runners/      # Metal runners for Ollama
         ├── excluded-words.txt   # Default exclusions
         ├── system-prompt.txt    # Default LLM prompt
         └── help.md              # In-app help content

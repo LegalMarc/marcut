@@ -462,11 +462,8 @@ class OllamaService {
 }
 ```
 
-### Pre-Signed Runner Architecture
-To avoid macOS quarantine issues with runtime-extracted binaries, the Ollama runner is handled specially:
-1. **Build Time**: The `ollama_llama_server` runner is extracted from the Ollama binary, signed with an ad-hoc signature, and bundled in `Contents/Resources/ollama_runners/metal/`.
-2. **Runtime**: The app sets `OLLAMA_RUNNERS_DIR` to point to this bundled directory.
-3. **Execution**: Ollama uses the pre-signed runner directly instead of trying to extract it to a temporary location, bypassing sandbox restrictions and "Operation not permitted" errors.
+### Bundled Ollama Helper
+The Ollama runtime ships as a nested helper app at `Contents/Helpers/Ollama.app` (thinned to arm64, signed with sandbox + inherit). Its ggml runner libraries sit next to the executable in `Contents/MacOS`, so nothing is extracted at runtime and no `OLLAMA_RUNNERS_DIR` is set.
 ```
 
 ### Model Management
