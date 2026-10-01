@@ -1174,18 +1174,6 @@ class DebugLogger {
             }
         }
 
-        if let groupBase = fm
-            .containerURL(forSecurityApplicationGroupIdentifier: "QG85EMCQ75.group.com.marclaw.marcutapp")
-        {
-            let dir = groupBase
-                .appendingPathComponent("Library", isDirectory: true)
-                .appendingPathComponent("Application Support", isDirectory: true)
-                .appendingPathComponent("MarcutApp/logs", isDirectory: true)
-            if ensureDirectoryExists(dir, fileManager: fm) {
-                return dir
-            }
-        }
-
         // Use Temporary Directory as a safe fallback
         // Attempting to write to home directory root in sandbox can trigger permission prompts
         let tempDir = FileManager.default.temporaryDirectory
