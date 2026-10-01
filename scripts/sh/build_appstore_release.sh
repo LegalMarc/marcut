@@ -1,8 +1,16 @@
 #!/bin/bash
 #
 # MarcutApp - App Store Distribution Build Script
-# Creates an App Store archive + signed DMG.
-# Notarization is only valid with a Developer ID Application cert (direct distribution).
+# One script, two channels, chosen by the signing identity:
+#
+#   * App Store (identity "3rd Party Mac Developer Application" / "Apple Distribution"):
+#     archive under appstore/, then a signed installer .pkg
+#     (MarcutApp-v<ver>-AppStore.pkg) via build-scripts/submit_appstore.sh. No DMG.
+#   * Developer ID (identity "Developer ID Application"): build and archive under
+#     devid/, then a signed DMG (MarcutApp-v<ver>-DeveloperID.dmg).
+#
+# The two channels never share a build, archive or output path, so one cannot overwrite the
+# other. Notarization is only valid with a Developer ID Application cert.
 #
 set -euo pipefail
 
@@ -85,8 +93,17 @@ OLLAMA_ARCHIVE_SHA256="87042bbc7973c84b4fa8a6b13c9cf3a3f6dda06e7829714644c43a7f9
 
 cd "$ROOT_DIR"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${ROOT_DIR}/.marcut_artifacts/ignored-resources}"
-BUILD_DIR="${APPSTORE_BUILD_ROOT:-${OUTPUT_ROOT}/build}"
-ARCHIVE_DIR="${APPSTORE_ARCHIVE_ROOT:-${OUTPUT_ROOT}/archive}"
+if [[ "${DEVELOPER_ID}" == "3rd Party Mac Developer Application"* || "${DEVELOPER_ID}" == "Apple Distribution"* ]]; then
+    DISTRIBUTION_CHANNEL="appstore"
+    BUILD_DIR="${APPSTORE_BUILD_ROOT:-${OUTPUT_ROOT}/appstore/build}"
+    ARCHIVE_DIR="${APPSTORE_ARCHIVE_ROOT:-${OUTPUT_ROOT}/appstore/Archive}"
+    APPSTORE_DEFAULT_ARCHIVE="${APPSTORE_DEFAULT_ARCHIVE:-${APP_NAME}-AppStore}"
+else
+    DISTRIBUTION_CHANNEL="devid"
+    BUILD_DIR="${OUTPUT_ROOT}/devid/build"
+    ARCHIVE_DIR="${OUTPUT_ROOT}/devid/Archive"
+    APPSTORE_DEFAULT_ARCHIVE="${APP_NAME}-DeveloperID"
+fi
 SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR:-${OUTPUT_ROOT}/builds/swiftpm}"
 SWIFT_PROJECT_DIR="${SWIFT_PROJECT_DIR:-${ROOT_DIR}/src/swift/MarcutApp}"
 PYTHON_SITE_SOURCE="${PYTHON_SITE_SOURCE:-${SWIFT_PROJECT_DIR}/Sources/MarcutApp/python_site}"
@@ -96,7 +113,7 @@ PYTHON_STUB_SOURCE="${PYTHON_STUB_SOURCE:-${ROOT_DIR}/build-scripts/resources/py
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 ARCHIVE_NAME="${APPSTORE_DEFAULT_ARCHIVE:-${APP_NAME}}"
 ARCHIVE_PATH="${ARCHIVE_DIR}/${ARCHIVE_NAME}.xcarchive"
-DMG_NAME="${APP_NAME}-v${VERSION}-AppStore"
+DMG_NAME="${APP_NAME}-v${VERSION}-DeveloperID"
 FINAL_DMG="${FINAL_DMG:-${OUTPUT_ROOT}/${DMG_NAME}.dmg}"
 VOLUME_NAME="${APP_NAME}"
 ENTITLEMENTS="${ROOT_DIR}/Marcut.entitlements"
@@ -1491,7 +1508,7 @@ sign_app_bundle() {
 }
 
 create_xcarchive() {
-    log_section "Creating App Store Archive"
+    log_section "Creating Archive (${DISTRIBUTION_CHANNEL})"
 
     cleanup_path "${ARCHIVE_PATH}"
     mkdir -p "${ARCHIVE_PATH}/Products/Applications"
@@ -1536,7 +1553,7 @@ EOF
 
 # ===== CREATE DMG =====
 create_dmg() {
-    log_section "Creating DMG Installer"
+    log_section "Creating DMG Installer (Developer ID)"
 
     local plist="${APP_BUNDLE}/Contents/Info.plist"
     local short_version="${VERSION}"
@@ -1559,10 +1576,13 @@ create_dmg() {
         log_warning "CFBundleShortVersionString (${short_version}) and CFBundleVersion (${build_version}) differ; using ${short_version} for DMG naming."
     fi
 
-    local computed_name="${APP_NAME}-v${dmg_version}-AppStore"
+    local computed_name="${APP_NAME}-v${dmg_version}-DeveloperID"
     local final_dmg="${FINAL_DMG}"
     if [ -n "${final_dmg}" ]; then
         local replaced="${final_dmg//$VERSION/$dmg_version}"
+        # A DMG is only ever a Developer ID artifact; never let a stale config name
+        # (".../MarcutApp-vX-AppStore.dmg") mislabel it.
+        replaced="${replaced/-AppStore.dmg/-DeveloperID.dmg}"
         if [ "${replaced}" != "${final_dmg}" ]; then
             final_dmg="${replaced}"
         else
@@ -1694,6 +1714,18 @@ EOF
     log_info "Size: $(du -sh "${FINAL_DMG}" | cut -f1)"
 }
 
+# ===== APP STORE PACKAGE =====
+create_appstore_pkg() {
+    log_section "Creating App Store Installer Package"
+    bash "${ROOT_DIR}/build-scripts/submit_appstore.sh" --export-only
+    APPSTORE_PKG="$(ls -t "${ARCHIVE_DIR}/Exported/"*.pkg 2>/dev/null | head -1)"
+    if [ -z "${APPSTORE_PKG}" ] || [ ! -f "${APPSTORE_PKG}" ]; then
+        log_error "App Store installer package was not produced under ${ARCHIVE_DIR}/Exported"
+        exit 1
+    fi
+    log_success "App Store package: ${APPSTORE_PKG}"
+}
+
 # ===== NOTARIZATION =====
 notarize_dmg() {
     log_section "Notarizing for App Store"
@@ -1784,6 +1816,13 @@ final_validation() {
 
     log_step "App bundle validation..."
     codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        log_step "Installer package signature..."
+        pkgutil --check-signature "${APPSTORE_PKG}"
+        log_success "All validations complete"
+        return
+    fi
 
     log_step "DMG validation..."
     hdiutil verify "${FINAL_DMG}"
@@ -1900,12 +1939,17 @@ main() {
     prepare_signing_entitlements
     sign_app_bundle
     create_xcarchive
-    create_dmg
 
-    if [ "$SKIP_NOTARIZATION" = false ]; then
-        notarize_dmg
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        create_appstore_pkg
+        log_warning "App Store build: no DMG, no notarization (App Review replaces it)"
     else
-        log_warning "Skipping notarization (SKIP_NOTARIZATION=true)"
+        create_dmg
+        if [ "$SKIP_NOTARIZATION" = false ]; then
+            notarize_dmg
+        else
+            log_warning "Skipping notarization (SKIP_NOTARIZATION=true)"
+        fi
     fi
 
     final_validation
@@ -1921,8 +1965,12 @@ main() {
     fi
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "📦 Distribution Package: ${FINAL_DMG}"
-    echo "📏 Size: $(du -sh "${FINAL_DMG}" | cut -f1)"
+    local artifact="${FINAL_DMG}"
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        artifact="${APPSTORE_PKG}"
+    fi
+    echo "📦 Distribution Package: ${artifact}"
+    echo "📏 Size: $(du -sh "${artifact}" | cut -f1)"
     echo "🔐 Signed with: ${DEVELOPER_ID}"
     if [ "$SKIP_NOTARIZATION" = false ]; then
         echo "✅ Notarized and ready for direct distribution"
@@ -1932,9 +1980,14 @@ main() {
     fi
     echo ""
     echo "📋 Next Steps:"
-    echo "   1. Test the DMG: open \"${FINAL_DMG}\""
-    echo "   2. Upload to App Store Connect"
-    echo "   3. Submit for App Review"
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo "   1. Validate without uploading: bash build-scripts/submit_appstore.sh --validate-only"
+        echo "   2. Upload to App Store Connect: bash build-scripts/submit_appstore.sh"
+        echo "   3. Submit for App Review"
+    else
+        echo "   1. Test the DMG: open \"${artifact}\""
+        echo "   2. Notarize: bash scripts/notarize_macos.sh \"${artifact}\""
+    fi
     echo ""
 }
 

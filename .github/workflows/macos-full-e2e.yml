@@ -39,7 +39,7 @@ jobs:
 
           print(f"VERSION={version}")
           print(f"BUILD_NUMBER={version}")
-          print(f"FINAL_DMG={os.environ['GITHUB_WORKSPACE']}/MarcutApp-v{version}-AppStore.dmg")
+          print(f"FINAL_DMG={os.environ['GITHUB_WORKSPACE']}/MarcutApp-v{version}-DeveloperID.dmg")
           PY
 
       - name: Import signing certificate (Developer ID Application)
@@ -113,7 +113,7 @@ jobs:
 
       - name: Verify DMG (artifact checks + embedded spawn + mock redaction)
         run: |
-          DMG=$(ls -1 MarcutApp-v*-AppStore.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
+          DMG=$(ls -1 MarcutApp-v*-DeveloperID.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
           test -n "$DMG"
           chmod +x scripts/verify_bundle.sh || true
           if [ -f scripts/verify_bundle.sh ]; then
@@ -143,7 +143,7 @@ jobs:
         env:
           OLLAMA_HOST: http://127.0.0.1:11434
         run: |
-          DMG=$(ls -1 MarcutApp-v*-AppStore.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
+          DMG=$(ls -1 MarcutApp-v*-DeveloperID.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
           echo "Using DMG: $DMG"
           MNT=$(hdiutil attach -nobrowse "$DMG" | awk '{print $3}' | tail -1)
           echo "Mounted at: $MNT"
@@ -167,7 +167,7 @@ jobs:
         env:
           OLLAMA_HOST: http://127.0.0.1:11434
         run: |
-          DMG=$(ls -1 MarcutApp-v*-AppStore.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
+          DMG=$(ls -1 MarcutApp-v*-DeveloperID.dmg MarcutApp-Swift-*.dmg 2>/dev/null | head -n 1)
           MNT=$(hdiutil attach -nobrowse "$DMG" | awk '{print $3}' | tail -1)
           APP_MNT="$MNT/MarcutApp.app"
           DST="$HOME/Applications/MarcutApp.app"
@@ -198,7 +198,7 @@ jobs:
         run: |
           chmod +x scripts/notarize_macos.sh || true
           if [ -f scripts/notarize_macos.sh ]; then
-            ./scripts/notarize_macos.sh MarcutApp-v*-AppStore.dmg
+            ./scripts/notarize_macos.sh MarcutApp-v*-DeveloperID.dmg
           else
             echo "scripts/notarize_macos.sh not present; please add it from upload/scripts/"
             exit 1

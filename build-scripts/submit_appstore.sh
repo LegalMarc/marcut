@@ -1,9 +1,42 @@
 #!/bin/bash
 #
 # Submit to App Store Connect
-# Exports a signed PKG from the archive and uploads it via altool.
+# Packages the App Store archive's app into a signed installer PKG
+# (MarcutApp-v<ver>-AppStore.pkg, "3rd Party Mac Developer Installer" identity) and
+# validates or uploads it via altool.
+#
+#   --export-only    build the PKG, do not contact App Store Connect
+#   --validate-only  build the PKG, then `altool --validate-app` it; nothing is uploaded
+#   --auto           non-interactive; use the saved Keychain credentials
+#   --xcodebuild-export
+#                    try `xcodebuild -exportArchive` before the productbuild path (the
+#                    scripted archive is hand-assembled, so productbuild is the default)
+#
+# NOTE: `altool` is deprecated in favor of Transporter / iTMSTransporter (the
+# `xcrun iTMSTransporter` CLI, the same engine altool and Xcode use). altool still works for
+# --validate-app/--upload-app, so it is kept here; swap the `xcrun altool` calls below for
+# iTMSTransporter (-m verify / -m upload) when altool is removed. `notarytool` is not
+# involved: App Review replaces notarization for App Store builds.
 #
 set -euo pipefail
+
+AUTO_MODE=false
+EXPORT_ONLY=false
+VALIDATE_ONLY=false
+XCODEBUILD_EXPORT=false
+for arg in "$@"; do
+    case "$arg" in
+        --auto) AUTO_MODE=true ;;
+        --export-only) EXPORT_ONLY=true ;;
+        --validate-only) VALIDATE_ONLY=true ;;
+        --xcodebuild-export) XCODEBUILD_EXPORT=true ;;
+        *) echo "Unknown option: $arg" >&2; exit 2 ;;
+    esac
+done
+ALTOOL_ACTION="--upload-app"
+if [ "$VALIDATE_ONLY" = true ]; then
+    ALTOOL_ACTION="--validate-app"
+fi
 
 # Configuration
 # Parse Config to find Archive Path
@@ -50,7 +83,7 @@ ARCHIVE_NAME="${APPSTORE_DEFAULT_ARCHIVE:-${APP_NAME}}"
 ARCHIVE_PATH="${ARCHIVE_ROOT}/${ARCHIVE_NAME}.xcarchive"
 APPSTORE_BUILD_ROOT="${APPSTORE_BUILD_ROOT:-${ROOT_DIR}/.marcut_artifacts/ignored-resources/appstore/build}"
 EXPORT_PATH="${ARCHIVE_ROOT}/Exported"
-PKG_PATH="${EXPORT_PATH}/${APP_NAME}.pkg"
+PKG_PATH="${EXPORT_PATH}/${APP_NAME}.pkg"  # renamed to include the version once the app is located
 EXPORT_PLIST="ExportOptions.plist"
 
 # Signing Identity for Installer (Required for App Store)
@@ -147,7 +180,7 @@ EOF
 fi
 
 # Try standard export first when an archive is available.
-if [ -n "${ARCHIVE_PATH}" ]; then
+if [ -n "${ARCHIVE_PATH}" ] && [ "${XCODEBUILD_EXPORT}" = true ]; then
     if xcodebuild -exportArchive \
         -archivePath "${ARCHIVE_PATH}" \
         -exportPath "${EXPORT_PATH}" \
@@ -158,7 +191,7 @@ if [ -n "${ARCHIVE_PATH}" ]; then
         # Do not exit, proceed to manual packaging
     fi
 else
-    log_warning "Skipping xcodebuild export (no archive found)."
+    log_info "Skipping xcodebuild export; packaging the archived app with productbuild."
 fi
 
 # Find the exported PKG
@@ -182,6 +215,10 @@ if [ -z "${FOUND_PKG}" ]; then
             exit 1
         fi
         log_info "Found app at: ${FOUND_APP}"
+        local_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${FOUND_APP}/Contents/Info.plist" 2>/dev/null || true)"
+        if [ -n "${local_version}" ]; then
+            PKG_PATH="${EXPORT_PATH}/${APP_NAME}-v${local_version}-AppStore.pkg"
+        fi
         log_step "Creating installer package manually..."
 
         normalize_permissions "${FOUND_APP}"
@@ -210,26 +247,27 @@ fi
 
 log_info "Installer ready: ${FOUND_PKG}"
 
-# Parse Arguments
-AUTO_MODE=false
-EXPORT_ONLY=false
-for arg in "$@"; do
-    if [ "$arg" == "--auto" ]; then
-        AUTO_MODE=true
-    fi
-    if [ "$arg" == "--export-only" ]; then
-        EXPORT_ONLY=true
-    fi
-done
-
 if [ "$EXPORT_ONLY" = true ]; then
-    log_success "Export-only mode: skipping upload."
+    log_success "Export-only mode: skipping validation and upload."
     log_info "PKG ready for Transporter: ${FOUND_PKG}"
     exit 0
 fi
 
-# 2. Upload to App Store using altool
-log_info "Ready to upload using altool (standard for App Store)."
+# 2. Validate or upload using altool (see the note at the top about iTMSTransporter)
+if [ "$VALIDATE_ONLY" = true ]; then
+    log_info "Validate-only: running altool --validate-app; nothing will be uploaded."
+else
+    log_info "Ready to upload using altool (standard for App Store)."
+fi
+
+# Non-interactive API key auth: APPSTORE_API_KEY (Key ID) + APPSTORE_API_ISSUER (Issuer ID);
+# the .p8 is read by altool from ~/.appstoreconnect/private_keys as usual.
+if [ -n "${APPSTORE_API_KEY:-}" ] && [ -n "${APPSTORE_API_ISSUER:-}" ]; then
+    log_info "Using App Store Connect API key ${APPSTORE_API_KEY}."
+    xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
+        --apiKey "${APPSTORE_API_KEY}" --apiIssuer "${APPSTORE_API_ISSUER}"
+    exit 0
+fi
 
 # Keychain Configuration
 KEYCHAIN_SERVICE="MarcutAppStore"
@@ -268,7 +306,7 @@ if [ "$USE_KEYCHAIN" = true ]; then
         APP_PASS=$(security find-generic-password -s "${KEYCHAIN_SERVICE}" -a "${APPLE_ID}" -w)
         
         log_info "Uploading as ${APPLE_ID}..."
-        xcrun altool --upload-app --type macos --file "${FOUND_PKG}" \
+        xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --username "${APPLE_ID}" --password "${APP_PASS}"
         exit 0
     else
@@ -289,7 +327,7 @@ if [ "$USE_KEYCHAIN" = false ]; then
         read -p "Path to Private Key (.p8) or Key Content: " KEY_PATH
         
         log_info "Uploading with API Key..."
-        xcrun altool --upload-app --type macos --file "${FOUND_PKG}" \
+        xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --apiKey "${KEY_ID}" --apiIssuer "${ISSUER_ID}"
             
     elif [ "$AUTH_METHOD" == "2" ]; then
@@ -308,7 +346,7 @@ if [ "$USE_KEYCHAIN" = false ]; then
         fi
         
         log_info "Uploading with App-Specific Password..."
-        xcrun altool --upload-app --type macos --file "${FOUND_PKG}" \
+        xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --username "${APPLE_ID}" --password "${APP_PASS}"
     else
         log_error "Invalid selection."
@@ -316,4 +354,8 @@ if [ "$USE_KEYCHAIN" = false ]; then
     fi
 fi
 
-log_success "Upload command finished."
+if [ "$VALIDATE_ONLY" = true ]; then
+    log_success "Validation command finished (nothing was uploaded)."
+else
+    log_success "Upload command finished."
+fi
