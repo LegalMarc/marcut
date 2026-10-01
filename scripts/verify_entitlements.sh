@@ -55,10 +55,10 @@ for key in sorted(plistlib.loads(raw[start:])):
 '
 }
 
-# check_entitlements <label> <bundle> <allow-optional: 1|0> <expected...>
+# check_entitlements <label> <bundle> <expected...>
 check_entitlements() {
-  local label="$1" bundle="$2" allow_optional="$3"
-  shift 3
+  local label="$1" bundle="$2"
+  shift 2
   local -a expected=("$@")
   if [ ! -e "$bundle" ]; then
     echo "ENTITLEMENTS: FAILED (${label} not found at ${bundle})" >&2
@@ -77,17 +77,6 @@ check_entitlements() {
   local extra missing
   extra="$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$actual"))"
   missing="$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$actual"))"
-  if [ "$allow_optional" = "1" ] && [ -n "$extra" ]; then
-    local remaining="" key
-    while IFS= read -r key; do
-      local allowed=0 opt
-      for opt in "${APP_STORE_ONLY[@]}"; do
-        [ "$key" = "$opt" ] && allowed=1
-      done
-      [ "$allowed" = "0" ] && remaining+="${key}"$'\n'
-    done <<< "$extra"
-    extra="${remaining%$'\n'}"
-  fi
   local failed=0
   if [ -n "$extra" ]; then
     echo "ENTITLEMENTS: FAILED (${label} has unexpected entitlements: $(echo "$extra" | tr '\n' ' '))" >&2
@@ -103,11 +92,11 @@ check_entitlements() {
 status=0
 if [ "$APPSTORE_MODE" = "1" ]; then
   # App Store mode REQUIRES the identifier entitlements on the main app.
-  check_entitlements "app" "$APP_BUNDLE" 0 "${APP_EXPECTED[@]}" "${APP_STORE_ONLY[@]}" || status=1
+  check_entitlements "app" "$APP_BUNDLE" "${APP_EXPECTED[@]}" "${APP_STORE_ONLY[@]}" || status=1
 else
-  check_entitlements "app" "$APP_BUNDLE" 0 "${APP_EXPECTED[@]}" || status=1
+  check_entitlements "app" "$APP_BUNDLE" "${APP_EXPECTED[@]}" || status=1
 fi
-check_entitlements "ollama-helper" "$HELPER_BUNDLE" 0 "${HELPER_EXPECTED[@]}" || status=1
+check_entitlements "ollama-helper" "$HELPER_BUNDLE" "${HELPER_EXPECTED[@]}" || status=1
 
 # The App Store rejects application-identifier on nested code: nothing under Frameworks may
 # carry entitlements at all.

@@ -519,6 +519,9 @@ final class RedactionCharacterizationTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 5_000_000)
                 iterations += 1
             }
+            XCTAssertGreaterThan(
+                vm.processRunner.outcomeAwaitCount, 0,
+                "completion task never reached the cancellation handler")
 
             vm.stopProcessing()
             await gate.open()

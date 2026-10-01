@@ -312,7 +312,7 @@ fi
 
 if [ "$USE_KEYCHAIN" = false ]; then
     echo "You need App Store Connect credentials."
-    echo "1. API Key (Issuer ID, Key ID, Private Key)"
+    echo "1. API Key (Key ID, Issuer ID)"
     echo "2. App-Specific Password (Email, Password)"
     read -p "Select authentication method (1/2): " AUTH_METHOD
 

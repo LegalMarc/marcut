@@ -464,7 +464,6 @@ class OllamaService {
 
 ### Bundled Ollama Helper
 The Ollama runtime ships as a nested helper app at `Contents/Helpers/Ollama.app` (thinned to arm64, signed with sandbox + inherit). Its ggml runner libraries sit next to the executable in `Contents/MacOS`, so nothing is extracted at runtime and no `OLLAMA_RUNNERS_DIR` is set.
-```
 
 ### Model Management
 ```bash

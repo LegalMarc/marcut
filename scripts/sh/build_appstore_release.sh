@@ -579,8 +579,10 @@ profile = plistlib.loads(profile_xml)
 profile_entitlements = profile.get("Entitlements", {})
 
 for key in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
-    if key in profile_entitlements:
-        entitlements[key] = profile_entitlements[key]
+    if key not in profile_entitlements:
+        sys.stderr.write("Provisioning profile is missing %s\n" % key)
+        sys.exit(1)
+    entitlements[key] = profile_entitlements[key]
 
 with open(out_path, "wb") as f:
     plistlib.dump(entitlements, f)
@@ -679,6 +681,7 @@ ensure_ollama_binary() {
     if [ ! -x "${extracted_dir}/ollama" ]; then
         log_error "Ollama executable missing from extracted runtime"
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -701,6 +704,7 @@ ensure_ollama_binary() {
         log_error "Downloaded Ollama binary size (${binary_size}) looks invalid"
         log_info "Removing cached runtime so next run re-downloads..."
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -709,6 +713,7 @@ ensure_ollama_binary() {
     if ! file "${output_binary}" | grep -q "Mach-O"; then
         log_error "Downloaded Ollama binary is not a Mach-O executable"
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -1079,7 +1084,8 @@ EOF
             cp "${APPSTORE_PROFILE}" "${APP_BUNDLE}/Contents/embedded.provisionprofile"
             clear_quarantine "${APP_BUNDLE}/Contents/embedded.provisionprofile"
         else
-            log_warning "App Store provisioning profile not found; upload may be rejected."
+            log_error "App Store provisioning profile not found; refusing to build an App Store bundle without it."
+            exit 1
         fi
     else
         cleanup_path "${APP_BUNDLE}/Contents/embedded.provisionprofile"

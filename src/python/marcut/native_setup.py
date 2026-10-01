@@ -311,16 +311,9 @@ class SetupServer:
         if bundle_exe:
             embedded_ollama = Path(bundle_exe).parent / "Helpers" / "Ollama.app" / "Contents" / "MacOS" / "ollama"
             if embedded_ollama.exists():
-                # Copy to user directory
-                ollama_dir = self.app_dir / "bin"
-                ollama_dir.mkdir(exist_ok=True)
-                user_ollama = ollama_dir / "ollama"
-                
-                import shutil
-                shutil.copy2(embedded_ollama, user_ollama)
-                os.chmod(user_ollama, 0o755)
-                return str(user_ollama)
-        
+                # Run in place: the ggml runner libraries sit next to the executable.
+                return str(embedded_ollama)
+
         # Fall back to system Ollama
         system_ollama = subprocess.run(["which", "ollama"], capture_output=True, text=True)
         if system_ollama.returncode == 0:

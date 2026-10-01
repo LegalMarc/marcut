@@ -81,6 +81,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             initializePythonRuntimeIfNeeded()
             Task {
                 let ok = await runCLIMode(args: args)
+                // Headless runs must not leave the Ollama helper they launched behind.
+                // cancelAllProcesses() only terminates the process this app started.
+                await MainActor.run { PythonBridgeService.shared.cancelAllProcesses() }
                 exit(ok ? 0 : 1)
             }
         } else {

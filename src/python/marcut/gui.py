@@ -335,7 +335,7 @@ class MarcutGUI:
                 print(f"Found embedded Ollama (Helpers): {cand}")
                 return cand
         except Exception as e:
-            print(f"Embedded search (Resources) failed: {e}")
+            print(f"Embedded search (Helpers/Ollama.app) failed: {e}")
         
         # Check for embedded Ollama near this file (when running from source)
         try:
