@@ -608,22 +608,6 @@ public enum PythonRuntime {
         return isAvailable
     }
 
-    static func killOllamaProcesses(logger: (String) -> Void) {
-        let task = Process()
-        task.launchPath = "/usr/bin/killall"
-        task.arguments = ["ollama"]
-
-        do {
-            try task.run()
-            task.waitUntilExit()
-            if task.terminationStatus == 0 {
-                logger("PK_OLLAMA_CLEANUP: Killed existing ollama processes")
-            }
-        } catch {
-            logger("PK_OLLAMA_CLEANUP_ERROR: \(error)")
-        }
-    }
-
     static func fastEnvironmentCheck(logger: (String) -> Void) -> Bool {
         let start = Date()
         let hostString = resolvedOllamaHost()

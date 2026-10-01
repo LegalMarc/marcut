@@ -33,9 +33,7 @@ check_app() {
 
   req_exec "$MACOS"   "MarcutApp executable present" "Missing or not executable: $MACOS"
   local OLLAMA_CANDIDATES=(
-    "$APP/Contents/Resources/Ollama.app/Contents/MacOS/ollama"
-    "$APP/Contents/MacOS/ollama"
-    "$RES/ollama"
+    "$APP/Contents/Helpers/Ollama.app/Contents/MacOS/ollama"
   )
   for candidate in "${OLLAMA_CANDIDATES[@]}"; do
     if [ -x "$candidate" ]; then

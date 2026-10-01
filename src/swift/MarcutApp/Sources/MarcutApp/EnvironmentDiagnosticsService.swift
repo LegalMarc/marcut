@@ -52,23 +52,7 @@ final class EnvironmentDiagnosticsService {
     }
 
     private func getOllamaPath() -> String? {
-        // Correctly check Contents/MacOS for the binary
-        if let executableURL = Bundle.main.executableURL {
-            let macosOllamaURL = executableURL.deletingLastPathComponent().appendingPathComponent(
-                "ollama",
-                isDirectory: false
-            )
-            if FileManager.default.fileExists(atPath: macosOllamaURL.path) {
-                return macosOllamaURL.path
-            }
-        }
-
-        // Fallback to legacy Resources location (just in case)
-        if let bundledPath = Bundle.main.path(forResource: "ollama", ofType: nil) {
-            return bundledPath
-        }
-
-        return nil
+        OllamaHelperLocator.executableURL()?.path
     }
 
     func environmentStatus(mode: RedactionMode, frameworkAvailable: Bool) -> String {

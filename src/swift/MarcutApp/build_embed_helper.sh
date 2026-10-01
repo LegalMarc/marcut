@@ -32,18 +32,13 @@ mkdir -p "${HELPER_XPC}/Contents/Resources"
 cp "${BUILT_HELPER}" "${HELPER_XPC}/Contents/MacOS/OllamaHelperService"
 cp Sources/OllamaHelperService/Info.plist "${HELPER_XPC}/Contents/Info.plist"
 
-# Copy entitlements (informational; actual signing handled externally)
-if [[ -f "${ROOT}/MarcutApp/OllamaHelperService.entitlements" ]]; then
-  cp "${ROOT}/MarcutApp/OllamaHelperService.entitlements" "${HELPER_XPC}/Contents/Resources/entitlements.plist"
-fi
-
 echo "Embedding XPC into app..."
 mkdir -p "${APP_BUNDLE}/Contents/XPCServices"
 cp -R "${HELPER_XPC}" "${APP_BUNDLE}/Contents/XPCServices/"
 
 # Copy Ollama.app into helper Resources if present in main app
-if [[ -d "${APP_BUNDLE}/Contents/Resources/Ollama.app" ]]; then
-  cp -R "${APP_BUNDLE}/Contents/Resources/Ollama.app" "${APP_BUNDLE}/Contents/XPCServices/OllamaHelperService.xpc/Contents/Resources/"
+if [[ -d "${APP_BUNDLE}/Contents/Helpers/Ollama.app" ]]; then
+  cp -R "${APP_BUNDLE}/Contents/Helpers/Ollama.app" "${APP_BUNDLE}/Contents/XPCServices/OllamaHelperService.xpc/Contents/Resources/"
   echo "Copied Ollama.app into helper Resources"
 fi
 

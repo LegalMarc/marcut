@@ -118,12 +118,8 @@ main() {
     test_file_exists "$RESOURCES_DIR/run_python.sh" "run_python.sh script" || ((failed_tests++))
     test_file_exists "$RESOURCES_DIR/excluded-words.txt" "excluded-words.txt" || ((failed_tests++))
     test_file_exists "$RESOURCES_DIR/models.json" "models.json" || ((failed_tests++))
-    if [[ -x "$APP_BUNDLE/Contents/MacOS/ollama" ]]; then
-        echo -e "${GREEN}✅${NC} Ollama binary: $APP_BUNDLE/Contents/MacOS/ollama"
-    elif [[ -x "$RESOURCES_DIR/ollama" ]]; then
-        echo -e "${GREEN}✅${NC} Ollama binary: $RESOURCES_DIR/ollama"
-    elif [[ -x "$RESOURCES_DIR/Ollama.app/Contents/MacOS/ollama" ]]; then
-        echo -e "${GREEN}✅${NC} Ollama.app bundle: $RESOURCES_DIR/Ollama.app"
+    if [[ -x "$APP_BUNDLE/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" ]]; then
+        echo -e "${GREEN}✅${NC} Ollama.app helper: $APP_BUNDLE/Contents/Helpers/Ollama.app"
     else
         echo -e "${RED}❌${NC} Ollama binary not found"
         ((failed_tests++))

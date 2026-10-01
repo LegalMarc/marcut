@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APP_BUNDLE=${1:?"Usage: scripts/verify_entitlements.sh /path/to/MarcutApp.app [helper.app]"}
-HELPER_BUNDLE=${2:-"${APP_BUNDLE}/Contents/Resources/Ollama.app"}
+HELPER_BUNDLE=${2:-"${APP_BUNDLE}/Contents/Helpers/Ollama.app"}
 
 check_entitlements() {
   local label="$1"

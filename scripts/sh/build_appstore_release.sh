@@ -1003,11 +1003,12 @@ EOF
         log_warning "Could not modify permissions on source Ollama (continuing anyway)"
     fi
 
-    HELPER_BUNDLE="${APP_BUNDLE}/Contents/Resources/Ollama.app"
+    HELPER_BUNDLE="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
     HELPER_MACOS="${HELPER_BUNDLE}/Contents/MacOS"
     HELPER_INFO="${HELPER_BUNDLE}/Contents/Info.plist"
 
     cleanup_path "${HELPER_BUNDLE}"
+    cleanup_path "${APP_BUNDLE}/Contents/Resources/Ollama.app"
     mkdir -p "${HELPER_MACOS}"
 
     if [ -d "${FOUND_OLLAMA_RUNTIME}" ]; then
@@ -1038,11 +1039,17 @@ EOF
     <key>CFBundleVersion</key>
     <string>1.0</string>
     <key>CFBundlePackageType</key>
-    <string>BNDL</string>
+    <string>APPL</string>
 </dict>
 </plist>
 EOF
     fi
+    # The helper is a nested app: it carries the same version strings as the host app
+    # (App Store validation requires both on every nested bundle).
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${HELPER_INFO}" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "${HELPER_INFO}"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "${HELPER_INFO}" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_NUMBER}" "${HELPER_INFO}"
 
     log_step "Signing Ollama helper runtime files..."
     sign_ollama_helper_runtime "${HELPER_MACOS}"
@@ -1054,8 +1061,6 @@ EOF
         --identifier com.marclaw.marcutapp.ollama-helper \
         "${HELPER_BUNDLE}"
     log_success "Ollama helper bundle signed"
-
-    ln -fsh "Ollama.app/Contents/MacOS/ollama" "${APP_BUNDLE}/Contents/Resources/ollama"
 
     log_success "Ollama bundled from: ${FOUND_OLLAMA_RUNTIME}"
 
@@ -1339,7 +1344,7 @@ EOF
     # ===== Final bundle verification =====
     normalize_permissions "${APP_BUNDLE}"
     log_step "Verifying bundled runtimes..."
-    if [ -x "${APP_BUNDLE}/Contents/Resources/ollama" ]; then
+    if [ -x "${APP_BUNDLE}/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" ]; then
         log_success "Ollama present and executable"
     else
         log_error "Ollama missing in app bundle"; exit 1
@@ -1389,7 +1394,7 @@ sign_app_bundle() {
 
     # Sign the embedded Ollama helper app and all runtime Mach-O files.
     log_step "Signing embedded Ollama helper runtime..."
-    local ollama_helper_bundle="${APP_BUNDLE}/Contents/Resources/Ollama.app"
+    local ollama_helper_bundle="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
     local ollama_helper_macos="${ollama_helper_bundle}/Contents/MacOS"
     if [ -d "${ollama_helper_bundle}" ]; then
         sign_ollama_helper_runtime "${ollama_helper_macos}"

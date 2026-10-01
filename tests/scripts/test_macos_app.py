@@ -226,8 +226,7 @@ class MacOSAppTester:
         print("\n🤖 Testing Ollama Binary...")
 
         ollama_paths = [
-            "Contents/Resources/ollama",
-            "Contents/MacOS/ollama"
+            "Contents/Helpers/Ollama.app/Contents/MacOS/ollama",
         ]
 
         ollama_found = False

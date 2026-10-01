@@ -964,87 +964,29 @@ final class PythonBridgeService: ObservableObject {
 
     // MARK: - Ollama Binary Management
 
-    /// Resolves the path to the bundled Ollama executable.
+    /// Resolves the path to the bundled Ollama executable
+    /// (`Contents/Helpers/Ollama.app/Contents/MacOS/ollama`, see `OllamaHelperLocator`).
     private func resolveOllamaPath() -> String? {
-        let fileManager = FileManager.default
-
-        // Priority 1: Try bundled Ollama binary in Contents/MacOS (sibling to main executable)
-        // This is the correct location for executables in a Mac App Store bundle
-        if let executableURL = Bundle.main.executableURL {
-            let macosOllamaURL = executableURL.deletingLastPathComponent().appendingPathComponent(
-                "ollama",
-                isDirectory: false
-            )
-            bridgeLog("Checking for Ollama at: \(macosOllamaURL.path)", component: "Ollama")
-            if fileManager.fileExists(atPath: macosOllamaURL.path) {
-                bridgeLog("✅ Found Ollama at Contents/MacOS", component: "Ollama")
-                return macosOllamaURL.path
-            } else {
-                bridgeLog("ℹ️ Ollama not in Contents/MacOS (checking Resources)", component: "Ollama")
-            }
+        if let url = OllamaHelperLocator.executableURL() {
+            bridgeLog("✅ Found Ollama at \(url.path)", component: "Ollama")
+            return url.path
         }
-
-        // Priority 2: Fallback to Resources (legacy location)
-        if let resourceURL = Bundle.main.resourceURL {
-            let resourceOllamaURL = resourceURL.appendingPathComponent("ollama", isDirectory: false)
-            if fileManager.fileExists(atPath: resourceOllamaURL.path) {
-                return resourceOllamaURL.path
-            } else {
-                bridgeLog("❌ Bundled Ollama not found at MacOS or Resources", component: "Ollama")
-            }
-        } else {
-            bridgeLog("❌ Bundle resource path unavailable", component: "Ollama")
-        }
-
         // System Ollama fallback removed to ensure App Store compliance and robustness.
         // We must rely only on the bundled binary.
-
-        bridgeLog("❌ CRITICAL: No Ollama executable found in bundled resources.", component: "Ollama")
+        bridgeLog("❌ CRITICAL: No Ollama executable found in bundled helper.", component: "Ollama")
         return nil
     }
 
-    /// Async helper to prepare binary for execution (fix permissions)
+    /// Resolves the bundled helper and confirms it is executable.
     private func prepareOllamaBinary() async -> String? {
         guard let path = resolveOllamaPath() else { return nil }
-        await fixBinaryPermissions(at: URL(fileURLWithPath: path))
-
-        // After fixing permissions, verify it's executable
         if FileManager.default.isExecutableFile(atPath: path) {
             bridgeLog("Found bundled Ollama binary and confirmed executable: \(path)", component: "Ollama")
             return path
         } else {
-            bridgeLog("Bundled Ollama found but not executable even after fix attempt: \(path)", component: "Ollama")
+            bridgeLog("Bundled Ollama found but not executable: \(path)", component: "Ollama")
             return nil
         }
-    }
-
-    /// Attempts to remove quarantine attribute and ensure executable permissions
-    private func fixBinaryPermissions(at url: URL) async {
-        let path = url.path
-        let bundlePath = Bundle.main.bundleURL.standardizedFileURL.path
-        let targetPath = url.standardizedFileURL.path
-        if targetPath.hasPrefix(bundlePath + "/") {
-            bridgeLog("Skipping permission fix for bundled binary: \(path)", component: "Ollama")
-            return
-        }
-
-        await Task.detached(priority: .userInitiated) {
-            // 1. Remove quarantine attribute
-            let xattrProcess = Process()
-            xattrProcess.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
-            xattrProcess.arguments = ["-d", "com.apple.quarantine", path]
-            try? xattrProcess.run()
-            xattrProcess.waitUntilExit()
-
-            // 2. Ensure executable permission (chmod +x)
-            let chmodProcess = Process()
-            chmodProcess.executableURL = URL(fileURLWithPath: "/bin/chmod")
-            chmodProcess.arguments = ["+x", path]
-            try? chmodProcess.run()
-            chmodProcess.waitUntilExit()
-        }.value
-
-        bridgeLog("Attempted permission fix for: \(path)", component: "Ollama")
     }
 
     private func sanitizedProcessEnvironment() -> [String: String] {
