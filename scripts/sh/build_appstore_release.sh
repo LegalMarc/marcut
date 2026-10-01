@@ -889,6 +889,30 @@ build_swift_app() {
     cd "${ROOT_DIR}"
 }
 
+# SwiftPM resource bundles ship without an Info.plist; App Store validation and codesign
+# both want one on every nested bundle.
+write_resource_bundle_info_plist() {
+    local bundle="$1"
+    cat > "${bundle}/Info.plist" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}.resources</string>
+    <key>CFBundleName</key>
+    <string>${APP_NAME}_${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+</dict>
+</plist>
+PLISTEOF
+}
+
 # ===== CREATE APP BUNDLE =====
 create_app_bundle() {
     log_section "Creating App Bundle"
@@ -952,6 +976,7 @@ create_app_bundle() {
             cleanup_path "${bundle_target}/python_site"
         fi
         prune_resource_bundle_runtimes
+        write_resource_bundle_info_plist "${bundle_target}"
     else
         log_warning "Swift resource bundle not found; help/forensics content may be missing."
     fi
