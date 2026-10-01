@@ -8,8 +8,8 @@ Status: source-level review, GitHub governance setup, and final Developer ID art
 
 Release signing uses:
 
-- Main app entitlements: `build-scripts/Marcut.entitlements`
-- Ollama helper entitlements: `build-scripts/MarcutOllama.entitlements`
+- Main app entitlements: `Marcut.entitlements` (the `build-scripts/` copies were deleted on 2026-10-01, F13)
+- Ollama helper entitlements: `assets/MarcutOllama.entitlements`
 - Build script references: `scripts/sh/build_appstore_release.sh`
 
 Main app source entitlements currently contain:
@@ -25,7 +25,7 @@ Ollama helper release entitlements currently contain:
 - `com.apple.security.app-sandbox`
 - `com.apple.security.inherit`
 
-The broader development helper file `src/swift/MarcutApp/OllamaHelperService.entitlements` also includes network and user-selected file entitlements, but the release build script signs the helper with `build-scripts/MarcutOllama.entitlements`. This should be rechecked against the final built helper with `codesign -d --entitlements :-`.
+The broader development helper file `src/swift/MarcutApp/OllamaHelperService.entitlements` (deleted 2026-10-01, F13) also included network and user-selected file entitlements, but the release build script signs the helper with `assets/MarcutOllama.entitlements`. This should be rechecked against the final built helper with `codesign -d --entitlements :-`.
 
 No reviewed release entitlement source contains:
 

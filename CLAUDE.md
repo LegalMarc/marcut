@@ -12,7 +12,7 @@ Marcut is a local-first DOCX redaction tool that produces Microsoft Word documen
 
 ## Current Status (September 2026)
 
-Version `0.5.99`. The PythonKit + BeeWare architecture (see `docs/historical/claude_md_status_september_2024.md` for the original migration/debugging history) has been stable in production since; a real Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been built and verified end to end.
+Version `0.6.0`. The PythonKit + BeeWare architecture (see `docs/historical/claude_md_status_september_2024.md` for the original migration/debugging history) has been stable in production since; a real Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been built and verified end to end.
 
 The pre-public-beta remediation stack (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete: DOCX send-choice consolidation, remote-Ollama lockdown, owner-only report permissions, `--llm-detail` parity, GGUF/`--threads` forwarding, a cancellation/deadline system (`marcut/cancellation.py`), transactional artifact writes, model-download readiness checks, metadata/report size budgets, large-DOCX consistency-pass limits, fail-closed notarization, shipped-bundle SBOM coverage, and entitlement/governance verification.
 
@@ -134,8 +134,23 @@ bash scripts/release_preflight.sh
 # Application cert and notarization credentials at ~/.config/marcut/notarize.env)
 bash scripts/sh/build_devid_release.sh
 
-# Output: .marcut_artifacts/ignored-resources/MarcutApp-v<version>-AppStore.dmg
+# Output: .marcut_artifacts/ignored-resources/MarcutApp-v<version>-DeveloperID.dmg
+# (build and archive under .marcut_artifacts/ignored-resources/devid/)
+
+# Mac App Store build: signed with the "3rd Party Mac Developer Application"
+# identity from build-scripts/config.json plus the App Store provisioning
+# profile; produces a signed installer .pkg, never a DMG. Its build and archive
+# live under .../appstore/, separate from the Developer ID paths.
+bash scripts/sh/build_appstore_release.sh
+bash build-scripts/submit_appstore.sh --validate-only   # altool --validate-app, no upload
+# Output: .marcut_artifacts/ignored-resources/appstore/Archive/Exported/MarcutApp-v<version>-AppStore.pkg
 ```
+
+The Ollama helper ships as `Contents/Helpers/Ollama.app` (executable at
+`Contents/Helpers/Ollama.app/Contents/MacOS/ollama`), resolved in Swift through
+`OllamaHelperLocator`. Entitlement sources are `Marcut.entitlements` (app) and
+`assets/MarcutOllama.entitlements` (helper: sandbox + inherit only);
+`scripts/verify_entitlements.sh` asserts the exact sets.
 
 Canonical entrypoint for humans (menu-driven, not scriptable): `python3 build_tui.py`.
 

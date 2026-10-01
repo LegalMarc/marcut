@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.6.0
+
+2026-10-01. App Store readiness. Fixes from a deep audit of the packaging and signing pipeline; no change to redaction or metadata behavior. `CFBundleShortVersionString` and `CFBundleVersion` are both `0.6.0`.
+
+- **F5, signing**: nested code is signed inside-out with no `--deep` and no entitlements. The App Store build no longer stamps `com.apple.application-identifier` on every dylib, `.so` and framework; only the main app carries it, signed last.
+- **F6, helper location**: the Ollama helper moved from `Contents/Resources/Ollama.app` to `Contents/Helpers/Ollama.app` (`CFBundlePackageType` `APPL`, version strings synced to the app). The `Resources/ollama` symlink and the `Contents/MacOS` and `Resources` lookups are gone; Swift resolves it through `OllamaHelperLocator`.
+- **F7, size**: the Ollama runtime is thinned to arm64 (`lipo -thin`) and the seven x86_64-only `libggml-cpu-<isa>.so` variants are dropped. The `python3_embed` stub and `run_python.sh` are still bundled: the macOS E2E workflow runs the shipped `run_python.sh`.
+- **F8, supply chain**: the Ollama v0.23.2 archive is pinned by SHA-256 (the digest GitHub publishes for the asset); the build fails on mismatch.
+- **F4, channels**: Developer ID and App Store builds no longer share build, archive or output paths. The Developer ID artifact is `MarcutApp-v<ver>-DeveloperID.dmg`; the App Store artifact is a signed installer `MarcutApp-v<ver>-AppStore.pkg`. `build-scripts/submit_appstore.sh` gained `--validate-only` (`altool --validate-app`, no upload).
+- **F9**: removed the App Group container probes (no application-groups entitlement; the team changes on transfer). Overrides and logs use Application Support only.
+- **F10**: the SwiftPM resource bundle gets an `Info.plist` (`com.marclaw.marcutapp.resources`, `BNDL`).
+- **F11**: privacy manifest completed (DiskSpace E174.1, SystemBootTime 35F9.1, FileTimestamp 3B52.1) and `assets/PrivacyInfo.xcprivacy` made identical to the Swift resource copy.
+- **F12**: deleted dead subprocess code (`killOllamaProcesses`, the unreachable xattr/chmod path). `/usr/bin/unzip` and `lsof` remain.
+- **F13**: deleted the unused entitlement copies; `scripts/verify_entitlements.sh` now asserts the exact app and helper sets.
+- **F14**: App Store section in `docs/RELEASE_CHECKLIST.md`; corrected stale paths and the "No subprocess execution" claim in `docs/DEVELOPER_GUIDE.md`.
+
 ## 0.5.99
 
 Supersedes 0.5.98, which was tagged and built but never distributed (its notarization was blocked by an Apple agreement). Everything in the 0.5.98 section below applies, plus the 2026-09-22 work: the five metadata coverage gaps -- sub-document links (`clean_sub_documents`, off in `balanced`), OLE class ids, password-protected packages reported and refused with `PACKAGE_ENCRYPTED`, chartEx label text, and Lineage (identifiers compared across the documents of one run, a thirteenth Metadata Explorer section) -- and a fix for nested packages that kept their body rsids.

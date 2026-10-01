@@ -25,7 +25,7 @@ All Python execution **MUST** use:
 
 ### Core Design Principles
 MarcutApp must always be:
-- **App Store safe**: No subprocess execution, proper sandboxing
+- **App Store safe**: Proper sandboxing. The app launches exactly one bundled helper process, its embedded Ollama (`Contents/Helpers/Ollama.app`, sandbox + inherit entitlements), plus the sandbox-permitted system tools `/usr/bin/unzip` (DOCX integrity check) and `lsof` (port-conflict probe). No Python subprocesses
 - **Self-contained**: Works without user-installed Python or Ollama
 - **Apple Silicon native**: ARM64-optimized with no Rosetta dependency
 - **Robust**: Fail-fast error handling with comprehensive logging
