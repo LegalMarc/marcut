@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## 0.6.0
+
+2026-10-01. App Store readiness. Fixes from a deep audit of the packaging and signing pipeline; no change to redaction or metadata behavior. `CFBundleShortVersionString` and `CFBundleVersion` are both `0.6.0`.
+
+- **F5, signing**: nested code is signed inside-out with no `--deep` and no entitlements. The App Store build no longer stamps `com.apple.application-identifier` on every dylib, `.so` and framework; only the main app carries it, signed last.
+- **F6, helper location**: the Ollama helper moved from `Contents/Resources/Ollama.app` to `Contents/Helpers/Ollama.app` (`CFBundlePackageType` `APPL`, version strings synced to the app). The `Resources/ollama` symlink is gone; Swift resolves the helper through `OllamaHelperLocator` and the bundled Python CLI finds it first at `Contents/Helpers/Ollama.app/Contents/MacOS/ollama` (`preflight.find_ollama_binary`), with the older Resources lookups kept only as fallbacks.
+- **F7, size**: the Ollama runtime is thinned to arm64 (`lipo -thin`) and the seven x86_64-only `libggml-cpu-<isa>.so` variants are dropped. The `python3_embed` stub and `run_python.sh` are still bundled: the macOS E2E workflow runs the shipped `run_python.sh`.
+- **F8, supply chain**: the Ollama v0.23.2 archive is pinned by SHA-256 (the digest GitHub publishes for the asset); the build fails on mismatch.
+- **F4, channels**: Developer ID and App Store builds no longer share build, archive or output paths. The Developer ID artifact is `MarcutApp-v<ver>-DeveloperID.dmg`; the App Store artifact is a signed installer `MarcutApp-v<ver>-AppStore.pkg`. `build-scripts/submit_appstore.sh` gained `--validate-only` (`altool --validate-app`, no upload).
+- **Review follow-ups**: the Ollama `mlx_metal_v*` libraries are dropped from the helper (non-Mach-O xattr-sealed files; GGUF runs on ggml); the extracted Ollama runtime is stamped with the archive SHA-256 and re-extracted on mismatch; the SwiftPM build dir and Ollama runtime output are per channel; `.DS_Store` and `._*` files are deleted before signing; the App Store build fails if the profile-derived entitlements cannot be produced and `verify_entitlements.sh --appstore` requires the identifier entitlements on the app.
+- **Second review pass (N1-N7)**: the legacy PyInstaller setup paths (`setup_wizard.py`, `native_setup.py`) now exec the helper in place at `Helpers/Ollama.app/Contents/MacOS/ollama` instead of copying the executable away from its ggml libraries; the App Store build refuses a missing profile and a profile without the application/team identifier entitlements; `verify_entitlements.sh` lost a dead branch; the extraction stamp is removed on every `ensure_ollama_binary` failure path; a characterization test now asserts the cancellation handler was reached.
+- **F16, headless CLI cleanup**: `MarcutApp --diagnose`, `--redact`, `--download-model` and the other CLI modes stop the Ollama helper they launched before exiting (`PythonBridgeService.cancelAllProcesses()`, the same call the GUI quit path uses). Before, each run left an orphaned `ollama serve` holding the model and port 11434, and the next run lost about 10 seconds to stale `/api/version` timeouts. Manual check: run the built app with `--diagnose`, then `pgrep -lf "Helpers/Ollama.app/Contents/MacOS/ollama serve"` must show nothing from that build.
+- **F9**: removed the App Group container probes (no application-groups entitlement; the team changes on transfer). Overrides and logs use Application Support only.
+- **R13, overrides**: custom excluded-words and system-prompt overrides that an earlier Developer ID build may have saved in the shared group container are no longer read; re-save them in Settings if they are missing.
+- **F10**: the SwiftPM resource bundle gets an `Info.plist` (`com.marclaw.marcutapp.resources`, `BNDL`).
+- **F11**: privacy manifest completed (DiskSpace E174.1, SystemBootTime 35F9.1, FileTimestamp 3B52.1) and `assets/PrivacyInfo.xcprivacy` made identical to the Swift resource copy.
+- **F12**: deleted dead subprocess code (`killOllamaProcesses`, the unreachable xattr/chmod path). `/usr/bin/unzip` and `lsof` remain.
+- **F13**: deleted the unused entitlement copies; `scripts/verify_entitlements.sh` now asserts the exact app and helper sets.
+- **F14**: App Store section in `docs/RELEASE_CHECKLIST.md`; corrected stale paths and the "No subprocess execution" claim in `docs/DEVELOPER_GUIDE.md`.
+- **Dependency audit**: urllib3 bumped 2.7.0 to 2.8.0 (fixes GHSA-8988-9cw3-xx77, GHSA-gh4c-6fx4-qh6g, GHSA-vxq7-64xx-v4gw, PYSEC-2026-4175/4176/4177). It is a transitive dependency of `requests`, now pinned explicitly in `requirements-pinned.txt`; the bundled `python_site`, the SBOM and the help license list are updated.
+
 ## 0.5.99
 
 Supersedes 0.5.98, which was tagged and built but never distributed (its notarization was blocked by an Apple agreement). Everything in the 0.5.98 section below applies, plus the 2026-09-22 work: the five metadata coverage gaps -- sub-document links (`clean_sub_documents`, off in `balanced`), OLE class ids, password-protected packages reported and refused with `PACKAGE_ENCRYPTED`, chartEx label text, and Lineage (identifiers compared across the documents of one run, a thirteenth Metadata Explorer section) -- and a fix for nested packages that kept their body rsids.

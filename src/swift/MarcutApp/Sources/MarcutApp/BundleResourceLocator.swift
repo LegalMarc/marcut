@@ -58,3 +58,25 @@ enum BundleResourceLocator {
         return nil
     }
 }
+
+/// Location of the bundled Ollama helper app.
+///
+/// The helper ships as a nested app at `Contents/Helpers/Ollama.app`, with its
+/// executable at `Contents/Helpers/Ollama.app/Contents/MacOS/ollama`. That is
+/// the only location: App Store validation rejects nested apps under
+/// `Contents/Resources`, and the old `Resources/ollama` symlink is gone.
+/// `PythonBridge` and `EnvironmentDiagnosticsService` both resolve through
+/// here so the two cannot drift.
+enum OllamaHelperLocator {
+    static let helperBundleRelativePath = "Contents/Helpers/Ollama.app"
+    static let executableRelativePath = "Contents/Helpers/Ollama.app/Contents/MacOS/ollama"
+
+    /// Returns the helper executable inside `bundleURL`, or nil when it is absent.
+    static func executableURL(
+        bundleURL: URL = Bundle.main.bundleURL,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let candidate = bundleURL.appendingPathComponent(executableRelativePath, isDirectory: false)
+        return fileManager.fileExists(atPath: candidate.path) ? candidate : nil
+    }
+}

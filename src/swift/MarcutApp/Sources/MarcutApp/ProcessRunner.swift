@@ -41,6 +41,13 @@ final class ProcessRunner {
     /// it is owned by the view model and never reaches back into this one.
     private let metadataInventoryStore: MetadataInventoryStore
 
+    /// Test seam: how many completion tasks have reached the point in `awaitPythonOutcome`
+    /// where their cancellation handler is installed. The runner call is recorded before the
+    /// detached completion task even starts, so observing the runner call alone does not tell a
+    /// test that `stopProcessing()`'s `task.cancel()` will hit the handler (cancel-then-clear)
+    /// rather than the already-cancelled early return (clear-then-cancel).
+    private(set) var outcomeAwaitCount = 0
+
     private let runnerProvider: () -> (any RedactionRunning)?
     private let settingsProvider: () -> RedactionSettings
     private let itemsProvider: () -> [DocumentItem]
@@ -1177,7 +1184,10 @@ final class ProcessRunner {
         }
 
         return await withTaskCancellationHandler {
-            await resultTask.value
+            // The cancellation handler is installed by this point, so a `Task.cancel()` from here
+            // on runs `onCancel` synchronously inside that call. See `outcomeAwaitCount`.
+            outcomeAwaitCount += 1
+            return await resultTask.value
         } onCancel: {
             resultTask.cancel()
             runner.cancelCurrentOperation(source: "awaitPythonOutcome_taskCancelled")

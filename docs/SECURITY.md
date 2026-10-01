@@ -81,7 +81,7 @@ Malicious ZIP archives can contain paths like `../../../etc/passwd` to overwrite
 
 ### App Sandbox Compliance
 
-**File**: `MarcutApp.entitlements`
+**File**: `Marcut.entitlements` (helper: `assets/MarcutOllama.entitlements`; both asserted by `scripts/verify_entitlements.sh`)
 
 The macOS App Sandbox restricts what the application can access.
 

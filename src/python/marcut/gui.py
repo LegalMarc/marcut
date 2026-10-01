@@ -329,20 +329,20 @@ class MarcutGUI:
         # Try PyInstaller macOS app layout first
         try:
             exe = sys.executable  # In a bundled app, this is .../Contents/MacOS/Marcut
-            resources_dir = os.path.abspath(os.path.join(os.path.dirname(exe), '..', 'Resources'))
-            cand = os.path.join(resources_dir, 'ollama', 'ollama')
+            contents_dir = os.path.abspath(os.path.join(os.path.dirname(exe), '..'))
+            cand = os.path.join(contents_dir, 'Helpers', 'Ollama.app', 'Contents', 'MacOS', 'ollama')
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                print(f"Found embedded Ollama (Resources): {cand}")
+                print(f"Found embedded Ollama (Helpers): {cand}")
                 return cand
         except Exception as e:
-            print(f"Embedded search (Resources) failed: {e}")
+            print(f"Embedded search (Helpers/Ollama.app) failed: {e}")
         
         # Check for embedded Ollama near this file (when running from source)
         try:
             current_dir = os.path.dirname(os.path.abspath(__file__))
             potential_paths = [
-                os.path.join(current_dir, '..', '..', 'Resources', 'ollama', 'ollama'),
-                os.path.join(current_dir, '..', 'Resources', 'ollama', 'ollama')
+                os.path.join(current_dir, '..', '..', 'Helpers', 'Ollama.app', 'Contents', 'MacOS', 'ollama'),
+                os.path.join(current_dir, '..', 'Helpers', 'Ollama.app', 'Contents', 'MacOS', 'ollama')
             ]
             for path in potential_paths:
                 abs_path = os.path.abspath(path)

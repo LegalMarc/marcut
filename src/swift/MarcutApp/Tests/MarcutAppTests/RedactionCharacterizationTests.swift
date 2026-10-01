@@ -511,13 +511,17 @@ final class RedactionCharacterizationTests: XCTestCase {
             vm.settings.mode = .rules
             let runTask = Task { await vm.processAllDocuments(to: dir) }
 
+            // Wait for the completion task to be suspended inside its cancellation handler, not
+            // merely for the runner call: otherwise stop can win the race and the late
+            // `awaitPythonOutcome_taskCancelled` cancel lands after `stopProcessing`'s clear.
             var iterations = 0
-            while !recorder.events.contains(where: { $0.method == "runEnhancedOllamaWithProgress" }),
-                  iterations < 400
-            {
+            while vm.processRunner.outcomeAwaitCount == 0, iterations < 400 {
                 try? await Task.sleep(nanoseconds: 5_000_000)
                 iterations += 1
             }
+            XCTAssertGreaterThan(
+                vm.processRunner.outcomeAwaitCount, 0,
+                "completion task never reached the cancellation handler")
 
             vm.stopProcessing()
             await gate.open()

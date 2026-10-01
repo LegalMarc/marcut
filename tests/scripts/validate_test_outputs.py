@@ -308,7 +308,7 @@ class TestOutputValidator:
             validation["issues"].append("Python.framework not found or incomplete")
 
         # Check Ollama binary
-        ollama_paths = ["Contents/Resources/ollama", "Contents/MacOS/ollama"]
+        ollama_paths = ["Contents/Helpers/Ollama.app/Contents/MacOS/ollama"]
         ollama_found = False
 
         for rel_path in ollama_paths:

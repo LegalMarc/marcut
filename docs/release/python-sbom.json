@@ -278,12 +278,12 @@
       "properties": [
         {
           "name": "marcut:source",
-          "value": "src/swift/MarcutApp/Sources/MarcutApp/python_site/urllib3-2.7.0.dist-info/METADATA"
+          "value": "src/swift/MarcutApp/Sources/MarcutApp/python_site/urllib3-2.8.0.dist-info/METADATA"
         }
       ],
-      "purl": "pkg:pypi/urllib3@2.7.0",
+      "purl": "pkg:pypi/urllib3@2.8.0",
       "type": "library",
-      "version": "2.7.0"
+      "version": "2.8.0"
     }
   ],
   "metadata": {
@@ -301,9 +301,9 @@
         "value": "SwiftPM Git revisions, BeeWare Python framework, and embedded Ollama require manual release review unless external scanner support is added."
       }
     ],
-    "timestamp": "2026-09-22T18:22:09.528807Z"
+    "timestamp": "2026-10-01T21:17:15.283988Z"
   },
-  "serialNumber": "urn:uuid:1e2d3201-8e19-4ad4-b3bb-8c4d4cf2f0cc",
+  "serialNumber": "urn:uuid:6ec60ea8-5aa0-4019-989a-f01717603f7d",
   "specVersion": "1.5",
   "version": 1
 }

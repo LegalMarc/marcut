@@ -2,7 +2,7 @@
 
 Local-first DOCX redaction that produces Microsoft Word documents with track changes. Uses a mandatory hybrid approach (rules + LLM) plus an optional enhanced two-pass LLM validation for high precision.
 
-**Status**: Public-beta hardening (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete for version `0.5.99`. A Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been produced and verified (`docs/release/entitlement_governance_verification.md`); remaining pre-release steps are the manual RELEASE_CHECKLIST.md walkthrough (Quick Look launch, functionality spot-check).
+**Status**: Public-beta hardening (T0-T14, see `docs/backlog/pre_public_beta_audit_remediation_2026-05-13.md`) is complete for version `0.6.0`. A Developer ID signed, notarized, stapled, Gatekeeper-verified DMG has been produced and verified (`docs/release/entitlement_governance_verification.md`); remaining pre-release steps are the manual RELEASE_CHECKLIST.md walkthrough (Quick Look launch, functionality spot-check).
 
 Important: LLM detection is REQUIRED for legal documents. Rules alone miss names and organizations.
 
@@ -11,13 +11,13 @@ Important: LLM detection is REQUIRED for legal documents. Rules alone miss names
 - Rule-based detection for structured PII (emails, phones, dates, money, credit cards with Luhn, URLs, IP)
 - Enhanced two-pass LLM pipeline for names/organizations with selective validation
 - Simple CLI and sample scripts
-- Native macOS SwiftUI app with embedded Ollama. The current configured release target is `MarcutApp-v0.5.99-AppStore.dmg`.
+- Native macOS SwiftUI app with embedded Ollama. The current configured release target is `MarcutApp-v0.6.0-DeveloperID.dmg`.
 
 ## Quick start
 
 ### macOS App (Recommended)
 
-For a notarized release, download and open the current `MarcutApp-v<version>-AppStore.dmg`, then drag the app to Applications. The app includes embedded Ollama and manages local processing automatically.
+For a notarized release, download and open the current `MarcutApp-v<version>-DeveloperID.dmg`, then drag the app to Applications. The app includes embedded Ollama and manages local processing automatically.
 
 ### Command Line
 
@@ -85,6 +85,6 @@ Batch processing and configurable thresholds (confidence, temperature, chunk siz
 - Use the Full Release workflow: `python3 build_tui.py` → Build Workflows → **Full Release Build (Clean & Archive)**.
 - Prereqs: Developer ID Application certificate installed; notarization credentials saved to `~/.config/marcut/notarize.env` (either App Store Connect API key: `ASC_API_KEY_ID/ISSUER/BASE64` or Apple ID + app-specific password).
 - The build signs the DMG, submits for notarization, staples the ticket, and then the bundle audit runs Gatekeeper on the notarized DMG.
-- Verify locally before sharing: `xcrun stapler validate MarcutApp-v<ver>-AppStore.dmg` and `spctl -a -t open --context context:primary-signature -v MarcutApp-v<ver>-AppStore.dmg` should both report accepted/notarized Developer ID status. Public distribution must not use `MARCUT_ALLOW_NOTARIZATION_SKIP=1`; that override is for local/test builds only.
+- Verify locally before sharing: `xcrun stapler validate MarcutApp-v<ver>-DeveloperID.dmg` and `spctl -a -t open --context context:primary-signature -v MarcutApp-v<ver>-DeveloperID.dmg` should both report accepted/notarized Developer ID status. Public distribution must not use `MARCUT_ALLOW_NOTARIZATION_SKIP=1`; that override is for local/test builds only.
 
 See docs/USER_GUIDE.md and docs/DEVELOPER_GUIDE.md for details.

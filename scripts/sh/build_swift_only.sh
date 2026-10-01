@@ -757,7 +757,7 @@ EOF
     fi
 
     if [ -n "${OLLAMA_BINARY}" ] && [ -x "${OLLAMA_BINARY}" ]; then
-        local helper_bundle="${APP_BUNDLE}/Contents/Resources/Ollama.app"
+        local helper_bundle="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
         local helper_macos="${helper_bundle}/Contents/MacOS"
         local helper_info="${helper_bundle}/Contents/Info.plist"
 
@@ -783,13 +783,12 @@ EOF
     <key>CFBundleVersion</key>
     <string>1.0</string>
     <key>CFBundlePackageType</key>
-    <string>BNDL</string>
+    <string>APPL</string>
 </dict>
 </plist>
 EOF
         fi
 
-        ln -fsh "Ollama.app/Contents/MacOS/ollama" "${APP_BUNDLE}/Contents/Resources/ollama"
     fi
 
     # Ensure Finder shows the bundle as freshly updated
@@ -812,9 +811,7 @@ step_sign_components() {
     }
 
     ENTITLEMENTS_CANDIDATES=(
-        "${SWIFT_PROJECT_DIR}/MarcutApp.entitlements"
-        "${REPO_ROOT}/src/swift/MarcutApp/MarcutApp.entitlements"
-        "MarcutApp.entitlements"
+        "${REPO_ROOT}/Marcut.entitlements"
         "Marcut.entitlements"
     )
 
@@ -836,11 +833,17 @@ step_sign_components() {
         exit 1
     fi
 
-    if [ -f "${APP_BUNDLE}/Contents/Resources/Ollama.app/Contents/MacOS/ollama" ]; then
+    if [ -f "${APP_BUNDLE}/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" ]; then
         codesign --force --sign "${SIGN_IDENTITY}" --timestamp --options runtime \
             --entitlements "${OLLAMA_ENTITLEMENTS}" \
-            "${APP_BUNDLE}/Contents/Resources/Ollama.app/Contents/MacOS/ollama"
-        sign_with_id "${APP_BUNDLE}/Contents/Resources/Ollama.app"
+            "${APP_BUNDLE}/Contents/Helpers/Ollama.app/Contents/MacOS/ollama"
+        if [ "${SIGN_IDENTITY}" = "-" ] || [ -z "${SIGN_IDENTITY}" ]; then
+            codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${OLLAMA_ENTITLEMENTS}" \
+                "${APP_BUNDLE}/Contents/Helpers/Ollama.app"
+        else
+            codesign --force --sign "${SIGN_IDENTITY}" --timestamp --options runtime \
+                --entitlements "${OLLAMA_ENTITLEMENTS}" "${APP_BUNDLE}/Contents/Helpers/Ollama.app"
+        fi
     fi
 
     if [ -d "${APP_BUNDLE}/Contents/Frameworks" ]; then

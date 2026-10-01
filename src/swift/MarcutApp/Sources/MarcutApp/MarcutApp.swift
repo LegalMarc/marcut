@@ -296,8 +296,18 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         activationObservers.append(contentsOf: [didBecome, didResign])
     }
 
+    /// Runs a headless CLI mode, then stops the Ollama helper this process launched (success or
+    /// failure). `cancelAllProcesses()` only terminates the process this app started, so a
+    /// helper owned by someone else is never touched. Both `Main.swift` and the delegate call this.
     @MainActor
     func runCLIMode(args: [String]) async -> Bool {
+        let ok = await runCLIModeBody(args: args)
+        PythonBridgeService.shared.cancelAllProcesses()
+        return ok
+    }
+
+    @MainActor
+    private func runCLIModeBody(args: [String]) async -> Bool {
         print("🚀 MarcutApp CLI Mode")
         print("=====================================")
 

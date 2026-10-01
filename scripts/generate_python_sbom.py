@@ -140,7 +140,7 @@ def _python_framework_component(bundle_root: Path | None) -> dict[str, Any]:
 def _ollama_component(bundle_root: Path | None) -> dict[str, Any]:
     candidates = []
     if bundle_root:
-        candidates.append(bundle_root / "Contents/Resources/ollama")
+        candidates.append(bundle_root / "Contents/Helpers/Ollama.app/Contents/MacOS/ollama")
     for path in candidates:
         if not path.exists() or not path.is_file():
             continue

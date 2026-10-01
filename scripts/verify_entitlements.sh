@@ -1,35 +1,115 @@
 #!/usr/bin/env bash
+# Assert the exact entitlement sets of a built MarcutApp.app and its Ollama helper.
+#
+#   app    = app-sandbox, files.user-selected.read-write, files.bookmarks.app-scope,
+#            network.client, network.server
+#            (+ com.apple.application-identifier and com.apple.developer.team-identifier,
+#             only in App Store mode)
+#   helper = app-sandbox + inherit, nothing else
+#
+# App Store mode is selected with --appstore, or detected from
+# Contents/embedded.provisionprofile.
+#
+# Usage: scripts/verify_entitlements.sh [--appstore] /path/to/MarcutApp.app [helper.app]
 set -euo pipefail
 
-APP_BUNDLE=${1:?"Usage: scripts/verify_entitlements.sh /path/to/MarcutApp.app [helper.app]"}
-HELPER_BUNDLE=${2:-"${APP_BUNDLE}/Contents/Resources/Ollama.app"}
+APPSTORE_MODE=0
+if [ "${1:-}" = "--appstore" ]; then
+  APPSTORE_MODE=1
+  shift
+fi
 
+APP_BUNDLE=${1:?"Usage: scripts/verify_entitlements.sh [--appstore] /path/to/MarcutApp.app [helper.app]"}
+HELPER_BUNDLE=${2:-"${APP_BUNDLE}/Contents/Helpers/Ollama.app"}
+
+if [ -f "${APP_BUNDLE}/Contents/embedded.provisionprofile" ]; then
+  APPSTORE_MODE=1
+fi
+
+APP_EXPECTED=(
+  "com.apple.security.app-sandbox"
+  "com.apple.security.files.user-selected.read-write"
+  "com.apple.security.files.bookmarks.app-scope"
+  "com.apple.security.network.client"
+  "com.apple.security.network.server"
+)
+APP_STORE_ONLY=(
+  "com.apple.application-identifier"
+  "com.apple.developer.team-identifier"
+)
+HELPER_EXPECTED=(
+  "com.apple.security.app-sandbox"
+  "com.apple.security.inherit"
+)
+
+# Prints the sorted entitlement key set of a signed bundle, one per line.
+entitlement_keys() {
+  codesign -d --entitlements :- "$1" 2>/dev/null | python3 -c '
+import plistlib, sys
+raw = sys.stdin.buffer.read()
+start = raw.find(b"<?xml")
+if start < 0:
+    sys.exit(3)
+for key in sorted(plistlib.loads(raw[start:])):
+    print(key)
+'
+}
+
+# check_entitlements <label> <bundle> <expected...>
 check_entitlements() {
-  local label="$1"
-  local bundle="$2"
+  local label="$1" bundle="$2"
+  shift 2
+  local -a expected=("$@")
   if [ ! -e "$bundle" ]; then
-    echo "ENTITLEMENTS: SKIP ${label} (${bundle} not found)"
-    return 0
+    echo "ENTITLEMENTS: FAILED (${label} not found at ${bundle})" >&2
+    return 1
   fi
   echo "ENTITLEMENTS: ${label} ${bundle}"
-  local output
-  output="$(codesign -d --entitlements :- "$bundle" 2>/dev/null || true)"
-  if [ -z "$output" ]; then
+  local actual
+  if ! actual="$(entitlement_keys "$bundle")" || [ -z "$actual" ]; then
     echo "ENTITLEMENTS: FAILED (${label} has no readable entitlements)" >&2
     return 1
   fi
-  printf '%s\n' "$output"
-  for forbidden in \
-    "com.apple.security.cs.disable-library-validation" \
-    "com.apple.security.cs.allow-jit" \
-    "com.apple.security.get-task-allow"; do
-    if printf '%s\n' "$output" | grep -q "$forbidden"; then
-      echo "ENTITLEMENTS: FAILED (${label} contains forbidden entitlement ${forbidden})" >&2
-      return 1
-    fi
-  done
+  printf '  %s\n' $actual
+
+  local want
+  want="$(printf '%s\n' "${expected[@]}" | sort)"
+  local extra missing
+  extra="$(comm -13 <(printf '%s\n' "$want") <(printf '%s\n' "$actual"))"
+  missing="$(comm -23 <(printf '%s\n' "$want") <(printf '%s\n' "$actual"))"
+  local failed=0
+  if [ -n "$extra" ]; then
+    echo "ENTITLEMENTS: FAILED (${label} has unexpected entitlements: $(echo "$extra" | tr '\n' ' '))" >&2
+    failed=1
+  fi
+  if [ -n "$missing" ]; then
+    echo "ENTITLEMENTS: FAILED (${label} is missing entitlements: $(echo "$missing" | tr '\n' ' '))" >&2
+    failed=1
+  fi
+  return "$failed"
 }
 
-check_entitlements "app" "$APP_BUNDLE"
-check_entitlements "ollama-helper" "$HELPER_BUNDLE"
-echo "ENTITLEMENTS: OK"
+status=0
+if [ "$APPSTORE_MODE" = "1" ]; then
+  # App Store mode REQUIRES the identifier entitlements on the main app.
+  check_entitlements "app" "$APP_BUNDLE" "${APP_EXPECTED[@]}" "${APP_STORE_ONLY[@]}" || status=1
+else
+  check_entitlements "app" "$APP_BUNDLE" "${APP_EXPECTED[@]}" || status=1
+fi
+check_entitlements "ollama-helper" "$HELPER_BUNDLE" "${HELPER_EXPECTED[@]}" || status=1
+
+# The App Store rejects application-identifier on nested code: nothing under Frameworks may
+# carry entitlements at all.
+if [ -d "${APP_BUNDLE}/Contents/Frameworks" ]; then
+  while IFS= read -r nested; do
+    if codesign -d --entitlements :- "$nested" 2>/dev/null | grep -q "<key>"; then
+      echo "ENTITLEMENTS: FAILED (nested code ${nested} carries entitlements)" >&2
+      status=1
+    fi
+  done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" -o -path "*/Versions/*/Python" \) 2>/dev/null)
+fi
+
+if [ "$status" -eq 0 ]; then
+  echo "ENTITLEMENTS: OK"
+fi
+exit "$status"

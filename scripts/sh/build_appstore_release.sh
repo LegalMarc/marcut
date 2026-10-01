@@ -1,8 +1,17 @@
 #!/bin/bash
 #
 # MarcutApp - App Store Distribution Build Script
-# Creates an App Store archive + signed DMG.
-# Notarization is only valid with a Developer ID Application cert (direct distribution).
+# One script, two channels, chosen by the signing identity:
+#
+#   * App Store (identity "3rd Party Mac Developer Application" / "Apple Distribution"):
+#     archive under appstore/, then a signed installer .pkg
+#     (MarcutApp-v<ver>-AppStore.pkg) via build-scripts/submit_appstore.sh. No DMG.
+#   * Developer ID (identity "Developer ID Application"): build and archive under
+#     devid/, then a signed DMG (MarcutApp-v<ver>-DeveloperID.dmg).
+#
+# The two channels never share a build, archive, SwiftPM or Ollama-runtime output path, so one
+# cannot overwrite the other. Only build_cache (downloaded archives, verified by SHA-256 and
+# stamped when extracted) is shared. Notarization is only valid with a Developer ID Application cert.
 #
 set -euo pipefail
 
@@ -51,7 +60,7 @@ emit("CUSTOM_SIGN_IDENTITY", "custom_sign_identity")
 emit("SWIFT_PROJECT_DIR", "swift_project_dir", is_path=True)
 emit("APPSTORE_ARCHIVE_ROOT", "appstore_archive_root", is_path=True)
 emit("APPSTORE_BUILD_ROOT", "appstore_build_root", is_path=True)
-emit("SWIFT_BUILD_DIR", "swift_build_dir", is_path=True)
+# swift_build_dir is deliberately not read from config: the SwiftPM build dir is per channel.
 emit("FINAL_DMG", "final_dmg", is_path=True)
 emit("OLLAMA_ENTITLEMENTS", "ollama_entitlements", is_path=True)
 emit("ASSETS_DIR", "assets_dir", is_path=True)
@@ -79,12 +88,25 @@ AUTO_BUMP_BUILD_NUMBER="${AUTO_BUMP_BUILD_NUMBER:-false}"
 # Ollama configuration
 OLLAMA_VERSION="0.23.2"
 OLLAMA_DOWNLOAD_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}/ollama-darwin.tgz"
+# SHA-256 of ollama-darwin.tgz for v${OLLAMA_VERSION}, identical to the digest GitHub publishes
+# for that release asset. Bump this together with OLLAMA_VERSION; the build fails on mismatch.
+OLLAMA_ARCHIVE_SHA256="87042bbc7973c84b4fa8a6b13c9cf3a3f6dda06e7829714644c43a7f93fc4bb1"
 
 cd "$ROOT_DIR"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${ROOT_DIR}/.marcut_artifacts/ignored-resources}"
-BUILD_DIR="${APPSTORE_BUILD_ROOT:-${OUTPUT_ROOT}/build}"
-ARCHIVE_DIR="${APPSTORE_ARCHIVE_ROOT:-${OUTPUT_ROOT}/archive}"
-SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR:-${OUTPUT_ROOT}/builds/swiftpm}"
+if [[ "${DEVELOPER_ID}" == "3rd Party Mac Developer Application"* || "${DEVELOPER_ID}" == "Apple Distribution"* ]]; then
+    DISTRIBUTION_CHANNEL="appstore"
+    BUILD_DIR="${APPSTORE_BUILD_ROOT:-${OUTPUT_ROOT}/appstore/build}"
+    ARCHIVE_DIR="${APPSTORE_ARCHIVE_ROOT:-${OUTPUT_ROOT}/appstore/Archive}"
+    APPSTORE_DEFAULT_ARCHIVE="${APPSTORE_DEFAULT_ARCHIVE:-${APP_NAME}-AppStore}"
+else
+    DISTRIBUTION_CHANNEL="devid"
+    BUILD_DIR="${OUTPUT_ROOT}/devid/build"
+    ARCHIVE_DIR="${OUTPUT_ROOT}/devid/Archive"
+    APPSTORE_DEFAULT_ARCHIVE="${APP_NAME}-DeveloperID"
+fi
+SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR:-${OUTPUT_ROOT}/${DISTRIBUTION_CHANNEL}/swiftpm}"
+OLLAMA_BINARIES_DIR="${OUTPUT_ROOT}/${DISTRIBUTION_CHANNEL}/binaries"
 SWIFT_PROJECT_DIR="${SWIFT_PROJECT_DIR:-${ROOT_DIR}/src/swift/MarcutApp}"
 PYTHON_SITE_SOURCE="${PYTHON_SITE_SOURCE:-${SWIFT_PROJECT_DIR}/Sources/MarcutApp/python_site}"
 PYTHON_SITE_REPO_SOURCE="${PYTHON_SITE_REPO_SOURCE:-${ROOT_DIR}/src/python/marcut}"
@@ -93,7 +115,7 @@ PYTHON_STUB_SOURCE="${PYTHON_STUB_SOURCE:-${ROOT_DIR}/build-scripts/resources/py
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 ARCHIVE_NAME="${APPSTORE_DEFAULT_ARCHIVE:-${APP_NAME}}"
 ARCHIVE_PATH="${ARCHIVE_DIR}/${ARCHIVE_NAME}.xcarchive"
-DMG_NAME="${APP_NAME}-v${VERSION}-AppStore"
+DMG_NAME="${APP_NAME}-v${VERSION}-DeveloperID"
 FINAL_DMG="${FINAL_DMG:-${OUTPUT_ROOT}/${DMG_NAME}.dmg}"
 VOLUME_NAME="${APP_NAME}"
 ENTITLEMENTS="${ROOT_DIR}/Marcut.entitlements"
@@ -534,12 +556,12 @@ prepare_signing_entitlements() {
         return
     fi
     if [ -z "${APPSTORE_PROFILE}" ] || [ ! -f "${APPSTORE_PROFILE}" ]; then
-        log_warning "App Store provisioning profile missing; using base entitlements."
-        return
+        log_error "App Store provisioning profile missing; refusing to sign with base entitlements."
+        exit 1
     fi
     if ! command -v python3 >/dev/null 2>&1; then
-        log_warning "python3 not available; using base entitlements."
-        return
+        log_error "python3 not available; cannot derive App Store entitlements."
+        exit 1
     fi
     local ent_path="${OUTPUT_ROOT}/appstore/entitlements.appstore.plist"
     mkdir -p "$(dirname "${ent_path}")"
@@ -557,8 +579,10 @@ profile = plistlib.loads(profile_xml)
 profile_entitlements = profile.get("Entitlements", {})
 
 for key in ("com.apple.application-identifier", "com.apple.developer.team-identifier"):
-    if key in profile_entitlements:
-        entitlements[key] = profile_entitlements[key]
+    if key not in profile_entitlements:
+        sys.stderr.write("Provisioning profile is missing %s\n" % key)
+        sys.exit(1)
+    entitlements[key] = profile_entitlements[key]
 
 with open(out_path, "wb") as f:
     plistlib.dump(entitlements, f)
@@ -567,8 +591,44 @@ PY
         SIGN_ENTITLEMENTS="${ent_path}"
         log_info "Using App Store entitlements: ${SIGN_ENTITLEMENTS}"
     else
-        log_warning "Failed to derive App Store entitlements; using base entitlements."
+        log_error "Failed to derive App Store entitlements from the provisioning profile."
+        exit 1
     fi
+}
+
+# Reduces the Ollama runtime to arm64: thins universal Mach-O files with `lipo -thin arm64`
+# and removes Mach-O files that have no arm64 slice (the x86_64-only libggml-cpu-<isa>.so
+# variants, which are dead weight on Apple Silicon). Never used on the Python framework.
+thin_ollama_runtime() {
+    local root="$1"
+    local path archs tmp thinned=0 removed=0
+    while IFS= read -r path; do
+        archs="$(lipo -archs "${path}" 2>/dev/null || true)"
+        [ -z "${archs}" ] && continue
+        case " ${archs} " in
+            *" arm64 "*)
+                if [ "${archs}" != "arm64" ]; then
+                    tmp="${path}.thin.$$"
+                    lipo -thin arm64 "${path}" -output "${tmp}"
+                    chmod 755 "${tmp}"
+                    mv -f "${tmp}" "${path}"
+                    thinned=$((thinned + 1))
+                fi
+                ;;
+            *)
+                rm -f "${path}"
+                removed=$((removed + 1))
+                ;;
+        esac
+    done < <(find "${root}" -type f -print)
+    # The MLX Metal libraries are non-Mach-O files sealed by xattr signatures; they ride in a pkg
+    # as AppleDouble files and can break the helper seal. Marcut runs GGUF through ggml, not MLX.
+    local mlx_dirs
+    mlx_dirs="$(find "${root}" -type d -name 'mlx_metal_v*' -print)"
+    if [ -n "${mlx_dirs}" ]; then
+        while IFS= read -r path; do rm -rf "${path}"; done <<< "${mlx_dirs}"
+    fi
+    log_success "Ollama runtime thinned to arm64 (${thinned} thinned, ${removed} x86_64-only removed)"
 }
 
 ensure_ollama_binary() {
@@ -577,26 +637,42 @@ ensure_ollama_binary() {
     local cache_dir="${OUTPUT_ROOT}/build_cache"
     local cached_archive="${cache_dir}/ollama-${OLLAMA_VERSION}-darwin.tgz"
     local extracted_dir="${cache_dir}/ollama-${OLLAMA_VERSION}-darwin-runtime"
-    local output_binary="${OUTPUT_ROOT}/binaries/ollama_binary"
-    local output_runtime_dir="${OUTPUT_ROOT}/binaries/ollama_runtime"
+    local output_binary="${OLLAMA_BINARIES_DIR}/ollama_binary"
+    local output_runtime_dir="${OLLAMA_BINARIES_DIR}/ollama_runtime"
 
     mkdir -p "${cache_dir}"
     mkdir -p "$(dirname "${output_binary}")"
 
-    if [ ! -x "${extracted_dir}/ollama" ]; then
-        if [ ! -f "${cached_archive}" ]; then
-            log_step "Downloading Ollama ${OLLAMA_VERSION} (arm64)..."
-            curl -L -o "${cached_archive}.tmp" "${OLLAMA_DOWNLOAD_URL}"
-            mv "${cached_archive}.tmp" "${cached_archive}"
-            log_success "Downloaded Ollama archive"
-        else
-            log_info "Using cached Ollama archive at ${cached_archive}"
-        fi
+    if [ ! -f "${cached_archive}" ]; then
+        log_step "Downloading Ollama ${OLLAMA_VERSION}..."
+        curl -fL -o "${cached_archive}.tmp" "${OLLAMA_DOWNLOAD_URL}"
+        mv "${cached_archive}.tmp" "${cached_archive}"
+        log_success "Downloaded Ollama archive"
+    else
+        log_info "Using cached Ollama archive at ${cached_archive}"
+    fi
 
+    local actual_sha
+    actual_sha="$(shasum -a 256 "${cached_archive}" | awk '{print $1}')"
+    if [ "${actual_sha}" != "${OLLAMA_ARCHIVE_SHA256}" ]; then
+        log_error "Ollama archive SHA-256 mismatch for v${OLLAMA_VERSION}"
+        log_info "  expected: ${OLLAMA_ARCHIVE_SHA256}"
+        log_info "  actual:   ${actual_sha}"
+        cleanup_path "${cached_archive}"
         cleanup_path "${extracted_dir}"
+        exit 1
+    fi
+    log_success "Ollama archive SHA-256 verified"
+
+    local extracted_stamp="${extracted_dir}.sha256"
+    if [ ! -x "${extracted_dir}/ollama" ] || [ ! -f "${extracted_stamp}" ] \
+        || [ "$(cat "${extracted_stamp}" 2>/dev/null)" != "${OLLAMA_ARCHIVE_SHA256}" ]; then
+        cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         mkdir -p "${extracted_dir}"
         log_step "Extracting Ollama runtime..."
         tar -xzf "${cached_archive}" -C "${extracted_dir}"
+        printf '%s\n' "${OLLAMA_ARCHIVE_SHA256}" > "${extracted_stamp}"
         log_success "Extracted Ollama runtime"
     else
         log_info "Using cached Ollama runtime at ${extracted_dir}"
@@ -605,6 +681,7 @@ ensure_ollama_binary() {
     if [ ! -x "${extracted_dir}/ollama" ]; then
         log_error "Ollama executable missing from extracted runtime"
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -614,7 +691,9 @@ ensure_ollama_binary() {
     mkdir -p "${output_runtime_dir}"
     ditto "${extracted_dir}" "${output_runtime_dir}"
 
-    cp "${extracted_dir}/ollama" "${output_binary}"
+    thin_ollama_runtime "${output_runtime_dir}"
+
+    cp "${output_runtime_dir}/ollama" "${output_binary}"
     chmod 755 "${output_binary}"
     chmod 755 "${output_runtime_dir}/ollama"
     clear_quarantine "${output_runtime_dir}"
@@ -625,6 +704,7 @@ ensure_ollama_binary() {
         log_error "Downloaded Ollama binary size (${binary_size}) looks invalid"
         log_info "Removing cached runtime so next run re-downloads..."
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -633,6 +713,7 @@ ensure_ollama_binary() {
     if ! file "${output_binary}" | grep -q "Mach-O"; then
         log_error "Downloaded Ollama binary is not a Mach-O executable"
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         cleanup_path "${output_binary}"
         cleanup_path "${output_runtime_dir}"
         exit 1
@@ -844,6 +925,30 @@ build_swift_app() {
     cd "${ROOT_DIR}"
 }
 
+# SwiftPM resource bundles ship without an Info.plist; App Store validation and codesign
+# both want one on every nested bundle.
+write_resource_bundle_info_plist() {
+    local bundle="$1"
+    cat > "${bundle}/Info.plist" <<PLISTEOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>${BUNDLE_ID}.resources</string>
+    <key>CFBundleName</key>
+    <string>${APP_NAME}_${APP_NAME}</string>
+    <key>CFBundlePackageType</key>
+    <string>BNDL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>${BUILD_NUMBER}</string>
+</dict>
+</plist>
+PLISTEOF
+}
+
 # ===== CREATE APP BUNDLE =====
 create_app_bundle() {
     log_section "Creating App Bundle"
@@ -907,6 +1012,7 @@ create_app_bundle() {
             cleanup_path "${bundle_target}/python_site"
         fi
         prune_resource_bundle_runtimes
+        write_resource_bundle_info_plist "${bundle_target}"
     else
         log_warning "Swift resource bundle not found; help/forensics content may be missing."
     fi
@@ -978,7 +1084,8 @@ EOF
             cp "${APPSTORE_PROFILE}" "${APP_BUNDLE}/Contents/embedded.provisionprofile"
             clear_quarantine "${APP_BUNDLE}/Contents/embedded.provisionprofile"
         else
-            log_warning "App Store provisioning profile not found; upload may be rejected."
+            log_error "App Store provisioning profile not found; refusing to build an App Store bundle without it."
+            exit 1
         fi
     else
         cleanup_path "${APP_BUNDLE}/Contents/embedded.provisionprofile"
@@ -987,8 +1094,8 @@ EOF
     # ===== Bundle Ollama binary (REQUIRED) =====
     log_step "Bundling Ollama runtime..."
     ensure_ollama_binary
-    FOUND_OLLAMA="${OUTPUT_ROOT}/binaries/ollama_binary"
-    FOUND_OLLAMA_RUNTIME="${OUTPUT_ROOT}/binaries/ollama_runtime"
+    FOUND_OLLAMA="${OLLAMA_BINARIES_DIR}/ollama_binary"
+    FOUND_OLLAMA_RUNTIME="${OLLAMA_BINARIES_DIR}/ollama_runtime"
     log_step "Preparing and bundling Ollama..."
     # Best-effort cleanup of the source runtime's attributes.
     if xattr -cr "$FOUND_OLLAMA_RUNTIME" &>/dev/null; then
@@ -1003,11 +1110,12 @@ EOF
         log_warning "Could not modify permissions on source Ollama (continuing anyway)"
     fi
 
-    HELPER_BUNDLE="${APP_BUNDLE}/Contents/Resources/Ollama.app"
+    HELPER_BUNDLE="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
     HELPER_MACOS="${HELPER_BUNDLE}/Contents/MacOS"
     HELPER_INFO="${HELPER_BUNDLE}/Contents/Info.plist"
 
     cleanup_path "${HELPER_BUNDLE}"
+    cleanup_path "${APP_BUNDLE}/Contents/Resources/Ollama.app"
     mkdir -p "${HELPER_MACOS}"
 
     if [ -d "${FOUND_OLLAMA_RUNTIME}" ]; then
@@ -1038,24 +1146,17 @@ EOF
     <key>CFBundleVersion</key>
     <string>1.0</string>
     <key>CFBundlePackageType</key>
-    <string>BNDL</string>
+    <string>APPL</string>
 </dict>
 </plist>
 EOF
     fi
-
-    log_step "Signing Ollama helper runtime files..."
-    sign_ollama_helper_runtime "${HELPER_MACOS}"
-
-    log_step "Signing Ollama helper bundle..."
-    codesign --force --sign "${DEVELOPER_ID}" \
-        --options runtime \
-        --entitlements "${OLLAMA_ENTITLEMENTS}" \
-        --identifier com.marclaw.marcutapp.ollama-helper \
-        "${HELPER_BUNDLE}"
-    log_success "Ollama helper bundle signed"
-
-    ln -fsh "Ollama.app/Contents/MacOS/ollama" "${APP_BUNDLE}/Contents/Resources/ollama"
+    # The helper is a nested app: it carries the same version strings as the host app
+    # (App Store validation requires both on every nested bundle).
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${HELPER_INFO}" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${VERSION}" "${HELPER_INFO}"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "${HELPER_INFO}" 2>/dev/null \
+        || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_NUMBER}" "${HELPER_INFO}"
 
     log_success "Ollama bundled from: ${FOUND_OLLAMA_RUNTIME}"
 
@@ -1168,51 +1269,7 @@ EOF
         log_warning "clang or Python stub source missing; python3_embed not built"
     fi
 
-    # Sign embedded BeeWare framework and python_site with Developer ID so macOS allows execution
-    log_step "Signing embedded BeeWare framework and python_site…"
-    sign_with_id() {
-        local target="$1"
-        if file "$target" | grep -q "Mach-O"; then
-            echo "  Signing: $target"
-            codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "$target" 2>/dev/null || {
-                echo "    Warning: Could not sign $target"
-            }
-        fi
-    }
-
-    # Sign BeeWare Python.framework
-    FRAMEWORK_PATH="${APP_BUNDLE}/Contents/Frameworks/Python.framework"
-    if [ -d "$FRAMEWORK_PATH" ]; then
-        # Sign main Python library
-        [ -f "$FRAMEWORK_PATH/Python" ] && sign_with_id "$FRAMEWORK_PATH/Python"
-
-        # Sign all dylibs, .so files, .o files, and executables in the framework
-        while IFS= read -r f; do sign_with_id "$f"; done < <(find "$FRAMEWORK_PATH" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.o" -o -perm +111 \) 2>/dev/null)
-
-        log_success "BeeWare Python.framework signed"
-    else
-        log_error "BeeWare Python.framework not found at $FRAMEWORK_PATH"
-        exit 1
-    fi
-
-    # Sign python_site dependencies
-    PYTHON_SITE_PATH="${APP_BUNDLE}/Contents/Resources/python_site"
-    if [ -d "$PYTHON_SITE_PATH" ]; then
-        while IFS= read -r f; do sign_with_id "$f"; done < <(find "$PYTHON_SITE_PATH" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.o" -o -perm +111 \) 2>/dev/null)
-        log_success "python_site dependencies signed"
-    fi
-
-    if [ -x "${APP_BUNDLE}/Contents/Resources/python3_embed" ]; then
-        if [[ "${DEVELOPER_ID}" == "3rd Party Mac Developer Application"* || "${DEVELOPER_ID}" == "Apple Distribution"* ]]; then
-            codesign --force --sign "${DEVELOPER_ID}" \
-                --entitlements "${OLLAMA_ENTITLEMENTS}" \
-                --options runtime \
-                --timestamp \
-                "${APP_BUNDLE}/Contents/Resources/python3_embed"
-        else
-            sign_with_id "${APP_BUNDLE}/Contents/Resources/python3_embed"
-        fi
-    fi
+    # Code signing happens once, inside-out, in sign_app_bundle (never here).
 
     # Copy additional resources
     local excluded_words_source=""
@@ -1339,7 +1396,7 @@ EOF
     # ===== Final bundle verification =====
     normalize_permissions "${APP_BUNDLE}"
     log_step "Verifying bundled runtimes..."
-    if [ -x "${APP_BUNDLE}/Contents/Resources/ollama" ]; then
+    if [ -x "${APP_BUNDLE}/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" ]; then
         log_success "Ollama present and executable"
     else
         log_error "Ollama missing in app bundle"; exit 1
@@ -1362,58 +1419,104 @@ EOF
 }
 
 # ===== CODE SIGNING =====
+# Signs a single Mach-O (dylib, .so, bundle or executable) with the hardened runtime and
+# NO entitlements. Nested code must never carry the app's entitlements: in App Store mode
+# those include com.apple.application-identifier, which the App Store rejects on nested code.
+sign_nested_macho() {
+    local target="$1"
+    codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "${target}"
+}
+
+# Signs every Mach-O under a root, deepest paths first (inside-out), without --deep.
+sign_macho_tree() {
+    local root="$1"
+    if [ ! -d "${root}" ]; then
+        return
+    fi
+    local count=0 path
+    while IFS= read -r path; do
+        if file -b "${path}" | grep -qE "Mach-O.*(executable|dynamically linked shared library|bundle)"; then
+            sign_nested_macho "${path}"
+            count=$((count + 1))
+        fi
+    done < <(find "${root}" -type f \( -name "*.dylib" -o -name "*.so" -o -perm +111 \) -print 2>/dev/null \
+        | awk '{ n = gsub("/", "/"); print n "\t" $0 }' | sort -rn | cut -f2-)
+    log_info "Signed ${count} Mach-O files under ${root}"
+}
+
 sign_app_bundle() {
     log_section "Code Signing Application"
+
+    # Finder droppings and AppleDouble files must not be sealed into the bundle.
+    find "${APP_BUNDLE}" \( -name .DS_Store -o -name '._*' \) -delete
 
     # Remove any existing signatures
     log_step "Removing existing signatures..."
     codesign --remove-signature "${APP_BUNDLE}" 2>/dev/null || true
 
-    # Sign all framework bundles and executable objects first
-    log_step "Signing frameworks and libraries..."
+    # 1. Libraries: python_site extension modules, then every Mach-O inside each framework.
+    log_step "Signing python_site native modules..."
+    sign_macho_tree "${APP_BUNDLE}/Contents/Resources/python_site"
+
+    log_step "Signing frameworks (inside-out, no entitlements)..."
+    local framework
     while IFS= read -r framework; do
-        codesign --force --deep --sign "${DEVELOPER_ID}" \
-            --entitlements "${SIGN_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            "$framework"
-    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type d -name "*.framework" 2>/dev/null)
+        sign_macho_tree "${framework}"
+        codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "${framework}"
+    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type d -name "*.framework" -prune -print 2>/dev/null)
 
+    # Any other loose Mach-O under Frameworks (outside a framework bundle).
     while IFS= read -r lib; do
-        codesign --force --deep --sign "${DEVELOPER_ID}" \
-            --entitlements "${SIGN_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            "$lib"
-    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) 2>/dev/null)
+        case "${lib}" in
+            *.framework/*) continue ;;
+        esac
+        if file -b "${lib}" | grep -qE "Mach-O.*(executable|dynamically linked shared library|bundle)"; then
+            sign_nested_macho "${lib}"
+        fi
+    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" -o -perm +111 \) 2>/dev/null)
 
-    # Sign the embedded Ollama helper app and all runtime Mach-O files.
-    log_step "Signing embedded Ollama helper runtime..."
-    local ollama_helper_bundle="${APP_BUNDLE}/Contents/Resources/Ollama.app"
+    # 2. Helper app: its Mach-O runtime files, then the helper bundle with its own
+    #    sandbox + inherit entitlements.
+    log_step "Signing embedded Ollama helper..."
+    local ollama_helper_bundle="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
     local ollama_helper_macos="${ollama_helper_bundle}/Contents/MacOS"
-    if [ -d "${ollama_helper_bundle}" ]; then
-        sign_ollama_helper_runtime "${ollama_helper_macos}"
-        codesign --force --sign "${DEVELOPER_ID}" \
-            --entitlements "${OLLAMA_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            --identifier com.marclaw.marcutapp.ollama-helper \
-            "${ollama_helper_bundle}"
-        log_success "Ollama helper runtime signed"
-        log_info "Verifying Ollama helper signature..."
-        codesign --verify --deep --strict --verbose=2 "${ollama_helper_bundle}"
-        codesign -d --entitlements - "${ollama_helper_bundle}"
-    else
-        log_warning "Ollama helper bundle not found for signing"
+    if [ ! -d "${ollama_helper_bundle}" ]; then
+        log_error "Ollama helper bundle not found at ${ollama_helper_bundle}"
+        exit 1
+    fi
+    sign_ollama_helper_runtime "${ollama_helper_macos}"
+    codesign --force --sign "${DEVELOPER_ID}" \
+        --entitlements "${OLLAMA_ENTITLEMENTS}" \
+        --options runtime \
+        --timestamp \
+        --identifier com.marclaw.marcutapp.ollama-helper \
+        "${ollama_helper_bundle}"
+    log_success "Ollama helper signed"
+    codesign --verify --strict --verbose=2 "${ollama_helper_bundle}"
+    codesign -d --entitlements - "${ollama_helper_bundle}"
+
+    # 3. python3_embed (launcher stub used by run_python.sh and the E2E workflow). On the App
+    #    Store channel it is sandbox+inherit like the helper (it cannot run standalone there).
+    #    On the Developer ID channel it carries no entitlements so run_python.sh can launch it
+    #    directly; a sandbox+inherit binary traps when started without a sandboxed parent.
+    if [ -x "${APP_BUNDLE}/Contents/Resources/python3_embed" ]; then
+        if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+            codesign --force --sign "${DEVELOPER_ID}" \
+                --entitlements "${OLLAMA_ENTITLEMENTS}" \
+                --options runtime \
+                --timestamp \
+                "${APP_BUNDLE}/Contents/Resources/python3_embed"
+        else
+            sign_nested_macho "${APP_BUNDLE}/Contents/Resources/python3_embed"
+        fi
     fi
 
-    # Sign the main app bundle
+    # 4. Main app last, with the app entitlements.
     log_step "Signing main application bundle..."
-    codesign --force --deep --sign "${DEVELOPER_ID}" \
+    codesign --force --sign "${DEVELOPER_ID}" \
         --entitlements "${SIGN_ENTITLEMENTS}" \
         --options runtime \
         --timestamp \
-        --preserve-metadata=identifier,entitlements,requirements \
         "${APP_BUNDLE}"
 
     # Verify signature
@@ -1426,13 +1529,16 @@ sign_app_bundle() {
         exit 1
     fi
 
+    log_step "Verifying entitlement sets..."
+    bash "${ROOT_DIR}/scripts/verify_entitlements.sh" "${APP_BUNDLE}"
+
     # Check signature details
     log_step "Signature details:"
     codesign -dvv "${APP_BUNDLE}" 2>&1 | grep -E "(Authority|TeamIdentifier|Timestamp)"
 }
 
 create_xcarchive() {
-    log_section "Creating App Store Archive"
+    log_section "Creating Archive (${DISTRIBUTION_CHANNEL})"
 
     cleanup_path "${ARCHIVE_PATH}"
     mkdir -p "${ARCHIVE_PATH}/Products/Applications"
@@ -1477,7 +1583,7 @@ EOF
 
 # ===== CREATE DMG =====
 create_dmg() {
-    log_section "Creating DMG Installer"
+    log_section "Creating DMG Installer (Developer ID)"
 
     local plist="${APP_BUNDLE}/Contents/Info.plist"
     local short_version="${VERSION}"
@@ -1500,10 +1606,13 @@ create_dmg() {
         log_warning "CFBundleShortVersionString (${short_version}) and CFBundleVersion (${build_version}) differ; using ${short_version} for DMG naming."
     fi
 
-    local computed_name="${APP_NAME}-v${dmg_version}-AppStore"
+    local computed_name="${APP_NAME}-v${dmg_version}-DeveloperID"
     local final_dmg="${FINAL_DMG}"
     if [ -n "${final_dmg}" ]; then
         local replaced="${final_dmg//$VERSION/$dmg_version}"
+        # A DMG is only ever a Developer ID artifact; never let a stale config name
+        # (".../MarcutApp-vX-AppStore.dmg") mislabel it.
+        replaced="${replaced/-AppStore.dmg/-DeveloperID.dmg}"
         if [ "${replaced}" != "${final_dmg}" ]; then
             final_dmg="${replaced}"
         else
@@ -1635,6 +1744,18 @@ EOF
     log_info "Size: $(du -sh "${FINAL_DMG}" | cut -f1)"
 }
 
+# ===== APP STORE PACKAGE =====
+create_appstore_pkg() {
+    log_section "Creating App Store Installer Package"
+    bash "${ROOT_DIR}/build-scripts/submit_appstore.sh" --export-only
+    APPSTORE_PKG="$(ls -t "${ARCHIVE_DIR}/Exported/"*.pkg 2>/dev/null | head -1)"
+    if [ -z "${APPSTORE_PKG}" ] || [ ! -f "${APPSTORE_PKG}" ]; then
+        log_error "App Store installer package was not produced under ${ARCHIVE_DIR}/Exported"
+        exit 1
+    fi
+    log_success "App Store package: ${APPSTORE_PKG}"
+}
+
 # ===== NOTARIZATION =====
 notarize_dmg() {
     log_section "Notarizing for App Store"
@@ -1725,6 +1846,13 @@ final_validation() {
 
     log_step "App bundle validation..."
     codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        log_step "Installer package signature..."
+        pkgutil --check-signature "${APPSTORE_PKG}"
+        log_success "All validations complete"
+        return
+    fi
 
     log_step "DMG validation..."
     hdiutil verify "${FINAL_DMG}"
@@ -1841,12 +1969,17 @@ main() {
     prepare_signing_entitlements
     sign_app_bundle
     create_xcarchive
-    create_dmg
 
-    if [ "$SKIP_NOTARIZATION" = false ]; then
-        notarize_dmg
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        create_appstore_pkg
+        log_warning "App Store build: no DMG, no notarization (App Review replaces it)"
     else
-        log_warning "Skipping notarization (SKIP_NOTARIZATION=true)"
+        create_dmg
+        if [ "$SKIP_NOTARIZATION" = false ]; then
+            notarize_dmg
+        else
+            log_warning "Skipping notarization (SKIP_NOTARIZATION=true)"
+        fi
     fi
 
     final_validation
@@ -1855,17 +1988,25 @@ main() {
     log_section "Build Complete! 🎉"
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    if [ "$SKIP_NOTARIZATION" = false ]; then
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} App Store package built${NC}"
+    elif [ "$SKIP_NOTARIZATION" = false ]; then
         echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} notarized and distribution-ready${NC}"
     else
         echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} built; notarization not completed in this script${NC}"
     fi
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
     echo ""
-    echo "📦 Distribution Package: ${FINAL_DMG}"
-    echo "📏 Size: $(du -sh "${FINAL_DMG}" | cut -f1)"
+    local artifact="${FINAL_DMG}"
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        artifact="${APPSTORE_PKG}"
+    fi
+    echo "📦 Distribution Package: ${artifact}"
+    echo "📏 Size: $(du -sh "${artifact}" | cut -f1)"
     echo "🔐 Signed with: ${DEVELOPER_ID}"
-    if [ "$SKIP_NOTARIZATION" = false ]; then
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo "ℹ️  App Store package: validate and upload with build-scripts/submit_appstore.sh"
+    elif [ "$SKIP_NOTARIZATION" = false ]; then
         echo "✅ Notarized and ready for direct distribution"
     else
         echo "ℹ️  Notarization skipped by explicit local/test or intermediate-build override"
@@ -1873,9 +2014,14 @@ main() {
     fi
     echo ""
     echo "📋 Next Steps:"
-    echo "   1. Test the DMG: open \"${FINAL_DMG}\""
-    echo "   2. Upload to App Store Connect"
-    echo "   3. Submit for App Review"
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo "   1. Validate without uploading: bash build-scripts/submit_appstore.sh --validate-only"
+        echo "   2. Upload to App Store Connect: bash build-scripts/submit_appstore.sh"
+        echo "   3. Submit for App Review"
+    else
+        echo "   1. Test the DMG: open \"${artifact}\""
+        echo "   2. Notarize: bash scripts/notarize_macos.sh \"${artifact}\""
+    fi
     echo ""
 }
 

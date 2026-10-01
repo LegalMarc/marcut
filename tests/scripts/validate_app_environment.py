@@ -236,8 +236,7 @@ class AppEnvironmentValidator:
 
         # Check for bundled Ollama binary
         bundled_ollama_paths = [
-            self.app_path / "Contents/Resources/ollama",
-            self.app_path / "Contents/MacOS/ollama"
+            self.app_path / "Contents/Helpers/Ollama.app/Contents/MacOS/ollama",
         ]
 
         bundled_ollama = None

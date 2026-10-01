@@ -1361,6 +1361,6 @@ Included packages (versions tracked in `docs/release/python-sbom.json`; regenera
 - **tqdm 4.67.1** — MPL-2.0/MIT (licenses/LICENCE).
 - **typing-extensions 4.16.0** — see bundled license file (licenses/LICENSE).
 - **tzlocal 5.4.4** — MIT (licenses/LICENSE.txt).
-- **urllib3 2.7.0** — see bundled license file (licenses/LICENSE.txt).
+- **urllib3 2.8.0** — see bundled license file (licenses/LICENSE.txt).
 
 If any package version changes, the authoritative license text is the one shipped in the app bundle.

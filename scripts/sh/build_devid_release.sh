@@ -11,7 +11,10 @@ for arg in "$@"; do
         cat <<'EOF'
 Usage: scripts/sh/build_devid_release.sh [build_appstore_release options]
 
-Builds a Developer ID signed DMG and then notarizes it via scripts/notarize_macos.sh.
+Builds a Developer ID signed DMG (MarcutApp-v<ver>-DeveloperID.dmg, under devid/ build and
+archive paths that the App Store build never touches) and then notarizes it via
+scripts/notarize_macos.sh. For the App Store use scripts/sh/build_appstore_release.sh with the
+"3rd Party Mac Developer Application" identity (output: MarcutApp-v<ver>-AppStore.pkg).
 
 Environment:
   CUSTOM_SIGN_IDENTITY   Developer ID Application certificate name
@@ -103,9 +106,7 @@ def newest(paths):
 
 recent_candidates = []
 for pattern in (
-    os.path.join(output_root, f"{app_name}-v*-AppStore.dmg"),
-    os.path.join(output_root, f"{app_name}-v*.dmg"),
-    os.path.join(output_root, f"{app_name}-Swift-*.dmg"),
+    os.path.join(output_root, f"{app_name}-v*-DeveloperID.dmg"),
 ):
     for path in glob.glob(pattern):
         try:
@@ -130,9 +131,7 @@ if final:
 # Last resort: newest DMG by naming conventions.
 fallback_candidates = []
 for pattern in (
-    os.path.join(output_root, f"{app_name}-v*-AppStore.dmg"),
-    os.path.join(output_root, f"{app_name}-v*.dmg"),
-    os.path.join(output_root, f"{app_name}-Swift-*.dmg"),
+    os.path.join(output_root, f"{app_name}-v*-DeveloperID.dmg"),
 ):
     fallback_candidates.extend(glob.glob(pattern))
 fallback_pick = newest(fallback_candidates)
@@ -143,7 +142,7 @@ PY
 fi
 
 if [ -z "${DMG_PATH}" ] || [ ! -f "${DMG_PATH}" ]; then
-    DMG_PATH="$(ls -t "${REPO_ROOT}/.marcut_artifacts/ignored-resources"/MarcutApp-v*.dmg 2>/dev/null | head -1)"
+    DMG_PATH="$(ls -t "${REPO_ROOT}/.marcut_artifacts/ignored-resources"/MarcutApp-v*-DeveloperID.dmg 2>/dev/null | head -1)"
 fi
 
 if [ -f "${DMG_PATH}" ]; then

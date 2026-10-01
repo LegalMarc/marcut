@@ -160,18 +160,18 @@ final class UserOverridesManager {
         BundleResourceLocator.resolveDefaultResourceURL(named: name, ext: ext, fileManager: fileManager)
     }
 
-    private static func resolveOverridesDirectory(fileManager: FileManager) -> URL {
+    /// Candidate overrides directories, in preference order. Application Support only:
+    /// the app declares no application-groups entitlement, so no group container is probed.
+    static func overridesDirectoryCandidates(fileManager: FileManager) -> [URL] {
         var candidates: [URL] = []
-
-        if let groupURL = fileManager
-            .containerURL(forSecurityApplicationGroupIdentifier: "QG85EMCQ75.group.com.marclaw.marcutapp")
-        {
-            candidates.append(groupURL.appendingPathComponent("MarcutOverrides", isDirectory: true))
-        }
-
         if let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             candidates.append(appSupport.appendingPathComponent("MarcutApp/Overrides", isDirectory: true))
         }
+        return candidates
+    }
+
+    private static func resolveOverridesDirectory(fileManager: FileManager) -> URL {
+        let candidates = overridesDirectoryCandidates(fileManager: fileManager)
 
         for candidate in candidates {
             do {
