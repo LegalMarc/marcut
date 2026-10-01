@@ -1965,7 +1965,9 @@ main() {
     log_section "Build Complete! 🎉"
     echo ""
     echo -e "${GREEN}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-    if [ "$SKIP_NOTARIZATION" = false ]; then
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} App Store package built${NC}"
+    elif [ "$SKIP_NOTARIZATION" = false ]; then
         echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} notarized and distribution-ready${NC}"
     else
         echo -e "${GREEN}  SUCCESS: ${APP_NAME} v${VERSION} built; notarization not completed in this script${NC}"
@@ -1979,7 +1981,9 @@ main() {
     echo "📦 Distribution Package: ${artifact}"
     echo "📏 Size: $(du -sh "${artifact}" | cut -f1)"
     echo "🔐 Signed with: ${DEVELOPER_ID}"
-    if [ "$SKIP_NOTARIZATION" = false ]; then
+    if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+        echo "ℹ️  App Store package: validate and upload with build-scripts/submit_appstore.sh"
+    elif [ "$SKIP_NOTARIZATION" = false ]; then
         echo "✅ Notarized and ready for direct distribution"
     else
         echo "ℹ️  Notarization skipped by explicit local/test or intermediate-build override"

@@ -305,7 +305,7 @@ if [ "$USE_KEYCHAIN" = true ]; then
         # Ideally, we pass it explicitly to avoid ambiguity
         APP_PASS=$(security find-generic-password -s "${KEYCHAIN_SERVICE}" -a "${APPLE_ID}" -w)
         
-        log_info "Uploading as ${APPLE_ID}..."
+        if [ "$VALIDATE_ONLY" = true ]; then log_info "Validating as ${APPLE_ID}..."; else log_info "Uploading as ${APPLE_ID}..."; fi
         xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --username "${APPLE_ID}" --password "${APP_PASS}"
         exit 0
