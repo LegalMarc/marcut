@@ -309,7 +309,7 @@ class SetupServer:
         # Check if we have embedded Ollama
         bundle_exe = os.environ.get('_MEIPASS')
         if bundle_exe:
-            embedded_ollama = Path(bundle_exe).parent / "Resources" / "ollama" / "ollama"
+            embedded_ollama = Path(bundle_exe).parent / "Helpers" / "Ollama.app" / "Contents" / "MacOS" / "ollama"
             if embedded_ollama.exists():
                 # Copy to user directory
                 ollama_dir = self.app_dir / "bin"

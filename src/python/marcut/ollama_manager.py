@@ -63,13 +63,14 @@ class OllamaManager:
         # Check for embedded binary first
         if hasattr(sys, '_MEIPASS'):
             # PyInstaller bundle
-            embedded_path = Path(sys._MEIPASS).parent / "Resources" / "ollama" / "ollama"
+            embedded_path = Path(sys._MEIPASS).parent / "Helpers" / "Ollama.app" / "Contents" / "MacOS" / "ollama"
         else:
             # Development or app bundle
             exe_dir = Path(sys.executable).parent
             potential_paths = [
+                exe_dir.parent / "Helpers" / "Ollama.app" / "Contents" / "MacOS" / "ollama",
+                exe_dir.parent.parent / "Helpers" / "Ollama.app" / "Contents" / "MacOS" / "ollama",
                 exe_dir.parent / "Resources" / "ollama" / "ollama",
-                exe_dir.parent.parent / "Resources" / "ollama" / "ollama",
             ]
             embedded_path = None
             for path in potential_paths:

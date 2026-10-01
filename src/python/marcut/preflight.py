@@ -30,12 +30,24 @@ def _is_executable(path: str) -> bool:
 def find_ollama_binary() -> Optional[str]:
     """Locate the bundled Ollama binary only.
     Order:
-    1) Bundled next to the executable (e.g., in app Resources)
-    2) Bundled in ../Resources relative to the executable
+    1) Contents/Helpers/Ollama.app/Contents/MacOS/ollama (the shipped helper),
+       derived from the executable directory (Contents/Resources or Contents/MacOS)
+    2) Bundled next to the executable
+    3) Bundled in ../Resources relative to the executable
     Returns absolute path or None if not found.
     """
-    # 1) Same directory as the current executable (e.g., Contents/Resources)
     exe_dir = os.path.abspath(os.path.dirname(sys.executable))
+
+    # 1) The nested helper app under Contents/Helpers
+    try:
+        helper = os.path.abspath(os.path.join(
+            exe_dir, "..", "Helpers", "Ollama.app", "Contents", "MacOS", "ollama"))
+        if _is_executable(helper):
+            return helper
+    except OSError:
+        pass
+
+    # 2) Same directory as the current executable
     try:
         cand = os.path.join(exe_dir, "ollama")
         if _is_executable(cand):
@@ -43,7 +55,7 @@ def find_ollama_binary() -> Optional[str]:
     except OSError:
         pass
 
-    # 2) ../Resources directory (handles cases where sys.executable is within MacOS/)
+    # 3) ../Resources directory (handles cases where sys.executable is within MacOS/)
     try:
         resources_dir = os.path.abspath(os.path.join(exe_dir, "..", "Resources"))
         cand2 = os.path.join(resources_dir, "ollama")
