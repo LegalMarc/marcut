@@ -79,6 +79,9 @@ AUTO_BUMP_BUILD_NUMBER="${AUTO_BUMP_BUILD_NUMBER:-false}"
 # Ollama configuration
 OLLAMA_VERSION="0.23.2"
 OLLAMA_DOWNLOAD_URL="https://github.com/ollama/ollama/releases/download/v${OLLAMA_VERSION}/ollama-darwin.tgz"
+# SHA-256 of ollama-darwin.tgz for v${OLLAMA_VERSION}, identical to the digest GitHub publishes
+# for that release asset. Bump this together with OLLAMA_VERSION; the build fails on mismatch.
+OLLAMA_ARCHIVE_SHA256="87042bbc7973c84b4fa8a6b13c9cf3a3f6dda06e7829714644c43a7f93fc4bb1"
 
 cd "$ROOT_DIR"
 OUTPUT_ROOT="${OUTPUT_ROOT:-${ROOT_DIR}/.marcut_artifacts/ignored-resources}"
@@ -571,6 +574,34 @@ PY
     fi
 }
 
+# Reduces the Ollama runtime to arm64: thins universal Mach-O files with `lipo -thin arm64`
+# and removes Mach-O files that have no arm64 slice (the x86_64-only libggml-cpu-<isa>.so
+# variants, which are dead weight on Apple Silicon). Never used on the Python framework.
+thin_ollama_runtime() {
+    local root="$1"
+    local path archs tmp thinned=0 removed=0
+    while IFS= read -r path; do
+        archs="$(lipo -archs "${path}" 2>/dev/null || true)"
+        [ -z "${archs}" ] && continue
+        case " ${archs} " in
+            *" arm64 "*)
+                if [ "${archs}" != "arm64" ]; then
+                    tmp="${path}.thin.$$"
+                    lipo -thin arm64 "${path}" -output "${tmp}"
+                    chmod 755 "${tmp}"
+                    mv -f "${tmp}" "${path}"
+                    thinned=$((thinned + 1))
+                fi
+                ;;
+            *)
+                rm -f "${path}"
+                removed=$((removed + 1))
+                ;;
+        esac
+    done < <(find "${root}" -type f -print)
+    log_success "Ollama runtime thinned to arm64 (${thinned} thinned, ${removed} x86_64-only removed)"
+}
+
 ensure_ollama_binary() {
     log_section "Ensuring Ollama Binary v${OLLAMA_VERSION}"
 
@@ -583,16 +614,28 @@ ensure_ollama_binary() {
     mkdir -p "${cache_dir}"
     mkdir -p "$(dirname "${output_binary}")"
 
-    if [ ! -x "${extracted_dir}/ollama" ]; then
-        if [ ! -f "${cached_archive}" ]; then
-            log_step "Downloading Ollama ${OLLAMA_VERSION} (arm64)..."
-            curl -L -o "${cached_archive}.tmp" "${OLLAMA_DOWNLOAD_URL}"
-            mv "${cached_archive}.tmp" "${cached_archive}"
-            log_success "Downloaded Ollama archive"
-        else
-            log_info "Using cached Ollama archive at ${cached_archive}"
-        fi
+    if [ ! -f "${cached_archive}" ]; then
+        log_step "Downloading Ollama ${OLLAMA_VERSION}..."
+        curl -fL -o "${cached_archive}.tmp" "${OLLAMA_DOWNLOAD_URL}"
+        mv "${cached_archive}.tmp" "${cached_archive}"
+        log_success "Downloaded Ollama archive"
+    else
+        log_info "Using cached Ollama archive at ${cached_archive}"
+    fi
 
+    local actual_sha
+    actual_sha="$(shasum -a 256 "${cached_archive}" | awk '{print $1}')"
+    if [ "${actual_sha}" != "${OLLAMA_ARCHIVE_SHA256}" ]; then
+        log_error "Ollama archive SHA-256 mismatch for v${OLLAMA_VERSION}"
+        log_info "  expected: ${OLLAMA_ARCHIVE_SHA256}"
+        log_info "  actual:   ${actual_sha}"
+        cleanup_path "${cached_archive}"
+        cleanup_path "${extracted_dir}"
+        exit 1
+    fi
+    log_success "Ollama archive SHA-256 verified"
+
+    if [ ! -x "${extracted_dir}/ollama" ]; then
         cleanup_path "${extracted_dir}"
         mkdir -p "${extracted_dir}"
         log_step "Extracting Ollama runtime..."
@@ -614,7 +657,9 @@ ensure_ollama_binary() {
     mkdir -p "${output_runtime_dir}"
     ditto "${extracted_dir}" "${output_runtime_dir}"
 
-    cp "${extracted_dir}/ollama" "${output_binary}"
+    thin_ollama_runtime "${output_runtime_dir}"
+
+    cp "${output_runtime_dir}/ollama" "${output_binary}"
     chmod 755 "${output_binary}"
     chmod 755 "${output_runtime_dir}/ollama"
     clear_quarantine "${output_runtime_dir}"
@@ -1051,17 +1096,6 @@ EOF
     /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_NUMBER}" "${HELPER_INFO}" 2>/dev/null \
         || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${BUILD_NUMBER}" "${HELPER_INFO}"
 
-    log_step "Signing Ollama helper runtime files..."
-    sign_ollama_helper_runtime "${HELPER_MACOS}"
-
-    log_step "Signing Ollama helper bundle..."
-    codesign --force --sign "${DEVELOPER_ID}" \
-        --options runtime \
-        --entitlements "${OLLAMA_ENTITLEMENTS}" \
-        --identifier com.marclaw.marcutapp.ollama-helper \
-        "${HELPER_BUNDLE}"
-    log_success "Ollama helper bundle signed"
-
     log_success "Ollama bundled from: ${FOUND_OLLAMA_RUNTIME}"
 
     # ===== Bundle BeeWare Python.framework (REQUIRED) =====
@@ -1173,51 +1207,7 @@ EOF
         log_warning "clang or Python stub source missing; python3_embed not built"
     fi
 
-    # Sign embedded BeeWare framework and python_site with Developer ID so macOS allows execution
-    log_step "Signing embedded BeeWare framework and python_site…"
-    sign_with_id() {
-        local target="$1"
-        if file "$target" | grep -q "Mach-O"; then
-            echo "  Signing: $target"
-            codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "$target" 2>/dev/null || {
-                echo "    Warning: Could not sign $target"
-            }
-        fi
-    }
-
-    # Sign BeeWare Python.framework
-    FRAMEWORK_PATH="${APP_BUNDLE}/Contents/Frameworks/Python.framework"
-    if [ -d "$FRAMEWORK_PATH" ]; then
-        # Sign main Python library
-        [ -f "$FRAMEWORK_PATH/Python" ] && sign_with_id "$FRAMEWORK_PATH/Python"
-
-        # Sign all dylibs, .so files, .o files, and executables in the framework
-        while IFS= read -r f; do sign_with_id "$f"; done < <(find "$FRAMEWORK_PATH" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.o" -o -perm +111 \) 2>/dev/null)
-
-        log_success "BeeWare Python.framework signed"
-    else
-        log_error "BeeWare Python.framework not found at $FRAMEWORK_PATH"
-        exit 1
-    fi
-
-    # Sign python_site dependencies
-    PYTHON_SITE_PATH="${APP_BUNDLE}/Contents/Resources/python_site"
-    if [ -d "$PYTHON_SITE_PATH" ]; then
-        while IFS= read -r f; do sign_with_id "$f"; done < <(find "$PYTHON_SITE_PATH" -type f \( -name "*.dylib" -o -name "*.so" -o -name "*.o" -o -perm +111 \) 2>/dev/null)
-        log_success "python_site dependencies signed"
-    fi
-
-    if [ -x "${APP_BUNDLE}/Contents/Resources/python3_embed" ]; then
-        if [[ "${DEVELOPER_ID}" == "3rd Party Mac Developer Application"* || "${DEVELOPER_ID}" == "Apple Distribution"* ]]; then
-            codesign --force --sign "${DEVELOPER_ID}" \
-                --entitlements "${OLLAMA_ENTITLEMENTS}" \
-                --options runtime \
-                --timestamp \
-                "${APP_BUNDLE}/Contents/Resources/python3_embed"
-        else
-            sign_with_id "${APP_BUNDLE}/Contents/Resources/python3_embed"
-        fi
-    fi
+    # Code signing happens once, inside-out, in sign_app_bundle (never here).
 
     # Copy additional resources
     local excluded_words_source=""
@@ -1367,6 +1357,31 @@ EOF
 }
 
 # ===== CODE SIGNING =====
+# Signs a single Mach-O (dylib, .so, bundle or executable) with the hardened runtime and
+# NO entitlements. Nested code must never carry the app's entitlements: in App Store mode
+# those include com.apple.application-identifier, which the App Store rejects on nested code.
+sign_nested_macho() {
+    local target="$1"
+    codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "${target}"
+}
+
+# Signs every Mach-O under a root, deepest paths first (inside-out), without --deep.
+sign_macho_tree() {
+    local root="$1"
+    if [ ! -d "${root}" ]; then
+        return
+    fi
+    local count=0 path
+    while IFS= read -r path; do
+        if file -b "${path}" | grep -qE "Mach-O.*(executable|dynamically linked shared library|bundle)"; then
+            sign_nested_macho "${path}"
+            count=$((count + 1))
+        fi
+    done < <(find "${root}" -type f \( -name "*.dylib" -o -name "*.so" -o -perm +111 \) -print 2>/dev/null \
+        | awk '{ n = gsub("/", "/"); print n "\t" $0 }' | sort -rn | cut -f2-)
+    log_info "Signed ${count} Mach-O files under ${root}"
+}
+
 sign_app_bundle() {
     log_section "Code Signing Application"
 
@@ -1374,51 +1389,62 @@ sign_app_bundle() {
     log_step "Removing existing signatures..."
     codesign --remove-signature "${APP_BUNDLE}" 2>/dev/null || true
 
-    # Sign all framework bundles and executable objects first
-    log_step "Signing frameworks and libraries..."
+    # 1. Libraries: python_site extension modules, then every Mach-O inside each framework.
+    log_step "Signing python_site native modules..."
+    sign_macho_tree "${APP_BUNDLE}/Contents/Resources/python_site"
+
+    log_step "Signing frameworks (inside-out, no entitlements)..."
+    local framework
     while IFS= read -r framework; do
-        codesign --force --deep --sign "${DEVELOPER_ID}" \
-            --entitlements "${SIGN_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            "$framework"
-    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type d -name "*.framework" 2>/dev/null)
+        sign_macho_tree "${framework}"
+        codesign --force --sign "${DEVELOPER_ID}" --options runtime --timestamp "${framework}"
+    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type d -name "*.framework" -prune -print 2>/dev/null)
 
+    # Any other loose Mach-O under Frameworks (outside a framework bundle).
     while IFS= read -r lib; do
-        codesign --force --deep --sign "${DEVELOPER_ID}" \
-            --entitlements "${SIGN_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            "$lib"
-    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) 2>/dev/null)
+        case "${lib}" in
+            *.framework/*) continue ;;
+        esac
+        if file -b "${lib}" | grep -qE "Mach-O.*(executable|dynamically linked shared library|bundle)"; then
+            sign_nested_macho "${lib}"
+        fi
+    done < <(find "${APP_BUNDLE}/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "*.so" -o -perm +111 \) 2>/dev/null)
 
-    # Sign the embedded Ollama helper app and all runtime Mach-O files.
-    log_step "Signing embedded Ollama helper runtime..."
+    # 2. Helper app: its Mach-O runtime files, then the helper bundle with its own
+    #    sandbox + inherit entitlements.
+    log_step "Signing embedded Ollama helper..."
     local ollama_helper_bundle="${APP_BUNDLE}/Contents/Helpers/Ollama.app"
     local ollama_helper_macos="${ollama_helper_bundle}/Contents/MacOS"
-    if [ -d "${ollama_helper_bundle}" ]; then
-        sign_ollama_helper_runtime "${ollama_helper_macos}"
+    if [ ! -d "${ollama_helper_bundle}" ]; then
+        log_error "Ollama helper bundle not found at ${ollama_helper_bundle}"
+        exit 1
+    fi
+    sign_ollama_helper_runtime "${ollama_helper_macos}"
+    codesign --force --sign "${DEVELOPER_ID}" \
+        --entitlements "${OLLAMA_ENTITLEMENTS}" \
+        --options runtime \
+        --timestamp \
+        --identifier com.marclaw.marcutapp.ollama-helper \
+        "${ollama_helper_bundle}"
+    log_success "Ollama helper signed"
+    codesign --verify --strict --verbose=2 "${ollama_helper_bundle}"
+    codesign -d --entitlements - "${ollama_helper_bundle}"
+
+    # 3. python3_embed (CI-only launcher stub) is sandbox+inherit like the helper.
+    if [ -x "${APP_BUNDLE}/Contents/Resources/python3_embed" ]; then
         codesign --force --sign "${DEVELOPER_ID}" \
             --entitlements "${OLLAMA_ENTITLEMENTS}" \
             --options runtime \
             --timestamp \
-            --identifier com.marclaw.marcutapp.ollama-helper \
-            "${ollama_helper_bundle}"
-        log_success "Ollama helper runtime signed"
-        log_info "Verifying Ollama helper signature..."
-        codesign --verify --deep --strict --verbose=2 "${ollama_helper_bundle}"
-        codesign -d --entitlements - "${ollama_helper_bundle}"
-    else
-        log_warning "Ollama helper bundle not found for signing"
+            "${APP_BUNDLE}/Contents/Resources/python3_embed"
     fi
 
-    # Sign the main app bundle
+    # 4. Main app last, with the app entitlements.
     log_step "Signing main application bundle..."
-    codesign --force --deep --sign "${DEVELOPER_ID}" \
+    codesign --force --sign "${DEVELOPER_ID}" \
         --entitlements "${SIGN_ENTITLEMENTS}" \
         --options runtime \
         --timestamp \
-        --preserve-metadata=identifier,entitlements,requirements \
         "${APP_BUNDLE}"
 
     # Verify signature
@@ -1430,6 +1456,9 @@ sign_app_bundle() {
         log_error "Code signature verification failed"
         exit 1
     fi
+
+    log_step "Verifying entitlement sets..."
+    bash "${ROOT_DIR}/scripts/verify_entitlements.sh" "${APP_BUNDLE}"
 
     # Check signature details
     log_step "Signature details:"
