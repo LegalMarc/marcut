@@ -1472,13 +1472,20 @@ sign_app_bundle() {
     codesign --verify --strict --verbose=2 "${ollama_helper_bundle}"
     codesign -d --entitlements - "${ollama_helper_bundle}"
 
-    # 3. python3_embed (CI-only launcher stub) is sandbox+inherit like the helper.
+    # 3. python3_embed (launcher stub used by run_python.sh and the E2E workflow). On the App
+    #    Store channel it is sandbox+inherit like the helper (it cannot run standalone there).
+    #    On the Developer ID channel it carries no entitlements so run_python.sh can launch it
+    #    directly; a sandbox+inherit binary traps when started without a sandboxed parent.
     if [ -x "${APP_BUNDLE}/Contents/Resources/python3_embed" ]; then
-        codesign --force --sign "${DEVELOPER_ID}" \
-            --entitlements "${OLLAMA_ENTITLEMENTS}" \
-            --options runtime \
-            --timestamp \
-            "${APP_BUNDLE}/Contents/Resources/python3_embed"
+        if [ "${DISTRIBUTION_CHANNEL}" = "appstore" ]; then
+            codesign --force --sign "${DEVELOPER_ID}" \
+                --entitlements "${OLLAMA_ENTITLEMENTS}" \
+                --options runtime \
+                --timestamp \
+                "${APP_BUNDLE}/Contents/Resources/python3_embed"
+        else
+            sign_nested_macho "${APP_BUNDLE}/Contents/Resources/python3_embed"
+        fi
     fi
 
     # 4. Main app last, with the app entitlements.
