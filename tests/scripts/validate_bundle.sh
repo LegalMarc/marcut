@@ -137,12 +137,8 @@ main() {
     # Test executables
     echo "--- Testing Executables ---"
     test_executable "$RESOURCES_DIR/run_python.sh" "run_python.sh" || ((failed_tests++))
-    if [[ -x "$APP_BUNDLE/Contents/MacOS/ollama" ]]; then
-        test_executable "$APP_BUNDLE/Contents/MacOS/ollama" "Ollama binary" || ((failed_tests++))
-    elif [[ -x "$RESOURCES_DIR/ollama" ]]; then
-        test_executable "$RESOURCES_DIR/ollama" "Ollama binary" || ((failed_tests++))
-    elif [[ -x "$RESOURCES_DIR/Ollama.app/Contents/MacOS/ollama" ]]; then
-        test_executable "$RESOURCES_DIR/Ollama.app/Contents/MacOS/ollama" "Ollama binary" || ((failed_tests++))
+    if [[ -x "$APP_BUNDLE/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" ]]; then
+        test_executable "$APP_BUNDLE/Contents/Helpers/Ollama.app/Contents/MacOS/ollama" "Ollama binary" || ((failed_tests++))
     else
         echo -e "${RED}❌${NC} Ollama binary not executable"
         ((failed_tests++))

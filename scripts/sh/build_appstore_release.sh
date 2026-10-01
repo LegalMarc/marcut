@@ -9,8 +9,9 @@
 #   * Developer ID (identity "Developer ID Application"): build and archive under
 #     devid/, then a signed DMG (MarcutApp-v<ver>-DeveloperID.dmg).
 #
-# The two channels never share a build, archive or output path, so one cannot overwrite the
-# other. Notarization is only valid with a Developer ID Application cert.
+# The two channels never share a build, archive, SwiftPM or Ollama-runtime output path, so one
+# cannot overwrite the other. Only build_cache (downloaded archives, verified by SHA-256 and
+# stamped when extracted) is shared. Notarization is only valid with a Developer ID Application cert.
 #
 set -euo pipefail
 
@@ -59,7 +60,7 @@ emit("CUSTOM_SIGN_IDENTITY", "custom_sign_identity")
 emit("SWIFT_PROJECT_DIR", "swift_project_dir", is_path=True)
 emit("APPSTORE_ARCHIVE_ROOT", "appstore_archive_root", is_path=True)
 emit("APPSTORE_BUILD_ROOT", "appstore_build_root", is_path=True)
-emit("SWIFT_BUILD_DIR", "swift_build_dir", is_path=True)
+# swift_build_dir is deliberately not read from config: the SwiftPM build dir is per channel.
 emit("FINAL_DMG", "final_dmg", is_path=True)
 emit("OLLAMA_ENTITLEMENTS", "ollama_entitlements", is_path=True)
 emit("ASSETS_DIR", "assets_dir", is_path=True)
@@ -104,7 +105,8 @@ else
     ARCHIVE_DIR="${OUTPUT_ROOT}/devid/Archive"
     APPSTORE_DEFAULT_ARCHIVE="${APP_NAME}-DeveloperID"
 fi
-SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR:-${OUTPUT_ROOT}/builds/swiftpm}"
+SWIFT_BUILD_DIR="${SWIFT_BUILD_DIR:-${OUTPUT_ROOT}/${DISTRIBUTION_CHANNEL}/swiftpm}"
+OLLAMA_BINARIES_DIR="${OUTPUT_ROOT}/${DISTRIBUTION_CHANNEL}/binaries"
 SWIFT_PROJECT_DIR="${SWIFT_PROJECT_DIR:-${ROOT_DIR}/src/swift/MarcutApp}"
 PYTHON_SITE_SOURCE="${PYTHON_SITE_SOURCE:-${SWIFT_PROJECT_DIR}/Sources/MarcutApp/python_site}"
 PYTHON_SITE_REPO_SOURCE="${PYTHON_SITE_REPO_SOURCE:-${ROOT_DIR}/src/python/marcut}"
@@ -554,12 +556,12 @@ prepare_signing_entitlements() {
         return
     fi
     if [ -z "${APPSTORE_PROFILE}" ] || [ ! -f "${APPSTORE_PROFILE}" ]; then
-        log_warning "App Store provisioning profile missing; using base entitlements."
-        return
+        log_error "App Store provisioning profile missing; refusing to sign with base entitlements."
+        exit 1
     fi
     if ! command -v python3 >/dev/null 2>&1; then
-        log_warning "python3 not available; using base entitlements."
-        return
+        log_error "python3 not available; cannot derive App Store entitlements."
+        exit 1
     fi
     local ent_path="${OUTPUT_ROOT}/appstore/entitlements.appstore.plist"
     mkdir -p "$(dirname "${ent_path}")"
@@ -587,7 +589,8 @@ PY
         SIGN_ENTITLEMENTS="${ent_path}"
         log_info "Using App Store entitlements: ${SIGN_ENTITLEMENTS}"
     else
-        log_warning "Failed to derive App Store entitlements; using base entitlements."
+        log_error "Failed to derive App Store entitlements from the provisioning profile."
+        exit 1
     fi
 }
 
@@ -616,6 +619,13 @@ thin_ollama_runtime() {
                 ;;
         esac
     done < <(find "${root}" -type f -print)
+    # The MLX Metal libraries are non-Mach-O files sealed by xattr signatures; they ride in a pkg
+    # as AppleDouble files and can break the helper seal. Marcut runs GGUF through ggml, not MLX.
+    local mlx_dirs
+    mlx_dirs="$(find "${root}" -type d -name 'mlx_metal_v*' -print)"
+    if [ -n "${mlx_dirs}" ]; then
+        while IFS= read -r path; do rm -rf "${path}"; done <<< "${mlx_dirs}"
+    fi
     log_success "Ollama runtime thinned to arm64 (${thinned} thinned, ${removed} x86_64-only removed)"
 }
 
@@ -625,8 +635,8 @@ ensure_ollama_binary() {
     local cache_dir="${OUTPUT_ROOT}/build_cache"
     local cached_archive="${cache_dir}/ollama-${OLLAMA_VERSION}-darwin.tgz"
     local extracted_dir="${cache_dir}/ollama-${OLLAMA_VERSION}-darwin-runtime"
-    local output_binary="${OUTPUT_ROOT}/binaries/ollama_binary"
-    local output_runtime_dir="${OUTPUT_ROOT}/binaries/ollama_runtime"
+    local output_binary="${OLLAMA_BINARIES_DIR}/ollama_binary"
+    local output_runtime_dir="${OLLAMA_BINARIES_DIR}/ollama_runtime"
 
     mkdir -p "${cache_dir}"
     mkdir -p "$(dirname "${output_binary}")"
@@ -652,11 +662,15 @@ ensure_ollama_binary() {
     fi
     log_success "Ollama archive SHA-256 verified"
 
-    if [ ! -x "${extracted_dir}/ollama" ]; then
+    local extracted_stamp="${extracted_dir}.sha256"
+    if [ ! -x "${extracted_dir}/ollama" ] || [ ! -f "${extracted_stamp}" ] \
+        || [ "$(cat "${extracted_stamp}" 2>/dev/null)" != "${OLLAMA_ARCHIVE_SHA256}" ]; then
         cleanup_path "${extracted_dir}"
+        rm -f "${extracted_stamp}"
         mkdir -p "${extracted_dir}"
         log_step "Extracting Ollama runtime..."
         tar -xzf "${cached_archive}" -C "${extracted_dir}"
+        printf '%s\n' "${OLLAMA_ARCHIVE_SHA256}" > "${extracted_stamp}"
         log_success "Extracted Ollama runtime"
     else
         log_info "Using cached Ollama runtime at ${extracted_dir}"
@@ -1074,8 +1088,8 @@ EOF
     # ===== Bundle Ollama binary (REQUIRED) =====
     log_step "Bundling Ollama runtime..."
     ensure_ollama_binary
-    FOUND_OLLAMA="${OUTPUT_ROOT}/binaries/ollama_binary"
-    FOUND_OLLAMA_RUNTIME="${OUTPUT_ROOT}/binaries/ollama_runtime"
+    FOUND_OLLAMA="${OLLAMA_BINARIES_DIR}/ollama_binary"
+    FOUND_OLLAMA_RUNTIME="${OLLAMA_BINARIES_DIR}/ollama_runtime"
     log_step "Preparing and bundling Ollama..."
     # Best-effort cleanup of the source runtime's attributes.
     if xattr -cr "$FOUND_OLLAMA_RUNTIME" &>/dev/null; then
@@ -1426,6 +1440,9 @@ sign_macho_tree() {
 
 sign_app_bundle() {
     log_section "Code Signing Application"
+
+    # Finder droppings and AppleDouble files must not be sealed into the bundle.
+    find "${APP_BUNDLE}" \( -name .DS_Store -o -name '._*' \) -delete
 
     # Remove any existing signatures
     log_step "Removing existing signatures..."

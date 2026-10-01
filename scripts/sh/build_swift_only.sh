@@ -837,7 +837,13 @@ step_sign_components() {
         codesign --force --sign "${SIGN_IDENTITY}" --timestamp --options runtime \
             --entitlements "${OLLAMA_ENTITLEMENTS}" \
             "${APP_BUNDLE}/Contents/Helpers/Ollama.app/Contents/MacOS/ollama"
-        sign_with_id "${APP_BUNDLE}/Contents/Helpers/Ollama.app"
+        if [ "${SIGN_IDENTITY}" = "-" ] || [ -z "${SIGN_IDENTITY}" ]; then
+            codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${OLLAMA_ENTITLEMENTS}" \
+                "${APP_BUNDLE}/Contents/Helpers/Ollama.app"
+        else
+            codesign --force --sign "${SIGN_IDENTITY}" --timestamp --options runtime \
+                --entitlements "${OLLAMA_ENTITLEMENTS}" "${APP_BUNDLE}/Contents/Helpers/Ollama.app"
+        fi
     fi
 
     if [ -d "${APP_BUNDLE}/Contents/Frameworks" ]; then

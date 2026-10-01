@@ -101,7 +101,12 @@ check_entitlements() {
 }
 
 status=0
-check_entitlements "app" "$APP_BUNDLE" "$APPSTORE_MODE" "${APP_EXPECTED[@]}" || status=1
+if [ "$APPSTORE_MODE" = "1" ]; then
+  # App Store mode REQUIRES the identifier entitlements on the main app.
+  check_entitlements "app" "$APP_BUNDLE" 0 "${APP_EXPECTED[@]}" "${APP_STORE_ONLY[@]}" || status=1
+else
+  check_entitlements "app" "$APP_BUNDLE" 0 "${APP_EXPECTED[@]}" || status=1
+fi
 check_entitlements "ollama-helper" "$HELPER_BUNDLE" 0 "${HELPER_EXPECTED[@]}" || status=1
 
 # The App Store rejects application-identifier on nested code: nothing under Frameworks may

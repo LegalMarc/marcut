@@ -231,14 +231,9 @@ if [ -z "${FOUND_PKG}" ]; then
             /Applications \
             --sign "${INSTALLER_IDENTITY}" \
             "${PKG_PATH}"
-            
-        if [ $? -eq 0 ]; then
-            FOUND_PKG="${PKG_PATH}"
-            log_success "Created signed installer: ${PKG_PATH}"
-        else
-            log_error "Failed to create installer package."
-            exit 1
-        fi
+
+        FOUND_PKG="${PKG_PATH}"
+        log_success "Created signed installer: ${PKG_PATH}"
     else
         log_error "Could not find .app bundle to package."
         exit 1
@@ -324,9 +319,8 @@ if [ "$USE_KEYCHAIN" = false ]; then
     if [ "$AUTH_METHOD" == "1" ]; then
         read -p "API Key ID: " KEY_ID
         read -p "API Issuer ID: " ISSUER_ID
-        read -p "Path to Private Key (.p8) or Key Content: " KEY_PATH
         
-        log_info "Uploading with API Key..."
+        if [ "$VALIDATE_ONLY" = true ]; then log_info "Validating with API Key..."; else log_info "Uploading with API Key..."; fi
         xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --apiKey "${KEY_ID}" --apiIssuer "${ISSUER_ID}"
             
@@ -345,7 +339,7 @@ if [ "$USE_KEYCHAIN" = false ]; then
             log_success "Saved to Keychain (Service: ${KEYCHAIN_SERVICE}, Account: ${APPLE_ID})"
         fi
         
-        log_info "Uploading with App-Specific Password..."
+        if [ "$VALIDATE_ONLY" = true ]; then log_info "Validating with App-Specific Password..."; else log_info "Uploading with App-Specific Password..."; fi
         xcrun altool "${ALTOOL_ACTION}" --type macos --file "${FOUND_PKG}" \
             --username "${APPLE_ID}" --password "${APP_PASS}"
     else
