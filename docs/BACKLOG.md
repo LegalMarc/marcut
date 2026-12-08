@@ -53,3 +53,30 @@ scheduling. None of them is silent in a run.
 ## 5. CI / Infrastructure
 
 - **Self-Hosted GitHub Actions Runner** ([PR #34](https://github.com/LegalMarc/Marcut/pull/34), open, deferred): Points `ci.yml`, `macos-build-verify.yml`, and `macos-full-e2e.yml` at a local `[self-hosted, marcut-local]` runner instead of GitHub-hosted `macos-14`. Deferred during the 2026-07-15 release-readiness pass: the nightly/tag E2E red streak that motivated looking at this again turned out to have a deterministic root cause unrelated to runner choice (a `//`-comment-stripping regex in `parse_llm_response()` corrupting any LLM-extracted entity containing a URL — fixed on `fix/json-comment-strip-url-corruption`), so switching runners isn't needed to restore green CI. Revisit only if GitHub-hosted runner cost/queue-time/resource limits become a concrete problem — the security tradeoff noted in the PR (self-hosted runners execute arbitrary code from workflow-triggering events on the host machine) means it shouldn't be merged just because it's sitting there.
+
+## 6. Pre-publication sweep (open, 2026-12-08)
+
+A read-only sweep before public release produced 59 tickets and a disposition for every
+designed and unbuilt item above. Nothing in it is implemented. The tickets, their
+evidence and their acceptance tests are in
+`docs/backlog/pre_publication_sweep_2026-12-08.md`. Read its "Order of attack" first.
+
+- **PV, provenance and Editing Sessions (10).** Session numbering carries no time order,
+  the truncation warning is false, and the explorer cannot show the text a session
+  wrote. PV4 is a design spike for a run-level provenance view and must precede PV5 to
+  PV7.
+- **ML, model catalog (7).** No same-family successor is supported by evidence today.
+  The eval harness cannot gate a model change (ML1), and the embedded Ollama is 0.23.2
+  (ML2).
+- **MX, Metadata Explorer (17).** MX1: the part preview can show another document's
+  bytes.
+- **AP, macOS app (14).** AP1: same-named inputs overwrite each other's outputs.
+- **EN, engine and CLI (7).** EN1 and EN2: rule false positives on ordinary prose and
+  missed date and money forms.
+- **CI (1).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
+  target a self-hosted runner on a public repo, and no runner is registered.
+- **DC, docs and housekeeping (3).** Includes stale statements in this file (sections 2
+  and 5).
+- **DS, dispositions (10).** Section 3's spikes reviewed against the current tree. The
+  WebAssembly direction is recommended for closure.
+

@@ -29,6 +29,29 @@ already-designed pending work.
 
 ---
 
+## Order of attack
+
+Nine items are P0. Each is either a wrong statement to the user, a data-loss path, or a
+gate that must work before the first public push.
+
+| Ticket | One line |
+|---|---|
+| CI1 | Pull requests on a public repo run on a self-hosted runner, and no runner exists, so no macOS CI has run. |
+| AP1 | Same-named inputs overwrite each other's outputs. |
+| MX1 | The part preview can show another document's bytes. |
+| EN1 | Rules redact ordinary words such as "case-sensitive" and "Section 4.2.1.3". |
+| EN2 | Rules miss "Jan. 15, 2025" and "500 dollars". |
+| PV1 | Session numbers are a numeric sort presented as a time heuristic. |
+| PV2 | The session-map truncation warning is false. |
+| MX5 | The Overview reads as all-clear when it is only filtered. |
+| MX2 | Three layout defects in Editing Sessions. |
+
+Then: ML1 before any model or runtime change. PV3 as the quick answer to "what did this
+session write", and PV4 (the design spike) before PV5 to PV7. The remaining P1 items in
+any order.
+
+Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 1, DC 3, DS 10 dispositions.
+
 ## PV. Provenance and Editing Sessions
 
 The user story. A reviewer opens a document's report and wants to answer three
@@ -649,4 +672,370 @@ ticket's first step is to reproduce it.
   (`MetadataExplorerLauncher.swift:215-240`), so the explorer window may show nothing.
 - The image-capture anomaly rule emits one band per image from the same start date, so
   labels may stack on the chart.
+
+---
+
+## AP. macOS app
+
+Paths are under `src/swift/MarcutApp/Sources/MarcutApp/`.
+
+### AP1. Outputs from same-named inputs overwrite each other
+
+- **Type** bug, data loss. **Size** S. **Priority** P0. **Evidence** VERIFIED.
+- **Claim.** Output names are the input's base name plus a label with a minute-resolution
+  timestamp ("M-d-yy hmma"). Nothing makes the name unique and an existing target is
+  replaced. Two `NDA.docx` files from different client folders, sent to one destination
+  in the same minute, leave one output and one set of reports, and both rows point at
+  it. Rules Only finishes a document in 1 to 8 seconds, so the same minute is the normal
+  case.
+- **Where.** `ProcessRunner.swift:683-691`, and the same pattern at `:151`, `:298`, `:436`.
+- **Do.** One shared naming helper for all four sites that checks for an existing file
+  and appends a counter.
+- **Accept.** A test processes two different inputs with one base name into one folder
+  and finds two outputs and two report sets, each row linked to its own.
+
+### AP2. "Retry Failed" starts every retry at once
+
+- **Type** bug. **Size** M. **Priority** P1. **Evidence** VERIFIED by trace.
+- **Claim.** The retry loop launches one task per failed document. Each sets
+  process-global environment variables such as `MARCUT_SCRUB_REPORT_PATH`, queues on the
+  single Python worker, and has its watchdog clock started at enqueue. With three or
+  more failures a queued run can read a later document's report path, queue wait counts
+  against the watchdog, and a watchdog timeout marks the worker stalled for the session.
+- **Where.** `BatchCoordinator.swift:526-607`, `ProcessRunner.swift:985`, `:1072`,
+  `PythonKitBridge.swift:485-516`, `:1415-1430`.
+- **Do.** Retry sequentially in one task. Pass per-run paths as call arguments and not
+  through the process environment. The golden characterization harness (#100) must
+  still diff to zero for the single-retry cases.
+
+### AP3. A failed model download strands the setup sheet, and closing it switches to Rules Only
+
+- **Type** bug. **Size** S. **Priority** P1. **Evidence** VERIFIED by trace.
+- **Claim.** On failure the sheet stays in the downloading step with every navigation
+  button hidden. The only control is the close button, which in onboarding sets the mode
+  to Rules Only and marks first run complete. A new user whose download failed is then
+  redacting without name and organisation detection and has not chosen that.
+- **Where.** `FirstRunSetupView.swift:96-118`, `:331-348`, `:367-377`.
+- **Do.** Return to model selection on failure with the error and a Retry button. Make
+  Rules Only an explicit choice with a sentence on what it misses.
+
+### AP4. Model download shows a bare percentage, has no Cancel, and offers models the Mac cannot run
+
+- **Type** QoL. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** The download view shows a percentage and the sentence "Servers are slow".
+  It shows no bytes, speed or time remaining and has no Cancel. No code reads installed
+  memory, though the catalog offers a 22 GB model that needs 24 GB or more.
+- **Where.** `FirstRunSetupView.swift:235-268`, `PythonBridge.swift:3222-3228` (the
+  progress event already carries completed and total bytes).
+- **Do.** Show bytes, rate and time remaining. Add Cancel. Warn on or disable a model
+  larger than installed memory. Test resume after an interrupted download.
+
+### AP5. Failure messages point to a log that is empty by default
+
+- **Type** bug. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** Every failure ends with "See App Log in Settings for technical details".
+  Logging is off unless the debug toggle is on, so the log has nothing about the
+  failure. The fallback message is chosen by substring-matching the whole cumulative log
+  for words like "timeout", so an old line can mislabel a new failure. The log has no
+  size cap.
+- **Where.** `FailureMessagePresenter.swift:20`, `DocumentModels.swift:1139`, `:1225`,
+  `:1256-1275`, `DocumentRedactionViewModel.swift:1054-1085`.
+- **Do.** Always log failures, with the existing launch-argument and path redaction (T5).
+  Match only lines from the current attempt. Cap and rotate the log.
+
+### AP6. Quitting or clearing the list mid-batch gives no warning
+
+- **Type** QoL. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Where.** `MarcutApp.swift:120-154`, `ContentView.swift:271-295`.
+- **Do.** Confirm both actions while documents are processing.
+
+### AP7. Unsupported drops create dead rows
+
+- **Type** QoL. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** Dropping a folder, a `.doc`, a `.docm` or a `.dotx` adds a row that can only
+  fail with "Only DOCX files are supported". Folders are not expanded. The drop target
+  is a 160 pt box and not the window.
+- **Where.** `DocumentRedactionViewModel.swift:492-579`, `ContentView.swift:538-541`.
+- **Do.** Expand folders. Reject unsupported types at the drop with one summary that
+  says to open the file in Word and save as .docx. Accept drops anywhere in the window.
+
+### AP8. Rows hide the outcome a user needs
+
+- **Type** QoL. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** A failed row shows its reason only in an alert after a click. A completed
+  row shows no redaction count, so a document where nothing was found looks like any
+  other. After a batch the main button becomes a static "Finished Processing" label.
+- **Where.** `ContentView.swift:741-758`, `:1371-1400`.
+- **Do.** One-line reason under a failed row. "N redactions" on a completed row, with a
+  warning style at zero. Replace the dead label with "Show in Finder" and "Add more".
+
+### AP9. Menus, shortcuts and the product name
+
+- **Type** QoL. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** The File menu is empty. The only shortcuts are Cmd+Q, Cmd+Shift+E and
+  Cmd+?. Menus and the setup sheet say "MarcutApp" while the window and the docs say
+  "Marcut".
+- **Where.** `MarcutApp.swift:670-729`, `FirstRunSetupView.swift:181`, `:282`.
+- **Do.** File menu with Open (Cmd+O), Redact, Stop, Clear and Retry Failed. One product
+  name everywhere a user reads it.
+
+### AP10. Developer wording and a personal LinkedIn profile as the support channel
+
+- **Type** copy. **Size** S. **Priority** P1. **Evidence** VERIFIED. This is
+  customer-facing copy, so the owner approves the final wording.
+- **Where.** `ContentView.swift:448`, `:1815-1820` (support link), `:1838-1871`
+  ("Framework ready", "Ollama offline"), `:2138-2158` ("Awaiting heartbeat", "Chunk
+  3/12"), and `ProcessRunner.swift` strings that say to restart the app for a missing
+  model.
+- **Do.** Plain wording. A support address or the issue tracker, as a clickable link. A
+  "Download model" action where the text says restart.
+
+### AP11. Accessibility in the main window
+
+- **Type** accessibility. **Size** M. **Priority** P1. **Evidence** VERIFIED by grep,
+  contrast figure estimated.
+- **Claim.** No `accessibilityLabel`, value or hint exists in any Swift file outside the
+  explorer. Icon-only buttons rely on tooltips. Fonts are fixed point sizes in about 125
+  places, and Clear List and Retry Failed are 9 pt. White text on the orange and green
+  buttons is roughly 2.2 to 1 against a 4.5 to 1 guideline.
+- **Where.** `ContentView.swift:277-303`, `:599-637`, `:753-757`, `:1423-1433`,
+  `:1995-2000`, `:2256-2270`, `FirstRunSetupView.swift:157-170`.
+- **Do.** Labels on every icon-only control and a value on row status and progress. Text
+  styles in place of fixed sizes. Button fills that meet contrast.
+
+### AP12. Importing a settings profile saves half of it before Save
+
+- **Type** bug. **Size** S. **Priority** P2. **Evidence** VERIFIED.
+- **Where.** `SettingsView.swift:294`, `:1052-1054`, `:1103-1108`. Metadata settings are
+  saved on import, redaction settings wait for Save, and Cancel keeps the first and
+  drops the second.
+- **Do.** Apply both on Save, or both at once with an alert that says so.
+
+### AP13. Small defects
+
+- **Type** bug. **Size** S each. **Priority** P2. **Evidence** VERIFIED.
+- The scrub-complete notification counts every completed row in the list and not this
+  run's (`BatchCoordinator.swift:405`).
+- Elapsed time shows "60m 00s" at one hour, in three copies of the formatter
+  (`ContentView.swift:2022`, `:2057`, `:2120`).
+
+### AP14. Three behaviours to confirm on a signed build
+
+- **Type** bug, SUSPECTED. **Priority** P1 for the first, P2 for the others.
+- **Resume pending documents** stores plain paths and no security-scoped bookmarks
+  (`PendingBatchJobStore.swift:14-17`, `DocumentRedactionViewModel.swift:816`), so in
+  the sandboxed app every resumed row may read "File is not readable". Size M.
+- **Environment alert and setup sheet** are requested in the same tick in four places
+  (`ContentView.swift:936-941`, `:976-981`, `:1101-1106`, `:1178-1183`). SwiftUI usually
+  drops one of two simultaneous presentations. Size S.
+- **A DOCX with a dangling relationship to an optional part** (a missing thumbnail)
+  fails with `DOC_LOAD_FAILED`. Confirm whether Word opens such a file, and if it does,
+  tolerate the missing part. Size S.
+
+---
+
+## EN. Engine and CLI
+
+Paths are under `src/python/marcut/`. Dates, money, accounts, document ids and URLs are
+rule-only in every mode, because the system prompt limits the model to NAME, ORG and
+LOC. So the rule defects below apply to Rules + AI as well. Every rule change adds its
+strings to the CI-gated eval corpus (`tests/pii_eval/`) as positive or counter-example
+cases.
+
+### EN1. Rules redact ordinary legal prose
+
+- **Type** accuracy, false positives. **Size** M. **Priority** P0. **Evidence**
+  VERIFIED, reproduced through `run_rules`.
+- **Reproduced.**
+  - "case-sensitive", "file-based" and "deal-related" each become `[DOCID]`.
+  - "this Agreement: Licensee shall pay" becomes "this `[DOCID]` shall pay".
+  - "the 2023-2024 fiscal year" becomes `[ACCOUNT]`.
+  - "Section 4.2.1.3" becomes "Section `[IP]`".
+  - "located in the County of Los Angeles" redacts "located in the County" and leaves
+    "Los Angeles" visible.
+  - "document.docx" and "Company.The" (a missing space after a period) become `[URL]`.
+- **Where.** `rules.py:415-426` (DOCID, compiled case-insensitive with no digit
+  required), `:366` (ACCOUNT), `:391` (IPv4), `:792-804` (county, where the
+  case-insensitive flag makes `[A-Z]` match lowercase), `:384` (bare-domain URL).
+- **Do.** Require a digit in a document id and drop the case-insensitive flag from the
+  prefix alternatives. Exclude year ranges from ACCOUNT. Skip IPv4 after Section,
+  Clause, Article, § or Exhibit. Scope case-insensitivity to the word "county" and
+  handle "County of X". Require a known TLD for a bare domain and exclude file
+  extensions.
+- **Accept.** Each string above is a counter-example in the eval corpus and comes back
+  unredacted, with the county case redacting the place name. Per-entity precision and
+  recall floors still hold. The pipeline goldens are regenerated only where a false
+  positive disappears, and each such diff is reviewed.
+
+### EN2. Rules miss common date and money forms
+
+- **Type** accuracy, under-redaction. **Size** M. **Priority** P0. **Evidence**
+  VERIFIED, reproduced.
+- **Reproduced.** "Jan. 15, 2025" and "Sept. 30, 2024" return nothing. So do
+  "31-Dec-2024" and "12/2024". "500 dollars", "1,000 USD", "5,000 euros", "Rs. 5,000"
+  and "₹5,000" return nothing. "$5M" comes back as "$`[MONEY]`".
+- **Where.** `rules.py:440-465` (month alternatives are followed by whitespace with no
+  optional period), `:328-346` (money), `pipeline.py:292-293` (boundary snapping trims
+  the currency symbol).
+- **Do.** Allow a period after an abbreviated month. Add day-month-year with a month
+  name and ordinal forms. Add number plus currency word and trailing ISO code. Keep the
+  leading symbol inside a MONEY span.
+- **Accept.** Each string is a positive case in the eval corpus and is redacted in full.
+
+### EN3. Rule-layer gaps that decide Rules Only quality
+
+- **Type** accuracy. **Size** M. **Priority** P2. **Evidence** VERIFIED, reproduced.
+- **Claim.** The ORG rule misses names that do not start with a capital letter followed
+  by word characters: "3M Company", "7-Eleven, Inc.", "eBay Inc.", "X Corp."
+  (`rules.py:492-527`). The signature rule misses "Name: JOHN SMITH", "Mary O'Brien",
+  "Jean-Luc Picard" and "John Smith Jr." (`:750-752`). The address rule misses "1600
+  Pennsylvania Avenue NW, Washington, DC 20500" and "One Liberty Plaza, New York, NY
+  10006" (`:702-712`). An IBAN is half-redacted: "GB82 WEST" stays and the digits become
+  `[ACCOUNT]`. The user guide says IBANs are unsupported, and a partial tag looks
+  finished.
+- **Do.** Widen the three patterns. Add an IBAN rule with the mod-97 check.
+
+### EN4. CLI hides failure reasons and prints tracebacks for ordinary mistakes
+
+- **Type** bug. **Size** S. **Priority** P1. **Evidence** VERIFIED, reproduced.
+- **Claim.** A failed redaction prints "Redaction pipeline failed with exit code 2" and
+  exits 1. The cause is only in the JSON failure report (`unified_redactor.py:311`,
+  `:319`). Three mistakes print a raw traceback: a `--format-schema` file that is not
+  JSON (`cli.py:235-237`), `--backend llama_cpp` with no GGUF
+  (`unified_redactor.py:218`), and `--debug` with a model path, which builds a log path
+  under `/tmp` from the model name (`cli.py:299`).
+- **Do.** Carry the pipeline's error code and message to stderr and to the exit status,
+  and document the codes in `--help` as `marcut inspect` does. Validate arguments with
+  `parser.error`. Put the debug log under `~/.marcut/logs/` with a sanitised name.
+
+### EN5. CLI flag inconsistencies
+
+- **Type** debt. **Size** S. **Priority** P2. **Evidence** VERIFIED.
+- **Claim.** `--backend mock` with the default model fails
+  (`unified_redactor.py:137`). `--no-qa` is accepted and ignored (`cli.py:202`).
+  `marcut redact` and `python unified_redactor.py` disagree on the temperature flag
+  name, the chunk defaults and the default mode.
+- **Do.** Default the model to mock for the mock backend. Deprecate `--no-qa` with a
+  warning. One shared argument definition.
+
+### EN6. Retained review comments are not scanned for PII
+
+- **Type** accuracy, known gap. **Size** M. **Priority** P2. **Evidence** VERIFIED,
+  already documented in `docs/METADATA_HARDENING.md` under Known gaps.
+- **Claim.** When a user keeps comments (`--no-clean-comments`), their text ships as
+  written and the run warns `REVIEW_COMMENTS_NOT_SCANNED` (`docx_pkg/hardening.py:675`).
+  Comments are removed by default, so this affects only users who opt to keep them, who
+  are also the users most likely to assume the redaction covered them.
+- **Do.** Index comment text in `DocumentIndex` as SmartArt was added in P9, or state in
+  the app at the moment the setting is turned off that kept comments are not redacted.
+  The same decision applies to `w:altChunk` content (`ALTCHUNK_NOT_SCANNED`).
+
+### EN7. Dead modules and a coverage hole
+
+- **Type** debt. **Size** M. **Priority** P3. **Evidence** VERIFIED.
+- **Claim.** Five Tkinter modules (`gui.py`, `setup_wizard.py`, `progress_widgets.py`,
+  `native_setup.py`, `bootstrapper.py`) are deleted from the app bundle by the release
+  scripts and reach only pip installs. `pipeline.py:2688-2720` keeps a deprecated
+  wrapper. Three of the seven skipped tests skip because a gitignored sample is absent
+  (`tests/test_failure_scenarios.py:180`, `:356`, `:566`), so the regression test for a
+  known failing document never runs in CI. One skips because the fixture has no docVars
+  (`tests/test_docprops_settings_probes.py:99`).
+- **Do.** Remove the modules and the prune rules together, after confirming nothing
+  imports them. `CLAUDE.md` lists `gui.py` and `bootstrapper.py` as components, so update
+  it in the same change. Commit a synthetic fixture for the failing-document case and
+  add docVars to the kitchen-sink fixture.
+
+---
+
+## CI. Continuous integration
+
+### CI1. The public repo runs pull-request jobs on a self-hosted runner, and no runner is registered
+
+- **Type** security and infrastructure. **Size** S. **Priority** P0. **Evidence**
+  VERIFIED from the workflow files and the GitHub API on 2026-12-08.
+- **Claim, two parts.**
+  1. `LegalMarc/marcut` is public. `ci.yml` and `macos-build-verify.yml` trigger on
+     `pull_request` and run on `[self-hosted, marcut-local]`. Fork-PR approval is set
+     to first-time contributors only, so anyone with one merged pull request could run
+     code on that machine without approval. PR #34 introduced this and merged
+     2026-09-12. `docs/BACKLOG.md` section 5 still records it as open and deferred, with
+     the security tradeoff named as the reason not to merge it.
+  2. The repository has no registered runner. The nightly end-to-end run has been
+     queued and then cancelled every day since at least 2026-11-30. No macOS job has
+     run, so the "CI-gated" claims in the docs are not being enforced by CI.
+- **Where.** `.github/workflows/ci.yml:6`, `:59`, `macos-build-verify.yml:6`, `:11`,
+  `macos-full-e2e.yml:11`.
+- **Do.** Decide where macOS CI runs. Recommendation: GitHub-hosted runners for anything
+  a pull request can trigger, self-hosted only for `push` to main and tags, and approval
+  required for all outside contributors. Then register a runner or revert the label.
+  Correct the backlog entry.
+- **Accept.** A pull request from a fork cannot start a job on a self-hosted machine. The
+  nightly run completes green or red, not cancelled.
+- **Note.** Local `main` is 362 commits ahead of `origin/main`, by the standing
+  no-push rule. Publication means pushing all of it, so CI must work before that push.
+
+---
+
+## DC. Docs and housekeeping
+
+### DC1. The user guide's examples do not run, and it names controls the app does not have
+
+- **Type** docs. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Where.** `docs/USER_GUIDE.md:65`, `:96`, `:111` and `docs/README.md:47`, `:61` use
+  sample files that do not exist, one with unquoted spaces. `sample-files/` is gitignored
+  with no tracked files. `USER_GUIDE.md:16-17` and `assets/help.md:339` name buttons
+  "Edit Excluded Terms..." and "Edit System Prompt" while the app says "Customize…" and
+  "Customize Prompt…". `USER_GUIDE.md:18` is an internal design note.
+- **Do.** Ship one small synthetic sample under a tracked path and quote it. Align the
+  labels. Delete the note.
+
+### DC2. Backlog, agent notes and design docs state things the tree contradicts
+
+- **Type** docs. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- `docs/BACKLOG.md` section 5 calls PR #34 open and deferred. It merged (see CI1).
+  Section 2 says progress consolidation is "now tracked as #96". It closed 2026-09-12.
+- `CLAUDE.md` gives test counts "at the 0.5.99 release" under a 0.6.0 heading, and calls
+  `setup.py` a py2app configuration when it is a two-line stub.
+- `docs/METADATA_HARDENING.md` Known gaps says nothing compares two documents. Lineage
+  shipped 2026-09-22.
+- `docs/design/metadata_explorer_native.md` Open follow-ups: "Session excerpts" is done
+  on the Python side (PV3), the stale docstring at `inventory.py:10` is fixed, and
+  "Forensic-finding codes" may be done, since `inventory.py` now passes forensic
+  findings. Validate and strike.
+- `docs/design/metadata_inventory_v2.md` S4 and S5 deviations still say `export_path`
+  and `samples[]` are never populated.
+- `docs/design/multi_model_orchestration.md` and
+  `incremental_track_changes_redaction.md` cite streaming progress as deferred work. It
+  shipped.
+- The docs-sync audit reports one finding that predates this sweep:
+  `tools/docs_guard.py` differs from the canonical `scripts/docs_guard.py` in the
+  docs-sync skill (`F-GUARD-STALE`). Refresh the copy.
+
+### DC3. GitHub tracker hygiene before publicity
+
+- **Type** housekeeping. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- Issue #111 is open and its work shipped. Close it.
+- Issue #81 "AFK run log" is an agent journal in a public tracker. Close or move it.
+- PR #113 has been idle since 2026-10-12. Merge or close it.
+- These are outward-facing actions on a public repository, so the owner decides each.
+
+---
+
+## DS. Already-designed pending work
+
+A review of every designed and unbuilt item against the current tree, so the backlog
+says what is still true. None is recommended for the publication release.
+
+| Item | Design doc | Disposition | Reason |
+|---|---|---|---|
+| DS1 Interactive redaction | `interactive_redaction_mode.md` | Keep. Steps 1 and 2 (an ambiguities sidecar, then a read-only section in the HTML report) are smaller than written. P2. | Rationale reporting and suppressed spans shipped since, and both feed it. The reviewer screen still needs a request and response bridge that does not exist. |
+| DS2 Cross-document entity linking | `local_rag_cross_document.md` | Keep deferred. | Batch lineage shipped and persists nothing. The entity graph still needs the retention sign-off the doc asks for. |
+| DS3 WebAssembly build | `wasm_browser_deployment.md` | Close as not pursued. | The doc recommends against it. The case is stronger now: `rules.py` depends on the `regex` module's atomic groups, and EN1 to EN3 show what rules-only output looks like. |
+| DS4 Multi-model escalation | `multi_model_orchestration.md` | Keep, unblock after ML1 and ML3. P2. | The doc demands a benchmark first. ML1 builds the tool for it. Update the stale streaming premise (DC2). |
+| DS5 Incremental redaction | `incremental_track_changes_redaction.md` | Keep deferred. | The under-redaction risk is unchanged. Streaming progress shipped, which narrows the speed gap it was meant to close. |
+| DS6 Lineage v2 | `docs/BACKLOG.md` section 4, Q-E8 | Keep. P2. | Stock-id allowlists before `list_nsid`, `list_tmpl` and theme ids take part, and `marcut inspect --batch`. PV8 consumes lineage and should land first. |
+| DS7 EXIF capture timeline kind | `metadata_explorer_native.md` | Keep. P3. Fold into MX9. | The timeline work touches the same code. |
+| DS8 Record picker inside one window | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
+| DS9 Legacy settings groups rendered from the registry | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
+| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1. | It merged, and it is now a defect. |
 
