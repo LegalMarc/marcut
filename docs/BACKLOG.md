@@ -56,10 +56,12 @@ scheduling. None of them is silent in a run.
 
 ## 6. Pre-publication sweep (open, 2026-12-08)
 
-A read-only sweep before public release produced 59 tickets and a disposition for every
+A read-only sweep before public release produced 60 tickets and a disposition for every
 designed and unbuilt item above. Nothing in it is implemented. The tickets, their
 evidence and their acceptance tests are in
 `docs/backlog/pre_publication_sweep_2026-12-08.md`. Read its "Order of attack" first.
+The tickets are filed as GitHub issues #114 to #173 under the `sweep-2026-12` label, with
+tracking issue #174.
 
 - **PV, provenance and Editing Sessions (10).** Session numbering carries no time order,
   the truncation warning is false, and the explorer cannot show the text a session
@@ -73,8 +75,11 @@ evidence and their acceptance tests are in
 - **AP, macOS app (14).** AP1: same-named inputs overwrite each other's outputs.
 - **EN, engine and CLI (7).** EN1 and EN2: rule false positives on ordinary prose and
   missed date and money forms.
-- **CI (1).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
-  target a self-hosted runner on a public repo, and no runner is registered.
+- **CI (2).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
+  target a self-hosted label on a public repo, and no runner is registered. By owner
+  direction the Linux gates move to the private runner pool, attached so that a fork
+  pull request cannot reach it. CI2: the macOS jobs have no runner and the Linux pool
+  cannot run them.
 - **DC, docs and housekeeping (3).** Includes stale statements in this file (sections 2
   and 5).
 - **DS, dispositions (10).** Section 3's spikes reviewed against the current tree. The

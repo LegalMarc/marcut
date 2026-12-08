@@ -1,6 +1,6 @@
 # Pre-Publication Sweep Tickets, 2026-12-08
 
-Status: **open ticket list, nothing implemented.** Produced by a read-only sweep before
+Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 (tracking issue #174). Produced by a read-only sweep before
 public release of 0.6.x: one pass over the Editing Sessions data path, and three parallel
 read-only audits (Metadata Explorer, main app and engine, model catalog). No code changed
 in this pass.
@@ -31,12 +31,13 @@ already-designed pending work.
 
 ## Order of attack
 
-Nine items are P0. Each is either a wrong statement to the user, a data-loss path, or a
+Ten items are P0. Each is either a wrong statement to the user, a data-loss path, or a
 gate that must work before the first public push.
 
 | Ticket | One line |
 |---|---|
-| CI1 | Pull requests on a public repo run on a self-hosted runner, and no runner exists, so no macOS CI has run. |
+| CI1 | Pull requests on a public repo target a self-hosted label, no runner exists, and the private pool must be attached without opening the fork path. |
+| CI2 | The macOS jobs have no runner, and the Linux pool cannot run them. |
 | AP1 | Same-named inputs overwrite each other's outputs. |
 | MX1 | The part preview can show another document's bytes. |
 | EN1 | Rules redact ordinary words such as "case-sensitive" and "Section 4.2.1.3". |
@@ -50,7 +51,83 @@ Then: ML1 before any model or runtime change. PV3 as the quick answer to "what d
 session write", and PV4 (the design spike) before PV5 to PV7. The remaining P1 items in
 any order.
 
-Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 1, DC 3, DS 10 dispositions.
+Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 2, DC 3, DS 10 dispositions. 60 tickets.
+
+## GitHub issues
+
+Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173, one issue per ticket, with
+tracking issue #174. Every issue carries the `sweep-2026-12` batch label, a
+priority label (`P0` to `P3`) and a type label. The `afk` label marks tickets that are
+self-contained enough for an unattended run. The others need an owner decision, a design
+approval or a run of the signed app first. The DS dispositions are a table in the tracking
+issue, not separate issues. The pool operator's half of CI1 is filed in the private
+runner-provisioning repository.
+
+This file stays the source text. The issue bodies were generated from it, so a change to
+a ticket here needs the matching edit on its issue.
+
+| Ticket | Issue | Priority | `afk` |
+|---|---|---|---|
+| PV1 | #114 | P0 | yes |
+| PV2 | #115 | P0 | yes |
+| PV3 | #116 | P1 | yes |
+| PV4 | #117 | P1 | no |
+| PV5 | #118 | P1 | no |
+| PV6 | #119 | P1 | no |
+| PV7 | #120 | P2 | no |
+| PV8 | #121 | P1 | yes |
+| PV9 | #122 | P2 | yes |
+| PV10 | #123 | P1 | yes |
+| ML1 | #124 | P1 | yes |
+| ML2 | #125 | P1 | no |
+| ML3 | #126 | P1 | no |
+| ML4 | #127 | P1 | yes |
+| ML5 | #128 | P1 | yes |
+| ML6 | #129 | P3 | yes |
+| ML7 | #130 | P3 | yes |
+| MX1 | #131 | P0 | yes |
+| MX2 | #132 | P0 | yes |
+| MX3 | #133 | P1 | yes |
+| MX4 | #134 | P1 | yes |
+| MX5 | #135 | P0 | yes |
+| MX6 | #136 | P1 | yes |
+| MX7 | #137 | P1 | yes |
+| MX8 | #138 | P1 | yes |
+| MX9 | #139 | P1 | yes |
+| MX10 | #140 | P1 | yes |
+| MX11 | #141 | P1 | yes |
+| MX12 | #142 | P1 | yes |
+| MX13 | #143 | P2 | yes |
+| MX14 | #144 | P1 | yes |
+| MX15 | #145 | P2 | yes |
+| MX16 | #146 | P2 | yes |
+| MX17 | #147 | P2 | no |
+| AP1 | #148 | P0 | yes |
+| AP2 | #149 | P1 | yes |
+| AP3 | #150 | P1 | yes |
+| AP4 | #151 | P1 | yes |
+| AP5 | #152 | P1 | yes |
+| AP6 | #153 | P1 | yes |
+| AP7 | #154 | P1 | yes |
+| AP8 | #155 | P1 | yes |
+| AP9 | #156 | P1 | no |
+| AP10 | #157 | P1 | no |
+| AP11 | #158 | P1 | yes |
+| AP12 | #159 | P2 | yes |
+| AP13 | #160 | P2 | yes |
+| AP14 | #161 | P1 | no |
+| EN1 | #162 | P0 | yes |
+| EN2 | #163 | P0 | yes |
+| EN3 | #164 | P2 | yes |
+| EN4 | #165 | P1 | yes |
+| EN5 | #166 | P2 | yes |
+| EN6 | #167 | P2 | yes |
+| EN7 | #168 | P3 | yes |
+| CI1 | #169 | P0 | no |
+| CI2 | #170 | P0 | no |
+| DC1 | #171 | P1 | yes |
+| DC2 | #172 | P1 | yes |
+| DC3 | #173 | P1 | no |
 
 ## PV. Provenance and Editing Sessions
 
@@ -949,30 +1026,130 @@ cases.
 
 ## CI. Continuous integration
 
-### CI1. The public repo runs pull-request jobs on a self-hosted runner, and no runner is registered
+### CI1. Close the fork pull-request path, then run Linux CI on the private runner pool
 
-- **Type** security and infrastructure. **Size** S. **Priority** P0. **Evidence**
-  VERIFIED from the workflow files and the GitHub API on 2026-12-08.
-- **Claim, two parts.**
+- **Type** security and infrastructure. **Size** M. **Priority** P0. **Evidence**
+  VERIFIED from the workflow files, the GitHub API and the runner pool's own
+  documentation on 2026-12-08.
+- **Owner direction, 2026-12-08.** Use the private runner VMs (one on each of the two
+  homelab hosts) for this repo's CI.
+- **Claim, four parts.**
   1. `LegalMarc/marcut` is public. `ci.yml` and `macos-build-verify.yml` trigger on
-     `pull_request` and run on `[self-hosted, marcut-local]`. Fork-PR approval is set
-     to first-time contributors only, so anyone with one merged pull request could run
-     code on that machine without approval. PR #34 introduced this and merged
-     2026-09-12. `docs/BACKLOG.md` section 5 still records it as open and deferred, with
-     the security tradeoff named as the reason not to merge it.
-  2. The repository has no registered runner. The nightly end-to-end run has been
-     queued and then cancelled every day since at least 2026-11-30. No macOS job has
-     run, so the "CI-gated" claims in the docs are not being enforced by CI.
-- **Where.** `.github/workflows/ci.yml:6`, `:59`, `macos-build-verify.yml:6`, `:11`,
-  `macos-full-e2e.yml:11`.
-- **Do.** Decide where macOS CI runs. Recommendation: GitHub-hosted runners for anything
-  a pull request can trigger, self-hosted only for `push` to main and tags, and approval
-  required for all outside contributors. Then register a runner or revert the label.
-  Correct the backlog entry.
-- **Accept.** A pull request from a fork cannot start a job on a self-hosted machine. The
-  nightly run completes green or red, not cancelled.
+     `pull_request` and target `[self-hosted, marcut-local]`. Fork pull-request approval
+     is set to `first_time_contributors`, so anyone with one merged pull request could
+     start a job on that label without approval. PR #34 introduced this and merged
+     2026-09-12. `docs/BACKLOG.md` section 5 still records it as open and deferred.
+  2. No runner is registered on the repository
+     (`gh api repos/LegalMarc/marcut/actions/runners` returns 0). Every self-hosted job
+     queues. The nightly end-to-end run has been cancelled every day since at least
+     2026-11-30 and today's is queued. The "CI-gated" claims in the docs are not being
+     enforced by CI.
+  3. The private pool is Linux x64: ephemeral rootless containers, one job per instance,
+     wiped between jobs, with LAN destinations dropped at the host firewall. All three
+     jobs that name `marcut-local` were written for a Mac (Homebrew `python3.11`,
+     `swift build` of an AppKit app, `hdiutil`, `codesign`). Registering the pool under
+     that label would start jobs that cannot pass. Only the Python gates can move. The
+     macOS jobs are CI2.
+  4. A workflow edit cannot protect a self-hosted runner on a public repo. A
+     `pull_request` run uses the workflow files from the pull request, so a fork can add
+     `runs-on: [self-hosted, <label>]` itself. The only gate GitHub offers is the
+     approval setting, which is one maintainer click. This is why the runner pool's own
+     rules say a local runner is never attached to a public repo.
+- **Options.**
+  - **O1, recommended.** Attach the pool to a private staging repository that receives
+    the same history. Every push there runs the full Python gates on the pool. The
+    public repo keeps only GitHub-hosted jobs, which are free for public repos. This
+    uses the private runners and breaks no pool rule. It also gives the 362 unpushed
+    commits a place to prove CI before the first public push.
+  - **O2.** Attach the pool to the public repo. This needs a written exception to the
+    pool's public-repo rule, approval required for all external contributors, and an
+    owner who reads the workflow diff of every fork pull request before approving. The
+    residual risk is arbitrary code on an isolated instance with internet access.
+  - **O3.** No local runner. The same Python job on `ubuntu-latest`.
+- **Do, in this order.** The order is the safety property: no runner registers until
+  step 1 is merged and step 2 is set.
+  1. **Workflows.** Remove `[self-hosted, marcut-local]` from `ci.yml`. Split `smoke`
+     into its Python half and its Swift half. The Python half becomes two jobs. One runs
+     on `ubuntu-latest` for pull requests: dependency audit, SBOM check, link check, the
+     rules-only smoke tests and the settings parity fixture. The other is a new workflow
+     for the pool with `runs-on: [self-hosted, marcut]`, triggered by `push` to main,
+     a nightly schedule and `workflow_dispatch`, never `pull_request`. It runs the full
+     `pytest -q` and the same gates. Hardcode the label. Do not route it through a
+     repository variable with a hosted fallback, because an unset variable would send
+     the job to hosted capacity with a green check.
+  2. **Repository setting.** Set fork pull-request approval to all external
+     contributors, under either option:
+     `gh api -X PUT repos/LegalMarc/marcut/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`.
+  3. **Linux portability.** The Python suite has only ever run on macOS. Run `pytest -q`
+     once in a Linux Python 3.11 container. Fix what fails, or mark what is truly
+     macOS-only with `skipif(sys.platform != "darwin")` and list each skip in the pull
+     request. `scripts/release_preflight.sh` runs `swift test`, so the Linux job calls
+     the Python gates one by one and not the preflight script.
+  4. **Unblock the runners.** The steps below are the consumer's half. The pool
+     operator's half (pool definition, labels, instance placement, the registration
+     credential) is filed in the private runner-provisioning repository, which is where
+     that change lives.
+     - Pool label: `marcut`. Repo-scoped registration, never the shared organisation
+       pool, which a personal-account repository cannot use.
+     - One instance on each runner VM, so the loss of one host reduces parallelism and
+       does not stop CI.
+     - The job must fit the pool's rules: one job per instance and nothing persisted on
+       the runner, no `container:` jobs and no `docker://` actions, `services:` only
+       through the sibling pattern, and no destination on the LAN. Use
+       `actions/setup-python` for Python 3.11 and `actions/cache` for pip.
+     - Peak memory must stay under the instance ceiling of 8 GiB. Measure the suite once.
+     - Confirm with `gh api repos/<target>/actions/runners` (two runners online carrying
+       `marcut`), then check `runner_name` on a finished job. A pool job reports a
+       `vm-marcut-*` name and a `*-generic` kernel. A hosted job reports `*-azure`.
+     - After the first green run, cancel the stale queued runs so nothing old starts
+       when a runner appears: `gh run list --status queued` then `gh run cancel`.
+  5. **Docs.** Correct `docs/BACKLOG.md` section 5. State in `docs/DEVELOPER_GUIDE.md`
+     which gates run where.
+- **Accept.** No workflow on the public repo names a self-hosted label unless O2 was
+  chosen and its exception is recorded. A fork pull request cannot start a job on home
+  hardware. A push runs the full Python suite on a `vm-marcut-*` runner. No run sits
+  queued for more than an hour.
+- **Validate.** `gh api repos/LegalMarc/marcut/actions/runners -q .total_count`,
+  `gh run list --limit 10`, and
+  `gh api repos/LegalMarc/marcut/actions/permissions/fork-pr-contributor-approval`.
 - **Note.** Local `main` is 362 commits ahead of `origin/main`, by the standing
   no-push rule. Publication means pushing all of it, so CI must work before that push.
+
+### CI2. The macOS jobs have no runner, and the Linux pool cannot run them
+
+- **Type** infrastructure. **Size** M. **Priority** P0. **Evidence** VERIFIED from the
+  workflow files. **Depends on** CI1 step 1.
+- **Claim.** `macos-build-verify.yml` (Swift tests, the release preflight, a debug DMG,
+  `verify_bundle.sh`), `macos-full-e2e.yml` (signing, DMG, an Ollama redaction from the
+  mounted and installed app, notarization on tags) and the Swift half of `ci.yml`'s
+  `smoke` job all need macOS. The private pool is Linux. The pool's operator decided on
+  2026-10-21 that there is no self-hosted macOS runner. So these jobs queue until
+  GitHub cancels them, and the Swift suite (398 tests) and the bundle checks are gated
+  only by a local run of `scripts/release_preflight.sh`.
+- **Where.** `.github/workflows/macos-build-verify.yml:6`, `:11`,
+  `macos-full-e2e.yml:6-11`, `ci.yml:59`, `:96-113`.
+- **Options.**
+  - **O1, recommended.** GitHub-hosted macOS runners on the public repo. Standard
+    hosted runners are free for public repositories. Confirm that against the current
+    billing page before relying on it. `macos-build-verify.yml` uses no secrets and
+    builds an unsigned debug DMG, so it is safe on `pull_request`. Replace the Homebrew
+    `python3.11` venv step with `actions/setup-python`. Check that the hosted image's
+    Xcode satisfies `Package.swift` and the deployment target.
+  - **O2.** Make both workflows `workflow_dispatch` only, and state in the developer
+    guide that the macOS gate is the local preflight plus `build_devid_release.sh`. No
+    check then sits pending forever, and no macOS CI exists.
+- **Do.** Under O1: move `macos-build-verify.yml` and the Swift half of `smoke`
+  (compile and SwiftFormat lint) to a hosted macOS label. Move `macos-full-e2e.yml` to
+  the same label, keep it on tags and `workflow_dispatch`, and keep the nightly schedule
+  only if the job fits the hosted runner's memory with `llama3.2:1b`. The signing and
+  notarization secrets stay limited to tag events, which fork pull requests cannot
+  trigger. Do not run these on a private staging repository, where hosted macOS
+  minutes are billed at a multiple.
+- **Accept.** No workflow names `marcut-local`. A macOS job has completed, green or
+  red, on the current main. The nightly run is no longer cancelled. The docs' "CI-gated"
+  statements name the job that enforces each one.
+- **Validate.** `grep -rn "marcut-local" .github/` returns nothing after the change.
+  `gh run list --workflow "macOS Build + Verify" --limit 3` shows completed runs.
 
 ---
 
@@ -1037,5 +1214,5 @@ says what is still true. None is recommended for the publication release.
 | DS7 EXIF capture timeline kind | `metadata_explorer_native.md` | Keep. P3. Fold into MX9. | The timeline work touches the same code. |
 | DS8 Record picker inside one window | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
 | DS9 Legacy settings groups rendered from the registry | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
-| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1. | It merged, and it is now a defect. |
+| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1 and CI2. | It merged, and it is now a defect. |
 
