@@ -79,6 +79,8 @@ that carries no time information.
 - **Where.** `sessions.py:386-391` (the cap sets the flag), `inventory.py:112` (default
   20), `inventory.py:1244-1269` and `:1727-1745` (the other two causes, neither touches
   the strip), `SessionsSectionView.swift:92-98` (the message).
+- **Also.** The cap test at `sessions.py:389` runs before the `first is None` test, so
+  the flag is set even when the next session owns no paragraph and nothing was dropped.
 - **Do.** Replace the single flag with reasons the reader can act on, as additive
   optional fields: excerpts capped, paragraph references capped, session list capped.
   One accurate sentence per reason in the explorer. Keep `truncated` for old readers.
@@ -398,4 +400,253 @@ embedded runtime: zero entities on the framework agreement for 9b, precision 0.0
   extra and is not in `requirements-pinned.txt`, so the shipped app is not affected.
 - **Do.** Either make the stop tokens and limits per-family, or state in the user guide
   which GGUF families the path supports and reject the others with a clear error.
+
+---
+
+## MX. Metadata Explorer
+
+Paths below are under `src/swift/MarcutApp/Sources/MarcutApp/MetadataExplorer/` unless
+they start elsewhere. All items were found by reading code. The app was not run, so each
+ticket's first step is to reproduce it.
+
+### MX1. The part preview can show bytes from a different document
+
+- **Type** bug, evidence integrity. **Size** M. **Priority** P0. **Evidence** VERIFIED
+  by reading, not reproduced.
+- **Claim.** The engine exports package parts to `<report dir>/forensic_explorer/<label>/`
+  where the label is only `pre_scrub` or `post_scrub`. Every inspection and every
+  verification run in the app writes its report into one shared cache directory. A
+  second document's export overwrites the first one's files, and the explorer resolves
+  a part's `export_path` beside the report with no hash check. A batch scrub into one
+  output folder collides the same way. Burning one report erases the whole shared
+  `forensic_explorer` folder.
+- **Where.** `src/python/marcut/pipeline.py:3659`, `:3762-3768`,
+  `OutputArtifactManager.swift:113-133`, `ProcessRunner.swift:157`, `:289`,
+  `MetadataExplorerViewModel.swift:784-790`, `MetadataExplorerLauncher.swift:275`,
+  `Security/ReportBurner.swift:192`.
+- **Do.** Namespace the export tree per report (for example by report stem). Verify the
+  loaded bytes against the part's `sha256` before showing them, and show a clear "this
+  preview is not available" state on mismatch. Scope the burn to that report's subtree.
+  Correct the S4 deviation in `docs/design/metadata_inventory_v2.md`, which still says
+  `export_path` is never populated.
+- **Accept.** A test inspects two different documents into one report directory and
+  loads each document's `word/document.xml` preview: each shows its own bytes. A hash
+  mismatch never renders. Burning one report leaves the other's exports in place.
+
+### MX2. Editing Sessions layout defects seen in the owner's screenshot
+
+- **Type** bug, layout. **Size** S. **Priority** P0. **Evidence** VERIFIED, measured.
+- **Claim, three parts.**
+  1. "By session" renders as "By sessi". The four-segment picker needs 372 pt and is
+     forced into a 320 pt frame, so it overflows 26 pt each side and covers the heading
+     (`Sections/SessionsSectionView.swift:181-190`).
+  2. Part labels under the strip overprint ("endnotes.xmlfootnotes.xml"). The collision
+     threshold is 56 pt and the labels are 67 to 72 pt wide. Each label is bounded by
+     the strip's right edge and not by the next label
+     (`Analysis/SessionMapModel.swift:338-347`, `Components/SessionStripView.swift:153-155`).
+  3. Sidebar titles truncate ("Editing Sessio...", "Software & Devi..."). The column is
+     190 to 210 pt, and the longest title plus a three-digit badge does not fit
+     (`MetadataExplorerView.swift:99-117`).
+- **Do.** Let the picker take its natural width. Bound each part label by its neighbour
+  and right-align the last. Size the sidebar for the longest title plus a four-digit
+  badge and add a tooltip with the full title.
+- **Accept.** A fixture with three story parts and 400 sessions shows the heading, every
+  label and every sidebar title in full at the default window size and at the minimum
+  window size.
+
+### MX3. The session chart lists every session, including hundreds of empty rows
+
+- **Type** QoL. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** `Chart(model.sessions)` with a height of 24 pt per session draws a
+  10,192 pt chart for 423 sessions in index order. Most rows are zero for any one
+  metric. The table below it sits inside the same scroll view with a minimum height of
+  180 pt.
+- **Where.** `Sections/SessionsSectionView.swift:193-207`, `:357`.
+- **Do.** Sort by the selected metric. Show the top 25 with "Show all". Fold zero rows
+  into one "N sessions with none" line. Give the table a real height.
+- **Accept.** With 423 sessions the chart fits one screen by default and the largest
+  session is the first bar. Selection still syncs between chart, strip and table.
+
+### MX4. "(s)" plurals in 17 places, and sessions numbered from 0 against copy that says 1
+
+- **Type** copy. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Where.** `SessionsSectionView.swift:63`, `:101`, `:110`, `:131`, `:249`,
+  `SessionMapModel.swift:135`, `:205`, and "(s)" strings in the Overview, Identities,
+  Lineage, Software, Locations, Correlation and Package sections and in
+  `Components/RecommendedScrubSheet.swift:62`, `:103`.
+- **Do.** One pluralising helper and one display-number helper used by the label, the
+  caption, the summary and the table. Coordinate with PV1, which changes what the
+  number means.
+- **Accept.** A source-grep test fails on a literal "(s)" in the explorer.
+
+### MX5. Overview can read as all-clear when it is only filtered
+
+- **Type** misleading. **Size** S. **Priority** P0. **Evidence** VERIFIED.
+- **Claim, three parts.**
+  1. The Overview headline is built from the filtered set, so any search or filter with
+     no match shows a green "Nothing observed" for a document with critical findings
+     (`Sections/OverviewSectionView.swift:53-57`, view model `:1359-1407`).
+  2. The residual card shows "0 residual token(s)" when no residual scan ran (`:216`).
+     The Residuals section already tells not-run and failed apart.
+  3. "Show all N in Observations" clears every filter and shows every observation
+     (`:249-253`).
+- **Do.** Build the headline from the unfiltered inventory and show "Filtered: N of M"
+  when criteria are active. Reuse the Residuals empty-state logic on the card. Carry
+  the card's filter into Observations.
+- **Accept.** With a query that matches nothing, the Overview still states the
+  document's top severity. A report with no residual scan says so on the card.
+
+### MX6. "Reveal" from a session lands on an empty table and leaves a search behind
+
+- **Type** bug. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** Reveal writes the rsid into the global search and switches to Correlation
+  IDs. The engine keeps at most 250 rsids there (`inventory.py:1283-1294`), so on a
+  423-session document 173 Reveal buttons lead to "No matches". The query then stays
+  active in every other section, which triggers MX5.
+- **Where.** `MetadataExplorerViewModel.swift:674-678`.
+- **Do.** Disable Reveal when the id is not in the list, and select the row without
+  writing the global query.
+
+### MX7. Report actions act on the wrong report
+
+- **Type** bug. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Claim, two parts.**
+  1. "Open HTML Report" and "Save HTML + JSON" ignore the window's record kind. A
+     Verification window opens the inspection or scrub report, and an Inspection window
+     opens the scrub report after a later scrub (`MetadataExplorerLauncher.swift:66-73`,
+     `OutputArtifactManager.swift:388-391`). Share and export already pass the kind.
+  2. Burning any record clears the row's report links, including links to another
+     report that still exists (`MetadataExplorerLauncher.swift:281-282`).
+- **Do.** Resolve report URLs from the store record for the window's kind. Clear only
+  the links that point at the burned files.
+
+### MX8. The After snapshot still lists identities the scrub replaced or anonymized
+
+- **Type** misleading. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** Identities, timeline events, locations and correlation ids are collected
+  from each observation's before value only (`inventory.py:1546-1562`). The snapshot
+  filter hides them on After only when the action is `removed`
+  (`Analysis/InventoryFilter.swift:168-179`, `Analysis/IdentityLinker.swift:155`). After
+  a scrub that anonymized the author, After still shows the original author linked to
+  `core.xml`. The tool then appears to have failed at its main job.
+- **Do.** Either treat a before-derived entity as Before-only when its observation was
+  replaced or anonymized, or collect from the after value as well. The S5 review fix F1
+  covered `removed` only, so extend its tests.
+- **Accept.** After an anonymizing scrub, the After snapshot lists the anonymized value
+  and not the original. The verification pass agrees with it.
+
+### MX9. Timeline: no time zones, no event list
+
+- **Type** misleading and QoL. **Size** M. **Priority** P1. **Evidence** labelling gap
+  VERIFIED, false-anomaly rate SUSPECTED.
+- **Claim.** Zone-less timestamps are parsed as UTC (`MetadataInventory.swift:371-384`).
+  The decoded `tzKnown` and `precision` fields are never read. Word's `w:date` and ZIP
+  entry times are local and zone-less, and the anomaly rules compare with zero
+  tolerance (`Analysis/TimelineAnalyzer.swift:242-299`). The section has a chart and no
+  list, so hovering is the only way to read a timestamp
+  (`Sections/TimelineSectionView.swift:284-291`).
+- **Do.** Show "UTC" or "zone unknown" on every event and on the axis. Downgrade an
+  anomaly when one side is zone-less and the gap is under 14 hours. Add a sortable
+  event table with time, zone, kind, actor, source, Reveal and Copy. Pin the popover on
+  click.
+- **Accept.** A fixture with a zone-less tracked-change date nine hours "before" a UTC
+  creation date raises no anomaly, or raises one marked as zone-dependent.
+
+### MX10. Caps are not shown where they apply, and one badge disagrees with its section
+
+- **Type** misleading. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** `observationsTruncated` and `partsTruncated` are decoded and never shown. A
+  truncated residual scan with results shows no notice. The Package sidebar badge uses
+  the pre-scrub part count in both snapshots while the section header counts the tree
+  it shows (view model `:1467`, `Sections/PackageSectionView.swift:112`).
+- **Do.** One shared "showing N of M, capped" row per section. Make the badge follow the
+  snapshot.
+
+### MX11. Reveal into Observations neither scopes nor scrolls
+
+- **Type** QoL, and the user guide says otherwise. **Size** M. **Priority** P1.
+  **Evidence** code VERIFIED, scroll behaviour SUSPECTED.
+- **Claim.** Reveal selects rows only (view model `:1217-1243`). A multi-row reveal
+  leaves the inspector on "Select one observation"
+  (`Sections/IdentitiesSectionView.swift:330-334`). `docs/USER_GUIDE.md` says Reveal
+  arrives "with the table scoped to that row's findings".
+- **Do.** Scope the table with a removable "Showing 3 findings for X" chip and scroll to
+  the first row. This is also the cross-navigation a reviewer needs from an identity or
+  a timeline event to its evidence.
+
+### MX12. No way to copy or export a table
+
+- **Type** QoL. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** The Actions menu offers the HTML report and the whole-inventory JSON only
+  (`MetadataExplorerView.swift:258-277`). Cmd+C on a row does nothing, since there is no
+  `onCopyCommand` in the explorer. Residuals, Correlation IDs, Lineage and Integrity
+  have no context menu. A reviewer writing a memo retypes what the tool shows.
+- **Do.** One generic "Copy rows" and "Export CSV" helper over every table, wired to
+  Cmd+C, with the same disclosure the share action already shows.
+- **Accept.** Every table in the explorer copies its selected rows as tab-separated text
+  and exports CSV. Exports are owner-only.
+
+### MX13. Search is partial and silent about where it does not apply
+
+- **Type** QoL. **Size** M. **Priority** P2. **Evidence** VERIFIED.
+- **Claim.** The query skips setting key, probe id, evidence and samples
+  (`Analysis/InventoryFilter.swift`, `matchesQuery`). Residuals, Integrity, Warnings,
+  Lineage and Software ignore it. There is no Cmd+F and no clear button
+  (`MetadataExplorerView.swift:181`). The filter menu shows in every section though its
+  facets apply to two.
+- **Do.** Add the focus shortcut and a clear button. Search the missing fields. In a
+  section the query does not reach, say so or apply it.
+
+### MX14. Accessibility: colour-only and canvas-only information
+
+- **Type** accessibility. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** Package severity is a coloured dot with a tooltip only
+  (`Sections/PackageSectionView.swift:183-188`). The session strip is hidden from
+  VoiceOver with no alternative (`Components/SessionStripView.swift:87`). The identity
+  link canvas is hidden and the table carries only a part count. There are 36 session
+  colours, so with 423 sessions about 12 sessions share each one
+  (`Analysis/SessionMapModel.swift:114-129`).
+- **Do.** Accessibility labels on every status mark. A text alternative for the strip
+  and the link view. Colour only the largest sessions distinctly and render the rest in
+  a neutral tone until selected. PV6 must follow the same rule.
+
+### MX15. Smaller reading and citation gaps
+
+- **Type** QoL. **Size** M in total. **Priority** P2. **Evidence** VERIFIED unless noted.
+- **Residuals** hide where a token was found. `locator`, `encoding` and `identityRef` are
+  decoded and not shown, and there is no Reveal Part
+  (`Sections/ResidualsIntegritySectionView.swift:41-61`).
+- **Observations** put Before and After in the last two columns of a table whose minimum
+  widths exceed the default window, show the Python setting key and not its label, and
+  cut values at four lines with no expand (`Components/KeyValueGrid.swift:34`).
+  Rendering SUSPECTED.
+- **Overview** omits facts a reviewer cites: generation time, output SHA-256 on After,
+  engine version. It shows the input hash and size on the After side.
+- **Correlation IDs** header still says cross-document comparison "is a later phase"
+  (`Sections/CorrelationSectionView.swift:45-46`). Lineage shipped.
+- **Lineage, Correlation, Warnings, Locations** show raw engine kinds and codes, cannot
+  tell same-named files apart, and clip long lists at two lines with no expand.
+- **Recommended-scrub sheet** runs a scrub when there is nothing to change
+  (`Components/RecommendedScrubSheet.swift:130-134`).
+
+### MX16. Main-thread work in the part preview and Locations
+
+- **Type** performance. **Size** M. **Priority** P2. **Evidence** VERIFIED by reading,
+  not profiled.
+- **Claim.** `NSImage(data:)` and the image-properties read run inside `body` on every
+  render, for images up to 25 MB (`Components/PartPreviewView.swift:326-333`). Part
+  bytes are read synchronously (view model `:830-874`). Locations scans every
+  observation per row per render (`Sections/LocationsSectionView.swift:136-138`).
+- **Do.** Decode once into state keyed by part, load off the main actor, and precompute
+  the location lookup in the view model.
+
+### MX17. Three behaviours to confirm by running the app
+
+- **Type** bug, SUSPECTED. **Size** S each. **Priority** P2.
+- The loaded part text may not be selectable or copyable, since it is a disabled
+  `TextEditor` (`Components/PartPreviewView.swift:280-283`).
+- Export failures raised from the explorer are routed to the main window's error state
+  (`MetadataExplorerLauncher.swift:215-240`), so the explorer window may show nothing.
+- The image-capture anomaly rule emits one band per image from the same start date, so
+  labels may stack on the chart.
 
