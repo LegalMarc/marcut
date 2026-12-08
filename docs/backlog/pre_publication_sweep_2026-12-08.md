@@ -244,3 +244,158 @@ that carries no time information.
   painted with the second and marked mixed. The strip's totals reconcile with the
   Characters chart.
 
+---
+
+## ML. Model catalog currency
+
+Scope set by the owner: stay inside the model families already chosen, and move to a
+newer version only where it is understood to be more accurate. The research pass found
+no successor that public evidence supports today, and found that the tooling cannot yet
+prove one either way. The tickets below fix that order of work.
+
+State on 2026-12-08, from the Ollama library and vendor model cards (read through a
+summarising fetcher, so re-check before relying on any number):
+
+| Catalog entry | Finding | Candidate to test, not to adopt |
+|---|---|---|
+| `qwen3.5:35b` Ultra, 22 GB | Tag still current. Qwen 3.6, 3.8 and 4 exist. | `qwen3.6:35b-a3b-q4_K_M` (24 GB, same architecture, Apache-2.0). `qwen3.8:27b-q4_K_M` (18 GB, dense, slower). Qwen 4 35B is 36-37 GB and leaves the RAM class. |
+| `qwen2.5:14b` default, 9.0 GB | No Qwen 3.6, 3.8 or 4 model exists at or below 14B. | `qwen3.5:9b` (6.6 GB at q4, 10 GB at q8), fallback `qwen3:14b` (9.3 GB). |
+| `qwen2.5:7b` Balanced, 4.7 GB | Same. | `qwen3.5:4b` (3.3 GB at q4, 5.2 GB at q8), fallback `qwen3:8b`. |
+| `phi4-mini:3.8b` Fast, 2.5 GB | Already latest. No Phi-5 on Ollama or in Microsoft's model list. | None. |
+
+Two facts argue against a blind bump. No primary source compares any candidate with its
+predecessor on extraction. The repo's own May 2026 runs
+(`docs/model-benchmarks/`) show `qwen3.5:9b` and `qwen3.5:4b` doing badly on the
+embedded runtime: zero entities on the framework agreement for 9b, precision 0.08 for
+4b.
+
+### ML1. The eval harness cannot gate a model change
+
+- **Type** test infrastructure. **Size** M. **Priority** P1. **Evidence** VERIFIED.
+- **Claim.** The CI gate is rules-only. `run_eval.py --mode llm` scores against gold
+  labels derived from the rules, so a correct LLM detection the rules miss counts as a
+  false positive. "Jane Doe" at `tests/pii_eval/corpus.py:53` is unlabelled. The
+  LLM-relevant gold is 3 NAME, 2 ORG and 1 LOC, so one miss moves a metric by 33 to 100
+  points. There is no seed flag and no machine-readable output.
+- **Where.** `tests/pii_eval/corpus.py`, `labels.json`, `run_eval.py:19-43`,
+  `scoring.py`, `tests/test_pii_eval_harness.py`, `.github/workflows/ci.yml:87`.
+- **Do.** Add hand-labelled NAME, ORG and LOC gold, at least 40 of each, across body,
+  tables, headers, footnotes and text boxes, in legal-document register. Add `--seed`,
+  `--json-out` and a two-run comparison mode. Record the hardware and the Ollama
+  version in the output. Keep the CI gate rules-only and unchanged.
+- **Accept.** Running the current default twice with one seed gives identical scores.
+  The comparison mode prints per-label deltas and exits non-zero on the ML3 gate.
+
+### ML2. Embedded Ollama is 0.23.2, and upstream has fixed the exact call the app makes
+
+- **Type** dependency upgrade. **Size** L. **Priority** P1. **Evidence** pin VERIFIED,
+  upstream notes reported by the research pass.
+- **Claim.** `scripts/sh/build_appstore_release.sh:89` pins Ollama 0.23.2 (May 2026).
+  The current stable is reported as 0.40.21 (2026-12-04). Release notes in between
+  describe fixes to structured output on thinking models with thinking disabled
+  (0.31.2, 0.34.4) and to how a disabled-thinking request is honoured (0.40.17). The
+  app sends `think: false` with a JSON schema `format` to `/api/generate`
+  (`model.py:802`), which is that case. `qwen3.5:35b` ships in the catalog today.
+- **Risks to settle in the ticket.** From 0.40 Ollama runs Qwen 3.5 and later on MLX by
+  default on Apple Silicon, and default tags resolve to a size range. The build deletes
+  the MLX backend (`build_appstore_release.sh:602-633`). So either pin explicit GGUF
+  tags (`-q4_K_M`) in the catalog or revisit MLX inside the sandboxed helper. Also
+  re-check: manifest layout detection (`PythonBridge.swift:353-358`), helper
+  entitlements (`scripts/verify_entitlements.sh`), the SBOM entry (currently
+  "manual-review-required" with no version), `THIRD_PARTY_LICENSES.md`.
+- **Do.** Bump the pin and SHA. Run the old models on both runtimes so a runtime effect
+  is separable from a model effect. Add a minimum-version check for the system-Ollama
+  path the CLI uses, since none exists.
+- **Accept.** ML1's harness shows the four catalog models no worse on the new runtime.
+  `scripts/verify_bundle.sh` passes on the built DMG. The Developer ID and App Store
+  builds both pass entitlement verification.
+- **Validate.** One run of `qwen3.5:35b` and `qwen3.5:9b` on a current Ollama against
+  the May results answers whether the old failures were the runtime's.
+
+### ML3. Evaluate the same-family successors, adopt only on evidence
+
+- **Type** evaluation, then a catalog change if it passes. **Size** M. **Priority** P1.
+  **Depends on** ML1, ML2.
+- **Do.** Test each candidate in the table against its predecessor on the runtime that
+  will ship. Write the result as a dated file under `docs/model-benchmarks/` whether it
+  passes or fails.
+- **Gate.** Over three seeds: recall for NAME, ORG, LOC and overall at least equal to
+  the predecessor. Precision no more than 0.02 lower. The 0.85 floors hold. Zero
+  `LLM_CHUNK_FAILED` and `LLM_BATCH_PARSE_FAILED` warnings and zero empty-response
+  retries. Wall time at most 1.25 times the predecessor. Peak memory inside the
+  advertised RAM class. Recall outranks precision because a miss is a leak.
+- **If a candidate passes.** Add it beside the old entry, do not replace the id. An id
+  that leaves the catalog shows existing users "No supported models"
+  (`EnvironmentDiagnosticsService.swift:79-83`) and forces a 3 to 24 GB download. Decide
+  the default separately and note it in the changelog.
+- **Touch points for any catalog change.** Three byte-identical catalog copies
+  (`assets/models.json`, `src/python/marcut/models.json`,
+  `src/swift/.../Resources/models.json`), pinned by `tests/test_model_config.py:34-259`
+  and `MarcutAppTests.swift:130-244`. Hard-coded ids in `model_enhanced.py:1213`,
+  `preflight.py:97-238`, `ModelCatalog.swift:73-82`, `PythonBridge.swift:513`,
+  `MarcutApp.swift:631-632`, `SettingsView.swift:104`. Ten golden fixtures under
+  `Tests/MarcutAppTests/Golden/`. Docs: `CLAUDE.md`, `docs/README.md`,
+  `docs/USER_GUIDE.md`, `docs/DEVELOPER_GUIDE.md`, `docs/PERFORMANCE_OPTIMIZATION.md`,
+  `assets/help.md` and its bundle mirror, `THIRD_PARTY_LICENSES.md`.
+- **Accept.** A benchmark file exists with the numbers. The catalog changes only for
+  candidates that met the gate. Both suites and `scripts/release_preflight.sh` pass.
+
+### ML4. Request handling is tuned for Phi-3 and fragile on thinking models
+
+- **Type** bug and robustness. **Size** M. **Priority** P1. **Evidence** VERIFIED in
+  code, effect on accuracy not measured.
+- **Claim, four parts.**
+  1. When `response` is empty the reader falls back to the `thinking` field
+     (`model.py:821`, `:856`, `model_enhanced.py:724`, `:1030`), so reasoning text can
+     be parsed as the answer.
+  2. `build_extraction_prompt` wraps every model's prompt in Phi-3 chat tokens
+     (`model.py:588-596`) on an endpoint that applies the model's own template.
+  3. Validation calls set no `num_ctx` (`model_enhanced.py:634-650`, `:993-1003`) while
+     extraction sets 12,288, so validation runs at whatever the runtime defaults to.
+  4. Only temperature and `top_p` are sent. Qwen 3.x tags are reported to default to
+     `presence_penalty 1.5`, which nobody has measured against JSON extraction.
+  Also: the shipped system prompt asks for a fenced JSON block while the request
+  enforces a schema.
+- **Do.** Decide each part with ML1's harness and keep only changes that hold or raise
+  recall. Never treat `thinking` text as a response: fail the chunk closed, as A4
+  already does for partial chunks.
+- **Accept.** A test feeds a payload with an empty `response` and a populated `thinking`
+  and gets a chunk failure, not parsed entities. Each kept change has a before and
+  after number in the benchmark file.
+
+### ML5. Model facts in the docs and code disagree with the catalog
+
+- **Type** docs and small code. **Size** S. **Priority** P1. **Evidence** VERIFIED.
+- **Where.** `docs/PERFORMANCE_OPTIMIZATION.md:146` gives `qwen2.5:14b` as 4.9 GB
+  (catalog: 9.0 GB), `:144-145` recommends llama3.2 models that are not in the catalog,
+  and the file cites `num_predict: 512` (code: 2,048). `src/python/marcut/preflight.py:97`,
+  `:146`, `:160` default to `phi4:mini-instruct`, which is not a catalog id.
+  `assets/help.md:316` lists three models and omits `qwen3.5:35b`. `assets/help.md:165`
+  and `:893` say the app's skip-confidence default is 0.99 while the catalog says 0.95.
+- **Do.** Make each statement match the code, and resolve which skip-confidence default
+  the app really applies. Read the preflight default from the catalog.
+- **Accept.** A test asserts every model id named in `assets/help.md` exists in the
+  catalog. The help mirror in the bundle stays byte-identical.
+
+### ML6. Catalog fields that nothing consumes, and three hand-synced copies
+
+- **Type** debt. **Size** S. **Priority** P3. **Evidence** VERIFIED by the research pass.
+- **Claim.** `temperature` and `skipConfidence` are identical for all four models and
+  are read only as CLI fallbacks. The run temperature comes from settings
+  (`ProcessRunner.swift:1001`). The three checked-in catalog copies have a
+  byte-identity test and no sync step.
+- **Do.** Either consume the per-model values where a request is built or remove them.
+  Add a sync script with a `--check` mode to `scripts/release_preflight.sh`, the pattern
+  the settings-parity fixture already uses.
+
+### ML7. The llama.cpp path stops at the first blank line
+
+- **Type** bug in an optional path. **Size** S. **Priority** P3. **Evidence** VERIFIED by
+  the research pass.
+- **Claim.** `model.py:272-295` and `model_enhanced.py:1757-1781` use
+  `stop=["<|end|>", "<|user|>", "\n\n"]`, `max_tokens=1024` and `n_ctx=8192`. A Qwen GGUF
+  thinks by default and stops at its first blank line. `llama-cpp-python` is an optional
+  extra and is not in `requirements-pinned.txt`, so the shipped app is not affected.
+- **Do.** Either make the stop tokens and limits per-family, or state in the user guide
+  which GGUF families the path supports and reject the others with a clear error.
+
