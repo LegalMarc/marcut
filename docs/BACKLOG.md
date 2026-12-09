@@ -77,8 +77,8 @@ tracking issue #174.
   missed date and money forms.
 - **CI (2).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
   target a self-hosted label on a public repo, and no runner is registered. By owner
-  direction the Linux gates move to the private runner pool, attached so that a fork
-  pull request cannot reach it. CI2: the macOS jobs have no runner and the Linux pool
+  decision the Linux gates run on the private runner pool through a private staging
+  repository, so the public repo never carries a self-hosted runner. CI2: the macOS jobs have no runner and the Linux pool
   cannot run them.
 - **DC, docs and housekeeping (3).** Includes stale statements in this file (sections 2
   and 5).
