@@ -1,6 +1,6 @@
 # Pre-Publication Sweep Tickets, 2026-12-08
 
-Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 and #175 (tracking issue #174). Produced by a read-only sweep before
+Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 (tracking issue #174). Produced by a read-only sweep before
 public release of 0.6.x: one pass over the Editing Sessions data path, and three parallel
 read-only audits (Metadata Explorer, main app and engine, model catalog). No code changed
 in this pass.
@@ -37,7 +37,7 @@ gate that must work before the first public push.
 | Ticket | One line |
 |---|---|
 | CI1 | Pull requests on a public repo target a self-hosted label and no runner exists. The Linux gates move to GitHub-hosted runners. |
-| CI2 | The macOS jobs have no runner, and the Linux pool cannot run them. |
+| CI2 | The macOS jobs have no runner. They move to GitHub-hosted macOS runners. |
 | AP1 | Same-named inputs overwrite each other's outputs. |
 | MX1 | The part preview can show another document's bytes. |
 | EN1 | Rules redact ordinary words such as "case-sensitive" and "Section 4.2.1.3". |
@@ -51,17 +51,17 @@ Then: ML1 before any model or runtime change. PV3 as the quick answer to "what d
 session write", and PV4 (the design spike) before PV5 to PV7. The remaining P1 items in
 any order.
 
-Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 3, DC 3, DS 10 dispositions. 61 tickets.
+Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 2, DC 3, DS 10 dispositions. 60 tickets.
 
 ## GitHub issues
 
-Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173 and #175, one issue per ticket, with
+Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173, one issue per ticket, with
 tracking issue #174. Every issue carries the `sweep-2026-12` batch label, a
 priority label (`P0` to `P3`) and a type label. The `afk` label marks tickets that are
 self-contained enough for an unattended run. The others need an owner decision, a design
 approval or a run of the signed app first. The DS dispositions are a table in the tracking
-issue, not separate issues. The pool operator's half of CI3 is filed in the private
-runner-provisioning repository.
+issue, not separate issues. A private-runner lane (CI3, #175) was filed and
+closed the same day as not planned.
 
 This file stays the source text. The issue bodies were generated from it, so a change to
 a ticket here needs the matching edit on its issue.
@@ -125,7 +125,6 @@ a ticket here needs the matching edit on its issue.
 | EN7 | #168 | P3 | yes |
 | CI1 | #169 | P0 | no |
 | CI2 | #170 | P0 | no |
-| CI3 | #175 | P2 | no |
 | DC1 | #171 | P1 | yes |
 | DC2 | #172 | P1 | yes |
 | DC3 | #173 | P1 | no |
@@ -1035,8 +1034,8 @@ cases.
 - **Owner decisions, 2026-12-08, in order.** Use the private runner VMs for this repo's
   CI. Then: register them against a private staging repository, not the public one.
   Then: the software will be public, so use the public repository wherever that is the
-  better choice. This ticket is the result. The public repository on GitHub-hosted
-  runners is the CI of record. The private pool becomes an optional second lane, CI3.
+  better choice. Then: no private runner at all, because the work is public. This
+  ticket is the result. GitHub-hosted runners on the public repository are the only CI.
 - **Claim, four parts.**
   1. `LegalMarc/marcut` is public. `ci.yml` and `macos-build-verify.yml` trigger on
      `pull_request` and target `[self-hosted, marcut-local]`. Fork pull-request approval
@@ -1099,7 +1098,7 @@ cases.
   GitHub-hosted one.
 - **Note.** Local `main` is 362 commits ahead of `origin/main`, by the standing no-push
   rule. The first public push is then the first CI run. Step 2 is the rehearsal for the
-  Python half. CI3 is the option if a full private rehearsal is wanted first.
+  Python half.
 
 ### CI2. The macOS jobs have no runner, and the Linux pool cannot run them
 
@@ -1129,84 +1128,12 @@ cases.
   the same label, keep it on tags and `workflow_dispatch`, and keep the nightly schedule
   only if the job fits the hosted runner's memory with `llama3.2:1b`. The signing and
   notarization secrets stay limited to tag events, which fork pull requests cannot
-  trigger. If the private lane of CI3 is built, these jobs gain its repository
-  condition, so a push to the staging repository starts no billed macOS minutes.
+  trigger.
 - **Accept.** No workflow names `marcut-local`. A macOS job has completed, green or
   red, on the current main. The nightly run is no longer cancelled. The docs' "CI-gated"
   statements name the job that enforces each one.
 - **Validate.** `grep -rn "marcut-local" .github/` returns nothing after the change.
   `gh run list --workflow "macOS Build + Verify" --limit 3` shows completed runs.
-
-### CI3. Optional private lane: a staging repository on the private runner pool
-
-- **Type** infrastructure. **Size** M. **Priority** P2. **Evidence** VERIFIED from the
-  runner pool's own documentation on 2026-12-08. **Depends on** CI1 and CI2.
-- **Claim.** The owner has private runner VMs and asked for them to be used. They are
-  Linux x64: ephemeral rootless containers, one job per instance, wiped between jobs,
-  with LAN destinations dropped at the host firewall. The pool's rules forbid attaching
-  them to a public repository, and CI1 explains why no workflow edit changes that. A
-  private staging repository that receives the same history can carry them safely. It
-  is not needed for publication, because CI1 and CI2 gate the public repo on hosted
-  runners.
-- **What the lane is for.**
-  - A full Python run on work that must not be public yet. For a redaction tool that
-    means an embargoed security fix.
-  - A private rehearsal of the 362 unpushed commits before the first public push.
-  - Jobs that outgrow a hosted runner's time or memory.
-  If none of these is wanted, close this ticket and the operator issue with it.
-- **Design.**
-  - **Two remotes, one history.** `<staging>` is private, under the same account, with
-    Actions enabled and no signing or notarization secrets. Its name is in the operator
-    issue.
-  - **The security control is the registration scope.** A repo-scoped runner serves one
-    repository. None is registered against the public repo, so a fork pull request there
-    can name any label and still reach nothing. A private repository can be forked only
-    by its collaborators, so `<staging>` receives no outside pull requests.
-  - **A repository condition on every job.** The workflow files are identical in both
-    repositories. The hosted jobs of CI1 and CI2 gain
-    `if: github.repository == 'LegalMarc/marcut'`, so a push to `<staging>` starts no
-    billed hosted minutes. Hosted macOS minutes on a private repository are billed at a
-    multiple. The pool job carries `if: github.repository != 'LegalMarc/marcut'`. This
-    is housekeeping and not a control. The condition names only the public repo, so the
-    staging name stays out of the public workflow files. A public fork that enables
-    Actions would see the pool job queue with no runner. If that matters, also require
-    a private repository in the pool job's condition, after checking that the field
-    exists under the `schedule` event.
-- **Do.**
-  1. **Staging repository.** Create `<staging>` as a private repository and add it as a
-     second remote. Enable Actions. Copy no secrets. Each push to either remote still
-     needs the owner's explicit instruction, under the standing no-push rule.
-  2. **Workflows.** Add a pool workflow with `runs-on: [self-hosted, marcut]`,
-     triggered by `push`, a nightly schedule and `workflow_dispatch`. It runs the same
-     Python job as CI1. Add the repository conditions from the design. Hardcode the
-     label. Do not route it through a repository variable with a hosted fallback,
-     because an unset variable would send the job to hosted capacity with a green check.
-  3. **Unblock the runners.** The steps below are the consumer's half. The pool
-     operator's half (pool definition, labels, instance placement, the registration
-     credential) is filed in the private runner-provisioning repository, which is where
-     that change lives. `<staging>` must exist before the operator starts, because the
-     credential is validated against it.
-     - Pool label: `marcut`. Repo-scoped registration against `<staging>`, never the
-       shared organisation pool, which a personal-account repository cannot use.
-     - One instance on each runner VM, so the loss of one host reduces parallelism and
-       does not stop the lane.
-     - The job must fit the pool's rules: one job per instance and nothing persisted on
-       the runner, no `container:` jobs and no `docker://` actions, `services:` only
-       through the sibling pattern, and no destination on the LAN.
-     - Peak memory must stay under the instance ceiling of 8 GiB. Measure the suite once.
-     - Confirm with `gh api repos/<staging>/actions/runners` (two runners online
-       carrying `marcut`), then check `runner_name` on a finished job. A pool job
-       reports a `vm-marcut-*` name and a `*-generic` kernel. A hosted job reports
-       `*-azure`.
-  4. **Docs.** Add the private lane to `docs/DEVELOPER_GUIDE.md`, and say that the
-     public repo's hosted jobs remain the gates of record.
-- **Accept.** The public repo still has no registered runner. A push to `<staging>`
-  runs the full Python suite on a `vm-marcut-*` runner and starts no hosted job. On the
-  public repo the pool job shows as skipped. No run sits queued for more than an hour
-  in either repository.
-- **Validate.** `gh api repos/LegalMarc/marcut/actions/runners -q .total_count` returns
-  0. `gh api repos/<staging>/actions/runners -q .total_count` returns 2.
-  `gh run list --repo <staging> --limit 10`.
 
 ---
 
@@ -1271,5 +1198,5 @@ says what is still true. None is recommended for the publication release.
 | DS7 EXIF capture timeline kind | `metadata_explorer_native.md` | Keep. P3. Fold into MX9. | The timeline work touches the same code. |
 | DS8 Record picker inside one window | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
 | DS9 Legacy settings groups rendered from the registry | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
-| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1, CI2 and CI3. | It merged, and it is now a defect. |
+| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1 and CI2. | It merged, and it is now a defect. |
 
