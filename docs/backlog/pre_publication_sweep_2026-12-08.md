@@ -1,6 +1,6 @@
 # Pre-Publication Sweep Tickets, 2026-12-08
 
-Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 (tracking issue #174). Produced by a read-only sweep before
+Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 and #175 (tracking issue #174). Produced by a read-only sweep before
 public release of 0.6.x: one pass over the Editing Sessions data path, and three parallel
 read-only audits (Metadata Explorer, main app and engine, model catalog). No code changed
 in this pass.
@@ -36,7 +36,7 @@ gate that must work before the first public push.
 
 | Ticket | One line |
 |---|---|
-| CI1 | Pull requests on a public repo target a self-hosted label, no runner exists, and the private pool attaches through a private staging repository. |
+| CI1 | Pull requests on a public repo target a self-hosted label and no runner exists. The Linux gates move to GitHub-hosted runners. |
 | CI2 | The macOS jobs have no runner, and the Linux pool cannot run them. |
 | AP1 | Same-named inputs overwrite each other's outputs. |
 | MX1 | The part preview can show another document's bytes. |
@@ -51,16 +51,16 @@ Then: ML1 before any model or runtime change. PV3 as the quick answer to "what d
 session write", and PV4 (the design spike) before PV5 to PV7. The remaining P1 items in
 any order.
 
-Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 2, DC 3, DS 10 dispositions. 60 tickets.
+Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 3, DC 3, DS 10 dispositions. 61 tickets.
 
 ## GitHub issues
 
-Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173, one issue per ticket, with
+Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173 and #175, one issue per ticket, with
 tracking issue #174. Every issue carries the `sweep-2026-12` batch label, a
 priority label (`P0` to `P3`) and a type label. The `afk` label marks tickets that are
 self-contained enough for an unattended run. The others need an owner decision, a design
 approval or a run of the signed app first. The DS dispositions are a table in the tracking
-issue, not separate issues. The pool operator's half of CI1 is filed in the private
+issue, not separate issues. The pool operator's half of CI3 is filed in the private
 runner-provisioning repository.
 
 This file stays the source text. The issue bodies were generated from it, so a change to
@@ -125,6 +125,7 @@ a ticket here needs the matching edit on its issue.
 | EN7 | #168 | P3 | yes |
 | CI1 | #169 | P0 | no |
 | CI2 | #170 | P0 | no |
+| CI3 | #175 | P2 | no |
 | DC1 | #171 | P1 | yes |
 | DC2 | #172 | P1 | yes |
 | DC3 | #173 | P1 | no |
@@ -1026,17 +1027,16 @@ cases.
 
 ## CI. Continuous integration
 
-### CI1. Close the fork pull-request path, then run Linux CI on the private runner pool
+### CI1. Close the fork pull-request path and move the Linux gates to GitHub-hosted runners
 
 - **Type** security and infrastructure. **Size** M. **Priority** P0. **Evidence**
   VERIFIED from the workflow files, the GitHub API and the runner pool's own
   documentation on 2026-12-08.
-- **Owner direction, 2026-12-08.** Use the private runner VMs (one on each of the two
-  homelab hosts) for this repo's CI.
-- **Owner decision, 2026-12-08.** The pool registers against a private staging
-  repository that receives the same history. The public repository never carries a
-  self-hosted runner. `<staging>` below is that repository. Its name is in the operator
-  issue.
+- **Owner decisions, 2026-12-08, in order.** Use the private runner VMs for this repo's
+  CI. Then: register them against a private staging repository, not the public one.
+  Then: the software will be public, so use the public repository wherever that is the
+  better choice. This ticket is the result. The public repository on GitHub-hosted
+  runners is the CI of record. The private pool becomes an optional second lane, CI3.
 - **Claim, four parts.**
   1. `LegalMarc/marcut` is public. `ci.yml` and `macos-build-verify.yml` trigger on
      `pull_request` and target `[self-hosted, marcut-local]`. Fork pull-request approval
@@ -1048,107 +1048,63 @@ cases.
      queues. The nightly end-to-end run has been cancelled every day since at least
      2026-11-30 and today's is queued. The "CI-gated" claims in the docs are not being
      enforced by CI.
-  3. The private pool is Linux x64: ephemeral rootless containers, one job per instance,
-     wiped between jobs, with LAN destinations dropped at the host firewall. All three
-     jobs that name `marcut-local` were written for a Mac (Homebrew `python3.11`,
-     `swift build` of an AppKit app, `hdiutil`, `codesign`). Registering the pool under
-     that label would start jobs that cannot pass. Only the Python gates can move. The
-     macOS jobs are CI2.
-  4. A workflow edit cannot protect a self-hosted runner on a public repo. A
+  3. A workflow edit cannot protect a self-hosted runner on a public repo. A
      `pull_request` run uses the workflow files from the pull request, so a fork can add
-     `runs-on: [self-hosted, <label>]` itself. The only gate GitHub offers is the
-     approval setting, which is one maintainer click. This is why the runner pool's own
-     rules say a local runner is never attached to a public repo.
-- **Options considered.**
-  - **Chosen: a private staging repository.** Every push there runs the full Python
-    gates on the pool. The public repo keeps only GitHub-hosted jobs, which are free for
-    public repos. This uses the private runners and breaks no pool rule. It also gives
-    the 362 unpushed commits a place to prove CI before the first public push.
-  - **Rejected: the pool on the public repo.** It needs a written exception to the
-    pool's public-repo rule and an owner who reads the workflow diff of every fork pull
-    request before approving it.
-  - **Rejected: no local runner**, the same Python job on `ubuntu-latest`. It works, and
-    it does not use the hardware the owner asked for.
-- **Design.**
-  - **Two remotes, one history.** `<staging>` is private, under the same account, with
-    Actions enabled and no signing or notarization secrets. A commit goes to `<staging>`
-    first. It goes to the public repo after its pool run is green.
-  - **The security control is the registration scope.** A repo-scoped runner serves one
-    repository. None is registered against the public repo, so a fork pull request there
-    can name any label and still reach nothing. A private repository can be forked only
-    by its collaborators, so `<staging>` receives no outside pull requests.
-  - **A repository condition on every job.** The workflow files are identical in both
-    repositories. Hosted jobs carry `if: github.repository == 'LegalMarc/marcut'`. The
-    pool job carries `if: github.repository != 'LegalMarc/marcut'`. This keeps a job
-    from queueing where nothing can serve it, and keeps billed hosted minutes off the
-    private repository. It is housekeeping and not a control. The condition names only
-    the public repo, so the staging name stays out of the public workflow files. A
-    public fork that enables Actions would see the pool job queue with no runner. If
-    that matters, also require a private repository in the pool job's condition, after
-    checking that the field exists under the `schedule` event.
+     `runs-on: [self-hosted, <label>]` itself. This is why the runner pool's own rules
+     say a local runner is never attached to a public repo, and why the public repo must
+     end with no self-hosted label and no registered runner.
+  4. The Python gates need nothing a hosted Linux runner lacks. The macOS jobs are CI2.
+- **Why hosted runners on the public repo are the gates of record.**
+  - A contributor's pull request gets the full suite. A gate that lives only on a
+    private staging repository cannot run a fork's pull request at all, so outside
+    contributions would be checked by the light jobs alone until the owner mirrored
+    them by hand.
+  - The result is visible where the code is. A public project's green check has to be
+    on the public commit.
+  - Standard hosted runners are free for public repositories. Confirm that against the
+    current billing page before relying on it.
+  - No registration credential to expire, no second remote, no per-job repository
+    condition. A self-hosted lane stops silently when its credential lapses.
+  - A fork's code runs on GitHub's disposable machine, with no secrets and a read-only
+    token. Nothing of the owner's is exposed.
 - **Do.**
-  1. **Staging repository.** Create `<staging>` as a private repository and add it as a
-     second remote. Enable Actions. Copy no secrets. Each push to either remote still
-     needs the owner's explicit instruction, under the standing no-push rule.
-  2. **Workflows.** Remove `[self-hosted, marcut-local]` from `ci.yml`. Split `smoke`
-     into its Python half and its Swift half. The Python half becomes two jobs. One runs
-     on `ubuntu-latest` for pull requests and pushes on the public repo: dependency
-     audit, SBOM check, link check, the rules-only smoke tests and the settings parity
-     fixture. The other is a new workflow for the pool with
-     `runs-on: [self-hosted, marcut]`, triggered by `push`, a nightly schedule and
-     `workflow_dispatch`. It runs the full `pytest -q` and the same gates. Add the
-     repository conditions from the design. Hardcode the label. Do not route it through
-     a repository variable with a hosted fallback, because an unset variable would send
-     the job to hosted capacity with a green check.
-  3. **Repository setting, as a second barrier.** Set fork pull-request approval on the
-     public repo to all external contributors. With no runner there it is no longer the
-     gate. It still stops unreviewed fork workflows from running at all:
-     `gh api -X PUT repos/LegalMarc/marcut/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors`.
-  4. **Linux portability.** The Python suite has only ever run on macOS. Run `pytest -q`
-     once in a Linux Python 3.11 container. Fix what fails, or mark what is truly
-     macOS-only with `skipif(sys.platform != "darwin")` and list each skip in the pull
-     request. `scripts/release_preflight.sh` runs `swift test`, so the Linux job calls
-     the Python gates one by one and not the preflight script.
-  5. **Unblock the runners.** The steps below are the consumer's half. The pool
-     operator's half (pool definition, labels, instance placement, the registration
-     credential) is filed in the private runner-provisioning repository, which is where
-     that change lives. `<staging>` must exist before the operator starts, because the
-     credential is validated against it.
-     - Pool label: `marcut`. Repo-scoped registration against `<staging>`, never the
-       shared organisation pool, which a personal-account repository cannot use.
-     - One instance on each runner VM, so the loss of one host reduces parallelism and
-       does not stop CI.
-     - The job must fit the pool's rules: one job per instance and nothing persisted on
-       the runner, no `container:` jobs and no `docker://` actions, `services:` only
-       through the sibling pattern, and no destination on the LAN. Use
-       `actions/setup-python` for Python 3.11 and `actions/cache` for pip.
-     - Peak memory must stay under the instance ceiling of 8 GiB. Measure the suite once.
-     - Confirm with `gh api repos/<staging>/actions/runners` (two runners online
-       carrying `marcut`), then check `runner_name` on a finished job. A pool job
-       reports a `vm-marcut-*` name and a `*-generic` kernel. A hosted job reports
-       `*-azure`.
-     - On the public repo, cancel the runs that have been queued since the label lost
-       its runner: `gh run list --status queued` then `gh run cancel`.
-  6. **Docs.** Correct `docs/BACKLOG.md` section 5. State in `docs/DEVELOPER_GUIDE.md`
-     which gates run where, and the rule that a commit reaches the public repo after a
-     green pool run on `<staging>`.
-- **Accept.** The public repo has no registered runner and none of its jobs waits on a
-  self-hosted label. A push to `<staging>` runs the full Python suite on a `vm-marcut-*`
-  runner. On the public repo the pool job shows as skipped and the hosted jobs run. On
-  `<staging>` the reverse holds, and no hosted minutes are billed. No run sits queued
-  for more than an hour in either repository.
-- **Validate.** `gh api repos/LegalMarc/marcut/actions/runners -q .total_count` returns
-  0. `gh api repos/<staging>/actions/runners -q .total_count` returns 2.
-  `gh run list --repo <staging> --limit 10`, and
-  `gh api repos/LegalMarc/marcut/actions/permissions/fork-pr-contributor-approval`.
+  1. **Workflows.** Remove `[self-hosted, marcut-local]` from `ci.yml`. Split `smoke`
+     into its Python half and its Swift half (the Swift half is CI2). The Python half
+     becomes one job on `ubuntu-latest`, on `pull_request` and on `push` to main: the
+     full `pytest -q`, the dependency audit, the SBOM check, the link check and the
+     settings parity fixture. Use `actions/setup-python` for Python 3.11 and
+     `actions/cache` for pip. Keep `permissions: contents: read`. Do not use
+     `pull_request_target`.
+  2. **Linux portability.** The Python suite has only ever run on macOS. Run `pytest -q`
+     once in a Linux Python 3.11 container before the workflow change. Fix what fails,
+     or mark what is truly macOS-only with `skipif(sys.platform != "darwin")` and list
+     each skip in the pull request. `scripts/release_preflight.sh` runs `swift test`,
+     so the Linux job calls the Python gates one by one and not the preflight script.
+  3. **Runtime.** Record the suite's wall time on the hosted runner. If it passes
+     fifteen minutes, split it across a matrix before it becomes the reason people skip
+     CI.
+  4. **Stale runs.** Cancel the runs that have been queued since the label lost its
+     runner: `gh run list --status queued` then `gh run cancel`.
+  5. **Docs.** Correct `docs/BACKLOG.md` section 5. State in `docs/DEVELOPER_GUIDE.md`
+     which gates run where.
+- **Out of scope.** The fork pull-request approval setting stays as it is. It gates
+  self-hosted hardware, and after this ticket there is none.
+- **Accept.** No workflow names a self-hosted label. The repository has no registered
+  runner. A pull request from a fork runs the full Python suite on a hosted runner with
+  no secrets. A push to main runs the same job. No run sits queued for more than an
+  hour.
+- **Validate.** `grep -rn "self-hosted" .github/` returns nothing.
+  `gh api repos/LegalMarc/marcut/actions/runners -q .total_count` returns 0.
+  `gh run list --limit 10` shows completed runs, and a finished job's runner name is a
+  GitHub-hosted one.
 - **Note.** Local `main` is 362 commits ahead of `origin/main`, by the standing no-push
-  rule. Publication means pushing all of it. Under this design it goes to `<staging>`
-  first and CI proves it there.
+  rule. The first public push is then the first CI run. Step 2 is the rehearsal for the
+  Python half. CI3 is the option if a full private rehearsal is wanted first.
 
 ### CI2. The macOS jobs have no runner, and the Linux pool cannot run them
 
 - **Type** infrastructure. **Size** M. **Priority** P0. **Evidence** VERIFIED from the
-  workflow files. **Depends on** CI1 step 2.
+  workflow files. **Depends on** CI1 step 1.
 - **Claim.** `macos-build-verify.yml` (Swift tests, the release preflight, a debug DMG,
   `verify_bundle.sh`), `macos-full-e2e.yml` (signing, DMG, an Ollama redaction from the
   mounted and installed app, notarization on tags) and the Swift half of `ci.yml`'s
@@ -1173,14 +1129,84 @@ cases.
   the same label, keep it on tags and `workflow_dispatch`, and keep the nightly schedule
   only if the job fits the hosted runner's memory with `llama3.2:1b`. The signing and
   notarization secrets stay limited to tag events, which fork pull requests cannot
-  trigger. Every hosted job carries `if: github.repository == 'LegalMarc/marcut'`, so a
-  push to the private staging repository of CI1 starts no macOS job. Hosted macOS
-  minutes on a private repository are billed at a multiple.
+  trigger. If the private lane of CI3 is built, these jobs gain its repository
+  condition, so a push to the staging repository starts no billed macOS minutes.
 - **Accept.** No workflow names `marcut-local`. A macOS job has completed, green or
   red, on the current main. The nightly run is no longer cancelled. The docs' "CI-gated"
   statements name the job that enforces each one.
 - **Validate.** `grep -rn "marcut-local" .github/` returns nothing after the change.
   `gh run list --workflow "macOS Build + Verify" --limit 3` shows completed runs.
+
+### CI3. Optional private lane: a staging repository on the private runner pool
+
+- **Type** infrastructure. **Size** M. **Priority** P2. **Evidence** VERIFIED from the
+  runner pool's own documentation on 2026-12-08. **Depends on** CI1 and CI2.
+- **Claim.** The owner has private runner VMs and asked for them to be used. They are
+  Linux x64: ephemeral rootless containers, one job per instance, wiped between jobs,
+  with LAN destinations dropped at the host firewall. The pool's rules forbid attaching
+  them to a public repository, and CI1 explains why no workflow edit changes that. A
+  private staging repository that receives the same history can carry them safely. It
+  is not needed for publication, because CI1 and CI2 gate the public repo on hosted
+  runners.
+- **What the lane is for.**
+  - A full Python run on work that must not be public yet. For a redaction tool that
+    means an embargoed security fix.
+  - A private rehearsal of the 362 unpushed commits before the first public push.
+  - Jobs that outgrow a hosted runner's time or memory.
+  If none of these is wanted, close this ticket and the operator issue with it.
+- **Design.**
+  - **Two remotes, one history.** `<staging>` is private, under the same account, with
+    Actions enabled and no signing or notarization secrets. Its name is in the operator
+    issue.
+  - **The security control is the registration scope.** A repo-scoped runner serves one
+    repository. None is registered against the public repo, so a fork pull request there
+    can name any label and still reach nothing. A private repository can be forked only
+    by its collaborators, so `<staging>` receives no outside pull requests.
+  - **A repository condition on every job.** The workflow files are identical in both
+    repositories. The hosted jobs of CI1 and CI2 gain
+    `if: github.repository == 'LegalMarc/marcut'`, so a push to `<staging>` starts no
+    billed hosted minutes. Hosted macOS minutes on a private repository are billed at a
+    multiple. The pool job carries `if: github.repository != 'LegalMarc/marcut'`. This
+    is housekeeping and not a control. The condition names only the public repo, so the
+    staging name stays out of the public workflow files. A public fork that enables
+    Actions would see the pool job queue with no runner. If that matters, also require
+    a private repository in the pool job's condition, after checking that the field
+    exists under the `schedule` event.
+- **Do.**
+  1. **Staging repository.** Create `<staging>` as a private repository and add it as a
+     second remote. Enable Actions. Copy no secrets. Each push to either remote still
+     needs the owner's explicit instruction, under the standing no-push rule.
+  2. **Workflows.** Add a pool workflow with `runs-on: [self-hosted, marcut]`,
+     triggered by `push`, a nightly schedule and `workflow_dispatch`. It runs the same
+     Python job as CI1. Add the repository conditions from the design. Hardcode the
+     label. Do not route it through a repository variable with a hosted fallback,
+     because an unset variable would send the job to hosted capacity with a green check.
+  3. **Unblock the runners.** The steps below are the consumer's half. The pool
+     operator's half (pool definition, labels, instance placement, the registration
+     credential) is filed in the private runner-provisioning repository, which is where
+     that change lives. `<staging>` must exist before the operator starts, because the
+     credential is validated against it.
+     - Pool label: `marcut`. Repo-scoped registration against `<staging>`, never the
+       shared organisation pool, which a personal-account repository cannot use.
+     - One instance on each runner VM, so the loss of one host reduces parallelism and
+       does not stop the lane.
+     - The job must fit the pool's rules: one job per instance and nothing persisted on
+       the runner, no `container:` jobs and no `docker://` actions, `services:` only
+       through the sibling pattern, and no destination on the LAN.
+     - Peak memory must stay under the instance ceiling of 8 GiB. Measure the suite once.
+     - Confirm with `gh api repos/<staging>/actions/runners` (two runners online
+       carrying `marcut`), then check `runner_name` on a finished job. A pool job
+       reports a `vm-marcut-*` name and a `*-generic` kernel. A hosted job reports
+       `*-azure`.
+  4. **Docs.** Add the private lane to `docs/DEVELOPER_GUIDE.md`, and say that the
+     public repo's hosted jobs remain the gates of record.
+- **Accept.** The public repo still has no registered runner. A push to `<staging>`
+  runs the full Python suite on a `vm-marcut-*` runner and starts no hosted job. On the
+  public repo the pool job shows as skipped. No run sits queued for more than an hour
+  in either repository.
+- **Validate.** `gh api repos/LegalMarc/marcut/actions/runners -q .total_count` returns
+  0. `gh api repos/<staging>/actions/runners -q .total_count` returns 2.
+  `gh run list --repo <staging> --limit 10`.
 
 ---
 
@@ -1245,5 +1271,5 @@ says what is still true. None is recommended for the publication release.
 | DS7 EXIF capture timeline kind | `metadata_explorer_native.md` | Keep. P3. Fold into MX9. | The timeline work touches the same code. |
 | DS8 Record picker inside one window | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
 | DS9 Legacy settings groups rendered from the registry | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
-| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1 and CI2. | It merged, and it is now a defect. |
+| DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1, CI2 and CI3. | It merged, and it is now a defect. |
 

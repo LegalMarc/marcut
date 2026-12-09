@@ -56,11 +56,11 @@ scheduling. None of them is silent in a run.
 
 ## 6. Pre-publication sweep (open, 2026-12-08)
 
-A read-only sweep before public release produced 60 tickets and a disposition for every
+A read-only sweep before public release produced 61 tickets and a disposition for every
 designed and unbuilt item above. Nothing in it is implemented. The tickets, their
 evidence and their acceptance tests are in
 `docs/backlog/pre_publication_sweep_2026-12-08.md`. Read its "Order of attack" first.
-The tickets are filed as GitHub issues #114 to #173 under the `sweep-2026-12` label, with
+The tickets are filed as GitHub issues #114 to #173 and #175 under the `sweep-2026-12` label, with
 tracking issue #174.
 
 - **PV, provenance and Editing Sessions (10).** Session numbering carries no time order,
@@ -75,11 +75,12 @@ tracking issue #174.
 - **AP, macOS app (14).** AP1: same-named inputs overwrite each other's outputs.
 - **EN, engine and CLI (7).** EN1 and EN2: rule false positives on ordinary prose and
   missed date and money forms.
-- **CI (2).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
-  target a self-hosted label on a public repo, and no runner is registered. By owner
-  decision the Linux gates run on the private runner pool through a private staging
-  repository, so the public repo never carries a self-hosted runner. CI2: the macOS jobs have no runner and the Linux pool
-  cannot run them.
+- **CI (3).** CI1 corrects section 5: PR #34 merged on 2026-09-12, pull requests now
+  target a self-hosted label on a public repo, and no runner is registered. The Linux
+  gates move to GitHub-hosted runners on the public repo, which become the CI of record.
+  CI2: the macOS jobs have no runner and move to hosted macOS. CI3 (optional, P2): a
+  private staging repository on the owner's runner pool, for work that must not be
+  public yet.
 - **DC, docs and housekeeping (3).** Includes stale statements in this file (sections 2
   and 5).
 - **DS, dispositions (10).** Section 3's spikes reviewed against the current tree. The
