@@ -69,7 +69,7 @@ P2 and P3 last.
 | Topic | Decision |
 |---|---|
 | CI | GitHub-hosted runners on the public repository only. No self-hosted runner. |
-| Publishing | Push `main` once every P0 ticket is merged locally and `scripts/release_preflight.sh` is green. Then fix CI until it is green. Before that point, commit locally. Never force-push. |
+| Publishing | Push `main` once every P0 ticket is merged locally and `scripts/release_preflight.sh` is green. Then fix CI until it is green. Before that point, commit locally. Never force-push. `main` has a ruleset that asks for a pull request and two checks. The owner confirmed on 2026-12-16 that you push directly and let the account's admin bypass apply. Do not edit the ruleset, and keep the check names `smoke` and `build-verify` alive as #169 and #170 describe. |
 | Support channel (AP10) | This repository's issue tracker. The "About the author" link stays. |
 | Provenance text (PV4 to PV7) | In memory only, built from the source file on demand. Keeping a copy takes an explicit export. |
 | Kept comments (EN6) | Redacted like the rest of the document. |
