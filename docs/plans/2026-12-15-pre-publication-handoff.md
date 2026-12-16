@@ -8,7 +8,7 @@ is finished. Nothing in them is implemented. Your job is to implement them.
 > You are implementing the pre-publication tickets for Marcut, a local-first macOS app that
 > redacts DOCX files. Read `CLAUDE.md`, then `docs/INDEX.md`, then
 > `docs/plans/2026-12-15-pre-publication-handoff.md`. The work is GitHub issues #114 to #173
-> in `LegalMarc/marcut`, tracked by #174. Each issue holds the claim, the implementation
+> and #190 in `LegalMarc/marcut`, tracked by #174. Each issue holds the claim, the implementation
 > steps, the tests, the docs to change and the verify commands. Follow the order in the
 > handoff. For each issue: reproduce the claim, write the failing test, implement, run the
 > issue's verify commands, review your own diff, commit with the issue number, and close the
@@ -18,7 +18,11 @@ is finished. Nothing in them is implemented. Your job is to implement them.
 ## State on 2026-12-15
 
 - `main` is pushed to the public repository. Version 0.6.0, not tagged.
-- 60 tickets are open: 10 are P0, 36 are P1, 11 are P2 and 3 are P3.
+- 60 sweep tickets are open: 10 are P0, 36 are P1, 11 are P2 and 3 are P3. #190 is an
+  eleventh P0, found while closing the sweep.
+- The release preflight is red on one step. The shipped `certifi` has a published advisory
+  (#190). On 2026-12-15 the Python suite, the Swift suite (404 tests), the parity fixture,
+  the hardening table and the SBOM step passed. The audit then stopped the run.
 - Planned work outside the sweep is #176 to #188, label `future-work`. Leave it for later.
 - The release itself is #189.
 - CI is not a gate yet. `.github/workflows/` still names a runner label that nothing
@@ -30,6 +34,8 @@ is finished. Nothing in them is implemented. Your job is to implement them.
 Do the P0 group first, in this order. The notes give the reason when one ticket must wait
 for another.
 
+0. **#190**: pin and upgrade `certifi`. The preflight and the hosted audit in CI1 stay red
+   until this lands.
 1. **CI1 #169 and CI2 #170**, on one branch as separate commits. Rehearse the Linux job in a
    container before changing a workflow. The Python suite has never run on Linux.
 2. **AP1 #148**: outputs overwrite each other. AP7 makes same-named inputs more common, so
@@ -119,6 +125,6 @@ gh issue list --repo LegalMarc/marcut --label sweep-2026-12 --label P0
 
 ## Done means
 
-Every issue from #114 to #173 is closed with evidence or with a note that its claim was
+Every issue from #114 to #173, and #190, is closed with evidence or with a note that its claim was
 refuted. `main` is pushed, CI is green on hosted runners, and the preflight passes. The next
 step after that is the release, #189.

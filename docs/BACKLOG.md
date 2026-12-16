@@ -62,7 +62,8 @@ evidence and their acceptance tests are in
 `docs/backlog/pre_publication_sweep_2026-12-08.md`. Read its "Order of attack" first.
 The tickets are filed as GitHub issues #114 to #173 under the `sweep-2026-12` label, with
 tracking issue #174. Other planned work is #176 to #188 (`future-work`) and the release is
-#189. To pick this up, start from `docs/plans/2026-12-15-pre-publication-handoff.md`.
+#189. #190 is a P0 found at the close: the shipped `certifi` has a published advisory, so
+the release preflight fails its audit step. To pick this up, start from `docs/plans/2026-12-15-pre-publication-handoff.md`.
 
 - **PV, provenance and Editing Sessions (10).** Session numbering carries no time order,
   the truncation warning is false, and the explorer cannot show the text a session
