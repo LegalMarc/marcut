@@ -9,6 +9,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from marcut.docx_pkg import lineage
 from marcut.docx_pkg.lineage import LineageEntry, compare_correlation_ids
@@ -99,7 +100,7 @@ class TestPureComparison:
             [LineageEntry(_ref("a.docx", "1"), [("rsid", "1")]), LineageEntry(_ref("b.docx", "2"), [("rsid", "1")])], "b"
         )
         Lineage.model_validate(la.model_dump(mode="json"))
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             Lineage.model_validate({"batch_id": "x", "unexpected": 1})
 
 
@@ -141,7 +142,7 @@ class TestApplyBatchLineage:
         assert summary["shared_identifiers"] > 0
         loaded = [json.load(open(p, encoding="utf-8")) for p in paths]
         lineages = [r["inventory"]["lineage"] for r in loaded]
-        assert {l["batch_id"] for l in lineages} == {"batch-test"}
+        assert {entry["batch_id"] for entry in lineages} == {"batch-test"}
         first, second, twin = lineages
         # first and twin are the same bytes: listed, not compared.
         assert [d["file_name"] for d in first["same_file"]] == ["twin.docx"]

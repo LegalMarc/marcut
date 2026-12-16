@@ -35,7 +35,6 @@ failure, and those raise ``RESIDUAL_IDENTITY_TOKENS_FOUND`` and the
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 

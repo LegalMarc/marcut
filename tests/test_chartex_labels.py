@@ -12,7 +12,6 @@ import shutil
 import zipfile
 
 import pytest
-from lxml import etree
 
 from marcut.docx_pkg.opc.validate import validate_package
 from marcut.docx_pkg.probes.charts_diagrams import (

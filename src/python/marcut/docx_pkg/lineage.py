@@ -12,7 +12,7 @@ call; persistence across runs is the deliberately deferred design in
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 from ..inventory_schema import (
     FileRef,
