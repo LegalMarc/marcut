@@ -29,11 +29,11 @@ All items originally listed here have shipped. See `docs/CHANGELOG.md` for detai
 
 Each of these has a design-spike doc under `docs/design/` — read the linked doc before implementing; several carry meaningful correctness or privacy risk if built without the analysis there.
 
-- **On-the-fly "Interactive Redaction" Mode**: Offer an interactive diff viewer where the LLM flags ambiguous spans for user approval. See `docs/design/interactive_redaction_mode.md`.
-- **Local RAG across Document Sets**: Cross-document entity graph so redacting an entity in one document pre-redacts it elsewhere. See `docs/design/local_rag_cross_document.md` (covers cross-matter/cross-client privacy isolation, the central risk of this idea).
+- **On-the-fly "Interactive Redaction" Mode**: Offer an interactive diff viewer where the LLM flags ambiguous spans for user approval. Tracked as #176. See `docs/design/interactive_redaction_mode.md`.
+- **Local RAG across Document Sets**: Cross-document entity graph so redacting an entity in one document pre-redacts it elsewhere. Tracked as #177. See `docs/design/local_rag_cross_document.md` (covers cross-matter/cross-client privacy isolation, the central risk of this idea).
 - **WebAssembly / Browser Deployment**: Compile the deterministic rules engine to WASM for an in-browser fallback. See `docs/design/wasm_browser_deployment.md` (concludes this would be rules-only and changes the threat model — read before pursuing).
-- **Multi-Model Orchestration Workflow**: Fast first-pass model with escalation to a larger model for low-confidence chunks. See `docs/design/multi_model_orchestration.md`.
-- **Incremental Track-Changes Support**: Diff-only redaction of newly-added paragraphs in a revised document. See `docs/design/incremental_track_changes_redaction.md` — flags a real under-redaction risk that needs a mitigation plan before implementation.
+- **Multi-Model Orchestration Workflow**: Fast first-pass model with escalation to a larger model for low-confidence chunks. Tracked as #178. See `docs/design/multi_model_orchestration.md`.
+- **Incremental Track-Changes Support**: Diff-only redaction of newly-added paragraphs in a revised document. Tracked as #179. See `docs/design/incremental_track_changes_redaction.md` — flags a real under-redaction risk that needs a mitigation plan before implementation.
 - **Automated "Redaction Rationale" Reporting**: LLM-generated plain-English explanations in the audit log. The data layer landed under #68 (`MARCUT_GENERATE_RATIONALE`, off by default; `rationale.py`, `SpanRationale` in `report_schema.py`, `pipeline._annotate_missing_rationale`/`_canonicalize_cluster_rationale`/`_sanitize_cross_referenced_rationale`), and HTML report rendering (origin-appropriate badges, the persistent "AI-inferred, not verified" caveat) landed under #69 — see `docs/design/redaction_rationale_reporting.md` for the mitigation design. Both directions are now closed; no further work is planned here.
 
 ## 4. Metadata coverage gaps (open, from phase P8)
@@ -48,7 +48,7 @@ scheduling. None of them is silent in a run.
   comparison shipped 2026-09-22 (always on for runs of two or more, nothing
   stored); v2 of it needs stock-id allowlists before `list_nsid`/`list_tmpl`
   and the theme family ids can take part (Q-E8), and a CLI `--batch` form
-  of `marcut inspect` if parity is wanted.
+  of `marcut inspect` if parity is wanted. Tracked as #177 and #180.
 
 ## 5. CI / Infrastructure
 
@@ -61,7 +61,8 @@ designed and unbuilt item above. Nothing in it is implemented. The tickets, thei
 evidence and their acceptance tests are in
 `docs/backlog/pre_publication_sweep_2026-12-08.md`. Read its "Order of attack" first.
 The tickets are filed as GitHub issues #114 to #173 under the `sweep-2026-12` label, with
-tracking issue #174.
+tracking issue #174. Other planned work is #176 to #188 (`future-work`) and the release is
+#189. To pick this up, start from `docs/plans/2026-12-15-pre-publication-handoff.md`.
 
 - **PV, provenance and Editing Sessions (10).** Session numbering carries no time order,
   the truncation warning is false, and the explorer cannot show the text a session

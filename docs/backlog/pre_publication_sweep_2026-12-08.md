@@ -1,12 +1,15 @@
 # Pre-Publication Sweep Tickets, 2026-12-08
 
-Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173 (tracking issue #174). Produced by a read-only sweep before
+Status: **open ticket list, nothing implemented.** Filed as GitHub issues #114 to #173
+(tracking issue #174). The issues are the working copy: each holds the ticket below plus
+its implementation detail and corrections. Where an issue and this file disagree, the
+issue wins. Start from `docs/plans/2026-12-15-pre-publication-handoff.md`. Produced by a read-only sweep before
 public release of 0.6.x: one pass over the Editing Sessions data path, and three parallel
 read-only audits (Metadata Explorer, main app and engine, model catalog). No code changed
 in this pass.
 
 How to read an item. **Claim** is what is believed wrong or missing. **Where** is the
-starting point, current as of commit `e8f12613`. **Do** is the scope. **Accept** is the
+starting point, current as of commit `759d177`. **Do** is the scope. **Accept** is the
 acceptance test. **Validate** is the cheap way to confirm or refute the claim before
 starting, the same rule `feature_complete_hardening_review_2026-07-05.md` used. If
 validation refutes a claim, close the item with a note.
@@ -58,23 +61,42 @@ Counts: PV 10, ML 7, MX 17, AP 14, EN 7, CI 2, DC 3, DS 10 dispositions. 60 tick
 Filed on 2026-12-08 in `LegalMarc/marcut` as #114 to #173, one issue per ticket, with
 tracking issue #174. Every issue carries the `sweep-2026-12` batch label, a
 priority label (`P0` to `P3`) and a type label. The `afk` label marks tickets that are
-self-contained enough for an unattended run. The others need an owner decision, a design
-approval or a run of the signed app first. The DS dispositions are a table in the tracking
+self-contained enough for an unattended run. The others need an owner decision, large models on
+real hardware, or a run of the app. The DS dispositions are a table in the tracking
 issue, not separate issues. A private-runner lane (CI3, #175) was filed and
 closed the same day as not planned.
 
-This file stays the source text. The issue bodies were generated from it, so a change to
-a ticket here needs the matching edit on its issue.
+The issues carry more than this file: numbered steps, tests, docs, verify commands and
+corrections, checked against commit `d18d7d7` on 2026-12-08. Edit the issue when a ticket
+changes. This file is the dated record of the sweep.
+
+Owner decisions taken after filing, 2026-12-08:
+
+| Topic | Tickets | Decision |
+|---|---|---|
+| CI runners | CI1, CI2 | GitHub-hosted runners on the public repository only. No self-hosted runner. |
+| Publishing | CI1, CI2 | The coder pushes `main` once every P0 ticket is merged locally and the release preflight is green, then fixes CI until it is green. |
+| Support channel | AP10 | This repository's issue tracker. |
+| Provenance text | PV4 to PV7 | Built on demand from the source file and kept in memory only. An explicit export is the only way to keep a copy. |
+| Kept comments | EN6 | Redacted like the rest of the document. |
+
+Asked and not answered:
+
+| Topic | Ticket | Default |
+|---|---|---|
+| A successor model that passes the gate | ML3 | Add it beside the old entry. The default model does not change. |
+| The five Tkinter modules | EN7 | Delete them. Reversible through Git. |
+| Issues #111 and #81, pull request #113 | DC3 | None. Ask before acting on the public tracker. |
 
 | Ticket | Issue | Priority | `afk` |
 |---|---|---|---|
 | PV1 | #114 | P0 | yes |
 | PV2 | #115 | P0 | yes |
 | PV3 | #116 | P1 | yes |
-| PV4 | #117 | P1 | no |
-| PV5 | #118 | P1 | no |
-| PV6 | #119 | P1 | no |
-| PV7 | #120 | P2 | no |
+| PV4 | #117 | P1 | yes |
+| PV5 | #118 | P1 | yes |
+| PV6 | #119 | P1 | yes |
+| PV7 | #120 | P2 | yes |
 | PV8 | #121 | P1 | yes |
 | PV9 | #122 | P2 | yes |
 | PV10 | #123 | P1 | yes |
@@ -110,8 +132,8 @@ a ticket here needs the matching edit on its issue.
 | AP6 | #153 | P1 | yes |
 | AP7 | #154 | P1 | yes |
 | AP8 | #155 | P1 | yes |
-| AP9 | #156 | P1 | no |
-| AP10 | #157 | P1 | no |
+| AP9 | #156 | P1 | yes |
+| AP10 | #157 | P1 | yes |
 | AP11 | #158 | P1 | yes |
 | AP12 | #159 | P2 | yes |
 | AP13 | #160 | P2 | yes |
@@ -123,8 +145,8 @@ a ticket here needs the matching edit on its issue.
 | EN5 | #166 | P2 | yes |
 | EN6 | #167 | P2 | yes |
 | EN7 | #168 | P3 | yes |
-| CI1 | #169 | P0 | no |
-| CI2 | #170 | P0 | no |
+| CI1 | #169 | P0 | yes |
+| CI2 | #170 | P0 | yes |
 | DC1 | #171 | P1 | yes |
 | DC2 | #172 | P1 | yes |
 | DC3 | #173 | P1 | no |
@@ -251,6 +273,8 @@ that carries no time information.
 - **Accept.** The doc exists, is listed in `docs/INDEX.md`, records each decision with
   the rejected alternatives, and names the fixtures PV5 needs. `docs/CONTEXT.md` gains
   the terms session, origin and provenance segment.
+- **Owner decision, 2026-12-08.** Option (b): in memory only. The spike records it and settles
+  the remaining points without waiting for another approval.
 
 ### PV5. Engine: run-level provenance extraction
 
@@ -866,6 +890,7 @@ Paths are under `src/swift/MarcutApp/Sources/MarcutApp/`.
   model.
 - **Do.** Plain wording. A support address or the issue tracker, as a clickable link. A
   "Download model" action where the text says restart.
+- **Owner decision, 2026-12-08.** Support goes to this repository's issue tracker.
 
 ### AP11. Accessibility in the main window
 
@@ -1006,6 +1031,7 @@ cases.
 - **Do.** Index comment text in `DocumentIndex` as SmartArt was added in P9, or state in
   the app at the moment the setting is turned off that kept comments are not redacted.
   The same decision applies to `w:altChunk` content (`ALTCHUNK_NOT_SCANNED`).
+- **Owner decision, 2026-12-08.** Index and redact the text of kept comments.
 
 ### EN7. Dead modules and a coverage hole
 
@@ -1029,13 +1055,9 @@ cases.
 ### CI1. Close the fork pull-request path and move the Linux gates to GitHub-hosted runners
 
 - **Type** security and infrastructure. **Size** M. **Priority** P0. **Evidence**
-  VERIFIED from the workflow files, the GitHub API and the runner pool's own
-  documentation on 2026-12-08.
-- **Owner decisions, 2026-12-08, in order.** Use the private runner VMs for this repo's
-  CI. Then: register them against a private staging repository, not the public one.
-  Then: the software will be public, so use the public repository wherever that is the
-  better choice. Then: no private runner at all, because the work is public. This
-  ticket is the result. GitHub-hosted runners on the public repository are the only CI.
+  VERIFIED from the workflow files and the GitHub API on 2026-12-08.
+- **Owner decision, 2026-12-08.** GitHub-hosted runners on the public repository are the
+  only CI. No self-hosted runner.
 - **Claim, four parts.**
   1. `LegalMarc/marcut` is public. `ci.yml` and `macos-build-verify.yml` trigger on
      `pull_request` and target `[self-hosted, marcut-local]`. Fork pull-request approval
@@ -1049,15 +1071,11 @@ cases.
      enforced by CI.
   3. A workflow edit cannot protect a self-hosted runner on a public repo. A
      `pull_request` run uses the workflow files from the pull request, so a fork can add
-     `runs-on: [self-hosted, <label>]` itself. This is why the runner pool's own rules
-     say a local runner is never attached to a public repo, and why the public repo must
+     `runs-on: [self-hosted, <label>]` itself. This is why the public repo must
      end with no self-hosted label and no registered runner.
   4. The Python gates need nothing a hosted Linux runner lacks. The macOS jobs are CI2.
 - **Why hosted runners on the public repo are the gates of record.**
-  - A contributor's pull request gets the full suite. A gate that lives only on a
-    private staging repository cannot run a fork's pull request at all, so outside
-    contributions would be checked by the light jobs alone until the owner mirrored
-    them by hand.
+  - A contributor's pull request gets the full suite.
   - The result is visible where the code is. A public project's green check has to be
     on the public commit.
   - Standard hosted runners are free for public repositories. Confirm that against the
@@ -1096,31 +1114,29 @@ cases.
   `gh api repos/LegalMarc/marcut/actions/runners -q .total_count` returns 0.
   `gh run list --limit 10` shows completed runs, and a finished job's runner name is a
   GitHub-hosted one.
-- **Note.** Local `main` is 362 commits ahead of `origin/main`, by the standing no-push
-  rule. The first public push is then the first CI run. Step 2 is the rehearsal for the
-  Python half.
+- **Note.** `main` was pushed on 2026-12-15 with the old workflows still in place, so the
+  jobs that name `marcut-local` stay queued until this ticket and CI2 land.
 
-### CI2. The macOS jobs have no runner, and the Linux pool cannot run them
+### CI2. The macOS jobs have no runner and move to GitHub-hosted macOS
 
 - **Type** infrastructure. **Size** M. **Priority** P0. **Evidence** VERIFIED from the
   workflow files. **Depends on** CI1 step 1.
 - **Claim.** `macos-build-verify.yml` (Swift tests, the release preflight, a debug DMG,
   `verify_bundle.sh`), `macos-full-e2e.yml` (signing, DMG, an Ollama redaction from the
   mounted and installed app, notarization on tags) and the Swift half of `ci.yml`'s
-  `smoke` job all need macOS. The private pool is Linux. The pool's operator decided on
-  2026-10-21 that there is no self-hosted macOS runner. So these jobs queue until
+  `smoke` job all need macOS. No runner answers their label, so these jobs queue until
   GitHub cancels them, and the Swift suite (398 tests) and the bundle checks are gated
   only by a local run of `scripts/release_preflight.sh`.
 - **Where.** `.github/workflows/macos-build-verify.yml:6`, `:11`,
   `macos-full-e2e.yml:6-11`, `ci.yml:59`, `:96-113`.
 - **Options.**
-  - **O1, recommended.** GitHub-hosted macOS runners on the public repo. Standard
+  - **O1, chosen.** GitHub-hosted macOS runners on the public repo. Standard
     hosted runners are free for public repositories. Confirm that against the current
     billing page before relying on it. `macos-build-verify.yml` uses no secrets and
     builds an unsigned debug DMG, so it is safe on `pull_request`. Replace the Homebrew
     `python3.11` venv step with `actions/setup-python`. Check that the hosted image's
     Xcode satisfies `Package.swift` and the deployment target.
-  - **O2.** Make both workflows `workflow_dispatch` only, and state in the developer
+  - **O2, rejected.** Make both workflows `workflow_dispatch` only, and state in the developer
     guide that the macOS gate is the local preflight plus `build_devid_release.sh`. No
     check then sits pending forever, and no macOS CI exists.
 - **Do.** Under O1: move `macos-build-verify.yml` and the Swift half of `smoke`
@@ -1189,14 +1205,22 @@ says what is still true. None is recommended for the publication release.
 
 | Item | Design doc | Disposition | Reason |
 |---|---|---|---|
-| DS1 Interactive redaction | `interactive_redaction_mode.md` | Keep. Steps 1 and 2 (an ambiguities sidecar, then a read-only section in the HTML report) are smaller than written. P2. | Rationale reporting and suppressed spans shipped since, and both feed it. The reviewer screen still needs a request and response bridge that does not exist. |
-| DS2 Cross-document entity linking | `local_rag_cross_document.md` | Keep deferred. | Batch lineage shipped and persists nothing. The entity graph still needs the retention sign-off the doc asks for. |
+| DS1 Interactive redaction (#176) | `interactive_redaction_mode.md` | Keep. Steps 1 and 2 (an ambiguities sidecar, then a read-only section in the HTML report) are smaller than written. P2. | Rationale reporting and suppressed spans shipped since, and both feed it. The reviewer screen still needs a request and response bridge that does not exist. |
+| DS2 Cross-document entity linking (#177) | `local_rag_cross_document.md` | Keep deferred. | Batch lineage shipped and persists nothing. The entity graph still needs the retention sign-off the doc asks for. |
 | DS3 WebAssembly build | `wasm_browser_deployment.md` | Close as not pursued. | The doc recommends against it. The case is stronger now: `rules.py` depends on the `regex` module's atomic groups, and EN1 to EN3 show what rules-only output looks like. |
-| DS4 Multi-model escalation | `multi_model_orchestration.md` | Keep, unblock after ML1 and ML3. P2. | The doc demands a benchmark first. ML1 builds the tool for it. Update the stale streaming premise (DC2). |
-| DS5 Incremental redaction | `incremental_track_changes_redaction.md` | Keep deferred. | The under-redaction risk is unchanged. Streaming progress shipped, which narrows the speed gap it was meant to close. |
-| DS6 Lineage v2 | `docs/BACKLOG.md` section 4, Q-E8 | Keep. P2. | Stock-id allowlists before `list_nsid`, `list_tmpl` and theme ids take part, and `marcut inspect --batch`. PV8 consumes lineage and should land first. |
+| DS4 Multi-model escalation (#178) | `multi_model_orchestration.md` | Keep, unblock after ML1 and ML3. P2. | The doc demands a benchmark first. ML1 builds the tool for it. Update the stale streaming premise (DC2). |
+| DS5 Incremental redaction (#179) | `incremental_track_changes_redaction.md` | Keep deferred. | The under-redaction risk is unchanged. Streaming progress shipped, which narrows the speed gap it was meant to close. |
+| DS6 Lineage v2 (#180) | `docs/BACKLOG.md` section 4, Q-E8 | Keep. P2. | Stock-id allowlists before `list_nsid`, `list_tmpl` and theme ids take part, and `marcut inspect --batch`. PV8 consumes lineage and should land first. |
 | DS7 EXIF capture timeline kind | `metadata_explorer_native.md` | Keep. P3. Fold into MX9. | The timeline work touches the same code. |
-| DS8 Record picker inside one window | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
-| DS9 Legacy settings groups rendered from the registry | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
+| DS8 Record picker inside one window (#181) | `metadata_explorer_native.md` | Keep. P3. | MX7 fixes the confusion it would otherwise cause. |
+| DS9 Legacy settings groups rendered from the registry (#182) | `metadata_explorer_native.md` | Keep. P3. | Mechanical, nobody has needed it. |
 | DS10 Self-hosted runner | `docs/BACKLOG.md` section 5 | Superseded by CI1 and CI2. | It merged, and it is now a defect. |
 
+DS3 is not pursued and has no issue. DS7 is the last, optional step of MX9 (#139).
+
+## Other future work filed at the close of the sweep
+
+Items that lived only in design docs, now on the tracker under the `future-work` label:
+#183 (case-variant part siblings), #184 (one row per tracked change), #185 (an editor named
+"Marcut" escapes anonymization), #186 (SVG differential test), #187 (PNG `sPLT` names and GIF
+Plain Text), #188 (report footers link to a personal profile). #189 is the release itself.
