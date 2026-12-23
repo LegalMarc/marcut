@@ -82,6 +82,7 @@ Amended and Restated
 Amended and Restated Bylaws
 Amended and Restated Certificate of Incorporation
 Amendment
+American Depositary Receipt
 Americans with Disabilities Act
 Amicus Curiae
 AML
@@ -717,6 +718,7 @@ Consumer Credit Protection Act
 Consumer Financial Protection Act
 Content
 Contingent Consideration
+Contingent Convertible Bond
 Contingent Liability
 Contingent Payment
 Contingent Warrant
@@ -749,6 +751,7 @@ Copyright Act
 Copyright License
 Copyright Office
 Corporate Attorney
+Corporate Bond
 Corporate Counsel
 Corporate Development
 Corporate Opportunity
@@ -1450,6 +1453,7 @@ Funded Debt
 Funding Date
 Funding Notice
 Further Assurances
+Future Equity Agreement
 Futures Contract
 Futures Contracts
 FX Forward
@@ -1541,6 +1545,7 @@ Hearing Officer
 Hedge Agreement
 Hedge Fund Manager
 Hedging Obligations
+High-Yield Bond
 Highest Lawful Rate
 Historical Financial Statements
 Hold harmless
@@ -1760,6 +1765,7 @@ Judgment
 Junior Analyst
 Junior Debt
 Junior Partner
+Junk Bond
 Jurisdiction
 Jurisdiction and venue
 Jury trial waiver
@@ -1827,6 +1833,7 @@ Letter Agreement
 Letter of Credit
 Letter of Credit Right
 Letter of Intent
+Letters of Credit
 Level
 Leverage Ratio
 Liability
@@ -1941,6 +1948,7 @@ Margin Stock
 Mark
 Market Standoff
 Market-Linked Certificate of Deposit
+Market-Linked Certificates of Deposit
 Marketing
 Marshal
 Maryland General Corporation Law
@@ -2234,6 +2242,7 @@ Participant Register
 Participating Preferred
 Participating Preferred Stock
 Participation Agreement
+Participation Certificate
 Participation Right
 Partner
 Partnership
@@ -2255,6 +2264,7 @@ Paying Agent
 Payment Amount
 Payment Date
 Payment in Full
+Payment-in-Kind Note
 Payment Terms
 Payor
 Payroll
@@ -2276,6 +2286,7 @@ Perfection
 Perfection Certificate
 Performance Bond
 Performance Fee
+Performance Share
 Performance Share Unit
 Period
 Periodic Payment
@@ -2297,6 +2308,7 @@ Permitted Lien
 Permitted Liens
 Permitted Transfer
 Permitted Transferee
+Perpetual Note
 Perpetual Preferred Stock
 Person
 Personal and confidential
@@ -2317,6 +2329,7 @@ Piece
 Piggyback Registration
 Piggyback Right
 PIK Interest
+PIK Note
 Pilot
 Placement Agent
 Placement Fee
@@ -2362,6 +2375,7 @@ Pre-Emptive Right
 Pre-Payment
 Preemptive Right
 Preference Share
+Preferred Equity Certificate
 Preferred Return
 Preferred Stock
 Preliminary Injunction
@@ -2412,6 +2426,7 @@ Privacy policy
 Private Banker
 Private Equity Manager
 Private Equity Partner
+Private Investment in Public Equity
 Private Placement Memorandum
 Privilege
 Privilege Log
@@ -2484,6 +2499,7 @@ Purchase Option
 Purchase Order
 Purchase Price
 Purchase Price Adjustment
+Purchased Assets
 Purchaser
 Purpose
 Pursuant to
@@ -2677,6 +2693,7 @@ Revocable Trust
 Revolver
 Revolving Commitment
 Revolving Credit Facility
+Revolving Credit Note
 Revolving Loan
 Rhythm
 Riegle Neal Interstate Banking Act
@@ -2774,6 +2791,7 @@ Sector President
 Sector Vice President
 Secured Obligations
 Secured Party
+Secured Promissory Note
 Securities
 Securities Account
 Securities Act
@@ -2820,6 +2838,7 @@ Senior Director of Technology
 Senior Fellow
 Senior Lender
 Senior Manager
+Senior Note
 Senior Notes
 Senior Paralegal
 Senior Partner
@@ -2939,6 +2958,7 @@ Signature
 Signed, sealed and delivered
 Signing Bonus
 Signing Date
+Simple Agreements for Future Tokens
 Single Trigger
 Sinking Fund
 SIR
@@ -3000,6 +3020,7 @@ Standard Contractual Clauses
 Standard of care
 Standard Terms and Conditions
 Standby Letter of Credit
+Standby Letters of Credit
 Standing
 Standstill
 Standstill Agreement
@@ -3021,8 +3042,10 @@ Statutory Merger
 Statutory Trust
 Steering Committee
 Step
+Step-Down Bond
 Step-Up
 Stipulation
+Stock Appreciation Right
 Stock Appreciation Rights
 Stock Borrow Loan Agreement
 Stock Certificate
@@ -3043,6 +3066,7 @@ Strict liability
 Strike Price
 String
 Structure
+Structured Note
 Study
 Style
 Sub-Limit
@@ -3054,6 +3078,7 @@ Sublease
 Sublicense
 Submission to jurisdiction
 Subordinated Debt
+Subordinated Note
 Subordination
 Subordination Agreement
 Subpoena

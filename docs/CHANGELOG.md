@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+- **Missed party names, fixed**: a party whose name was made only of excluded words with a comma before its legal form, such as "Senior Debt, LLC", stayed visible in the redacted document, because the excluded words were trimmed off and the bare "LLC" was then dropped. The rules engine and the AI extraction now keep such a name whole.
+- **Excluded terms**: 25 names of financial instruments and deal terms (for example Senior Note, Corporate Bond, Stock Appreciation Right, Letters of Credit, Purchased Assets) are now treated as generic, so they are no longer redacted as if they were organizations. A name that adds a legal form or a word such as Fund, Partners, Capital or Holdings is still redacted. As with the terms already on the list, a name made only of excluded words with no such ending, such as "Corporate Bond Advisors", is not. The residual scan takes its list of ordinary words from the same file, so it no longer warns about nine more common words, such as "structured" and "tokens", when one of them is a whole name.
+
 ## 0.6.0
 
 2026-10-01. App Store readiness. Fixes from a deep audit of the packaging and signing pipeline; no change to redaction or metadata behavior. `CFBundleShortVersionString` and `CFBundleVersion` are both `0.6.0`.

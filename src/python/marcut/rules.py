@@ -565,6 +565,58 @@ _ORG_SUFFIX_TRAIL_AFTER_RE = re.compile(
 )
 
 
+# Abbreviated legal forms only. "Company", "Corporation", "Partnership" and
+# "REIT" are left out on purpose: contracts use them alone as defined terms, so
+# "Borrower, Company" is a list and not a name.
+_BARE_LEGAL_FORMS = {
+    "inc", "incorporated", "corp", "co", "ltd", "limited", "llc", "llp", "lllp",
+    "lp", "pllc", "plc", "gmbh", "ag", "sa", "sas", "srl", "sàrl", "sarl", "bv",
+    "nv", "kk", "se", "ab", "oy", "a/s", "ptyltd", "pteltd",
+}
+# These mean something else without their dots: a state, a letter of credit, a spa.
+_DOTTED_LEGAL_FORMS = {"na", "pc", "pa", "lc", "gp", "spa"}
+# "Limited Partner", "LLC Agreement" and "Co-Borrower" start the next item of a
+# list. These are the known cases. Any other word leaves the name redacted,
+# because hiding too little is the worse mistake.
+# One plain space only: a tab or a column gap separates a name from a role.
+_NEXT_ITEM_NOT_A_LABEL = r"(?![A-Za-z ]{0,20}:)"  # "Interests: ____" is a form line
+_NEXT_ITEM_AFTER_ABBREVIATION = re.compile(
+    r" (?=[A-Z])(?i:(?:agreement|interests|units|act)\b)" + _NEXT_ITEM_NOT_A_LABEL
+)
+_NEXT_ITEM_RES = {
+    "limited": re.compile(
+        r" (?=[A-Z])(?i:partner|liability|guarant|warrant|recourse|licen[cs]e|power|waiver|"
+        r"purpose|consent|offering|assignment|indemnit|release)" + _NEXT_ITEM_NOT_A_LABEL
+    ),
+    "llc": _NEXT_ITEM_AFTER_ABBREVIATION,
+    "llp": _NEXT_ITEM_AFTER_ABBREVIATION,
+    "lp": _NEXT_ITEM_AFTER_ABBREVIATION,
+    "co": re.compile(r"-"),
+}
+
+
+def _is_bare_legal_form(segment: str, following: str = "") -> bool:
+    """True for "LLC", "Inc." or "L.P." standing alone.
+
+    Such a segment names nobody. It belongs to whatever precedes its comma, so
+    code that drops excluded segments must keep the two together: trimming
+    "Senior Debt" off "Senior Debt, LLC" would leave a real party unredacted.
+
+    ``following`` is the document text right after the segment, when the caller
+    has it. It tells "Senior Debt, LLC" from "Senior Debt, LLC Agreement".
+    """
+    segment = (segment or "").strip()
+    if not segment[:1].isupper():
+        return False  # "Senior Notes, limited in aggregate principal amount"
+    form = re.sub(r"[.\s]", "", segment).lower()
+    if form in _DOTTED_LEGAL_FORMS:
+        return "." in segment
+    next_item = _NEXT_ITEM_RES.get(form)
+    if next_item and "." not in segment and next_item.match(following):
+        return False
+    return form in _BARE_LEGAL_FORMS
+
+
 def _org_words(text: str) -> List[str]:
     return [w.strip(".,;:()[]{}\"'“”‘’").lower() for w in re.findall(r"[A-Za-z0-9.']+", text)]
 
@@ -602,7 +654,12 @@ def _trim_org_leading_context(text: str) -> str:
     while True:
         before = candidate
         parts = re.split(r",\s*", candidate, maxsplit=1)
-        if len(parts) == 2 and _has_distinctive_org_name_part(parts[1]) and _org_noise_segment(parts[0]):
+        if (
+            len(parts) == 2
+            and not _is_bare_legal_form(parts[1])
+            and _has_distinctive_org_name_part(parts[1])
+            and _org_noise_segment(parts[0])
+        ):
             candidate = parts[1].strip()
         candidate = _LEADING_ORG_CONNECTOR_RE.sub("", candidate).strip()
         if candidate == before:
@@ -1033,7 +1090,11 @@ def run_rules(text: str) -> List[Dict[str,Any]]:
                             trim_count += 1
                         else:
                             break  # Stop at first non-excluded segment
-                    
+
+                    # Never trim a name down to its legal form ("Senior Debt, LLC")
+                    if trim_count > 0 and _is_bare_legal_form(segments[trim_count], text[e:]):
+                        trim_count -= 1
+
                     if trim_count > 0:
                         # Find where this trimmed portion starts in the original sub
                         trim_start = sub.find(segments[trim_count])
@@ -1041,8 +1102,9 @@ def run_rules(text: str) -> List[Dict[str,Any]]:
                             s = s + trim_start
                             sub = sub[trim_start:]
                         
-                        # Re-check if the trimmed result is now generic
-                        if _is_generic_org_span(sub) or _is_excluded(sub):
+                        # Re-check if the trimmed result is now generic, or only
+                        # the start of the next list item ("Agent, Co-Borrower")
+                        if _is_generic_org_span(sub) or _is_excluded(sub) or _is_bare_legal_form(sub):
                             continue
                         
             out.append({

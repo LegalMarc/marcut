@@ -9,6 +9,7 @@ import time
 import threading
 from .network_utils import normalize_ollama_base_url
 from .cancellation import check_processing_deadline, remaining_seconds, ProcessingDeadlineExceeded
+from .rules import _is_bare_legal_form
 
 DEFAULT_EXTRACT_SYSTEM = """Extract entities for legal document redaction. Output JSON only.
 
@@ -620,11 +621,26 @@ def _smart_split_clean(text: str) -> Optional[str]:
     Clean entity text by splitting on separators and removing excluded segments.
     Retains valid segments and their internal separators.
     Example: "FOR VALUE RECEIVED, Sample 123 Holdings, Inc." -> "Sample 123 Holdings, Inc."
+
+    A segment followed by a bare legal form is a name even when its words are
+    excluded: "Senior Debt, LLC" stays whole.
     """
     # Split on comma, colon, semicolon, newline, capturing delimiters
     # We allow whitespace around delimiters
     tokens = re.split(r'(,\s*|:\s*|;\s*|\n)', text)
     
+    # Indexes of excluded segments whose legal form follows a comma, and of the form itself
+    named_by_form = set()
+    for i in range(0, len(tokens) - 2, 2):
+        if (
+            tokens[i + 1].startswith(",")
+            and _is_bare_legal_form(tokens[i + 2])
+            and tokens[i].strip()
+            and not _is_bare_legal_form(tokens[i])
+            and _is_generic_term(tokens[i].strip())
+        ):
+            named_by_form.update((i, i + 2))
+
     sb = []
     last_valid_idx = -1
     
@@ -637,7 +653,7 @@ def _smart_split_clean(text: str) -> Optional[str]:
             continue
             
         # Check exclusion
-        if not _is_generic_term(seg_clean):
+        if i in named_by_form or not _is_generic_term(seg_clean):
             # If adjacent to previous valid token, keep the separator
             if last_valid_idx != -1 and i == last_valid_idx + 2:
                 sb.append(tokens[i-1])
